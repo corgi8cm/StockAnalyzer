@@ -1,1 +1,6 @@
+Sinopac.pfx
+
 venv
+
+config.yaml
+*.log
