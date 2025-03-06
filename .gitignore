@@ -2,5 +2,6 @@ Sinopac.pfx
 
 venv
 
+__pycache__
 config.yaml
 *.log
