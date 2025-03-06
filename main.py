@@ -1,7 +1,6 @@
 import yaml
 import shioaji as sj
 import time
-
 from shioaji.data import Ticks
 from pathlib import Path
 
