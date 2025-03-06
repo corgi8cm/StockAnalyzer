@@ -1,16 +1,14 @@
 import yaml
 import shioaji as sj
-import time
-from shioaji.data import Ticks
 from pathlib import Path
 from tqdm import tqdm
 
-from src import utils, retriever, parser
+from src import utils, parser
 
 
 def main():
-    url_twse = "https://www.twse.com.tw/exchangeReport/MI_INDEX?type=ALL&date=20240301&response=json"
-    codes = utils.get_stock_codes_from_url(url_twse)
+    # url_twse = "https://www.twse.com.tw/exchangeReport/MI_INDEX?type=ALL&date=20240301&response=json"
+    # codes = utils.get_stock_codes_from_url(url_twse)
 
     date = "2025-03-06"
 
@@ -21,6 +19,8 @@ def main():
     api = sj.Shioaji()
     accounts = api.login(config["first_key"], config["secret_key"])
 
+    codes = utils.get_code_rank(api, utils.Rank.Volume, 200)
+    
     p = parser.GoldenCross(api)
     golden_cross_codes = []
     for code in tqdm(codes):
