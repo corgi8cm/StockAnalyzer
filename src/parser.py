@@ -23,7 +23,7 @@ class GoldenCross(Parser):
     """A parser to assert the golden cross."""
     def __init__(self, api: sj.Shioaji, sleep: Optional[float] = None):
         super().__init__(api)
-        self.sleep = sleep if sleep else 0.5
+        self.sleep = sleep if sleep else 0.1
     
     def set_sleep_time(self, sleep: float):
         self.sleep = sleep
