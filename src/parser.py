@@ -1,6 +1,6 @@
 import time
 import shioaji as sj
-from typing import List
+from typing import List, Optional
 from shioaji.data import Ticks
 from abc import ABC
 
@@ -21,6 +21,13 @@ class Parser(ABC):
 
 class GoldenCross(Parser):
     """A parser to assert the golden cross."""
+    def __init__(self, api: sj.Shioaji, sleep: Optional[float] = None):
+        super().__init__(api)
+        self.sleep = sleep if sleep else 0.5
+    
+    def set_sleep_time(self, sleep: float):
+        self.sleep = sleep
+
     def get_ticks(self, code: str, date: str, days: int) -> List[Ticks]:
         """
         Get the list of necessary ticks.
@@ -43,7 +50,7 @@ class GoldenCross(Parser):
         ticks = []
         for d in dates:
             ticks.append(self.retri.get_last_count(code, d, 1))
-            time.sleep(0.5)
+            time.sleep(self.sleep)
         return ticks
 
     def is_cross(self, code: str, date: str, short: int, long: int) -> bool:
@@ -66,12 +73,11 @@ class GoldenCross(Parser):
         bool:
             Return True if golden cross, otherwise return False.
         """
-        short_ticks = self.get_ticks(code, date, short + 1)
-        long_ticks = self.get_ticks(code, date, long + 1)
-        short_today_avg = utils.get_average(short_ticks[:-1])
-        short_last_avg = utils.get_average(short_ticks[1:])
-        long_today_avg = utils.get_average(long_ticks[:-1])
-        long_last_avg = utils.get_average(long_ticks[1:])
+        ticks = self.get_ticks(code, date, long + 1)
+        short_today_avg = utils.get_average(ticks[:short])
+        short_last_avg = utils.get_average(ticks[1:short + 1])
+        long_today_avg = utils.get_average(ticks[:-1])
+        long_last_avg = utils.get_average(ticks[1:])
         if short_today_avg > long_today_avg and short_last_avg <= long_last_avg:
             return True
         return False
