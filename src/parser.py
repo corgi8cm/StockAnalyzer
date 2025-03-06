@@ -73,6 +73,7 @@ class GoldenCross(Parser):
         bool:
             Return True if golden cross, otherwise return False.
         """
+        assert long > short, f"long({long}) has to be larger than short({short})"
         ticks = self.get_ticks(code, date, long + 1)
         short_today_avg = utils.get_average(ticks[:short])
         short_last_avg = utils.get_average(ticks[1:short + 1])
