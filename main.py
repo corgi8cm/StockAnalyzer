@@ -1,6 +1,6 @@
 import yaml
 import shioaji as sj
-import requests
+import time
 
 from shioaji.data import Ticks
 from pathlib import Path
@@ -20,11 +20,16 @@ def main():
     accounts = api.login(config["first_key"], config["secret_key"])
 
     retri = retriever.DataRetriever(api)
-    ticks = retri.get_last_count("2330", "2025-03-06", 1)
-    breakpoint()
 
-    dates = utils.generate_dates("2025-03-06", 3)
-    print(dates)
+    dates = utils.generate_dates("2025-03-06", 50, False)
+
+    ticks = []
+    for d in dates:
+        ticks.append(retri.get_last_count("2330", d, 1))
+        time.sleep(0.5)
+
+    avg = utils.get_average(ticks)
+    print(avg)
 
     api.logout()
 
