@@ -6,12 +6,22 @@ from enum import Enum
 from typing import List
 from datetime import datetime, timedelta
 from shioaji.data import Ticks
+from dataclasses import dataclass
 
+@dataclass
+class CodeInfo:
+    code: str
+    name: str
 
-def get_stock_codes_from_url(url: str) -> List[str]:
+def get_stock_codes_from_url(url: str) -> List[CodeInfo]:
     response = requests.get(url)
     datas = response.json()
-    ret = [data[0] for data in datas["tables"][8]["data"]]
+    ret = [
+        CodeInfo(
+            code=data[0], 
+            name=data[1]
+        ) for data in datas["tables"][8]["data"]
+    ]
     return ret
 
 
