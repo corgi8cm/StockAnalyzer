@@ -6,15 +6,22 @@ from tqdm import tqdm
 
 from src import utils, retriever, parser
 
-FORMAT = '%(asctime)s %(filename)s %(levelname)s: %(message)s'
-logging.basicConfig(level=logging.INFO, format=FORMAT)
+FORMAT = '%(asctime)s %(levelname)s: %(message)s'
+logging.basicConfig(
+    filename="main.log",
+    encoding="utf-8",
+    filemode="w",
+    level=logging.INFO, 
+    format=FORMAT, 
+    datefmt="%Y-%m-%d %H:%M:%S"
+)
 logger = logging.getLogger(__name__)
 
 def main():
     url_twse = "https://www.twse.com.tw/exchangeReport/MI_INDEX?type=ALL&date=20240301&response=json"
     codes = utils.get_stock_codes_from_url(url_twse)
 
-    date = "2025-03-10"
+    date = "2025-03-12"
 
     config_path = Path(__file__).parent.joinpath("config.yaml")
     with config_path.open("r") as file:
@@ -29,12 +36,14 @@ def main():
             continue
 
         try:
-            logger.info(f"Parse {code.code} {code.name}")
-            if p.momentum_strength_confirmation(code.code, date, 14):
-                logger.info(f"Match case: {code.code} {code.name}")
+            p.update_ticks(code.code, date, 14)
         except AttributeError:
-            logger.info(f"AttributeError occur during {code.code} {code.name}")
+            logger.warning(f"AttributeError occur while updating {code.code} {code.name}. Abortion")
             continue
+
+        logger.debug(f"Parse {code.code} {code.name}")
+        if p.momentum_strength_confirmation(code.code) == parser.MomentumStrengthConfirmation.POTENTIAL_BUYING_OPPORTUNITY and p.overbought_oversold_strategy(code.code) == parser.OverboughtOversoldStrategy.OTHERS:
+            logger.info(f"Match case: {code.code} {code.name}")
 
     # codes = utils.get_code_rank(api, utils.Rank.Volume, 200)
     
