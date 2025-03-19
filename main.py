@@ -30,19 +30,25 @@ def main():
     api = sj.Shioaji()
     accounts = api.login(config["first_key"], config["secret_key"])
 
-    p = parser.RSI(api)
+    all_day_reg = retriever.AllDay(api)
+    period = 14
     for code in tqdm(codes):
         if len(code.code) > 4:
             continue
 
         try:
-            p.update_ticks(code.code, date, 14)
+            all_day_reg.update(code.code, date, period)
         except AttributeError:
             logger.warning(f"AttributeError occur while updating {code.code} {code.name}. Abortion")
             continue
 
+    p = parser.RSI(all_day_reg)
+    for code in codes:
+        if len(code.code) > 4:
+            continue
+
         logger.debug(f"Parse {code.code} {code.name}")
-        if p.momentum_strength_confirmation(code.code) == parser.MomentumStrengthConfirmation.POTENTIAL_BUYING_OPPORTUNITY and p.overbought_oversold_strategy(code.code) == parser.OverboughtOversoldStrategy.OTHERS:
+        if p.momentum_strength_confirmation(code.code, period) == parser.MomentumStrengthConfirmation.POTENTIAL_BUYING_OPPORTUNITY and p.overbought_oversold_strategy(code.code, period) == parser.OverboughtOversoldStrategy.OTHERS:
             logger.info(f"Match case: {code.code} {code.name}")
 
     # codes = utils.get_code_rank(api, utils.Rank.Volume, 200)
