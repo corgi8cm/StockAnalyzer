@@ -8,19 +8,19 @@ from datetime import datetime, timedelta
 from shioaji.data import Ticks
 from dataclasses import dataclass
 
+
 @dataclass
 class CodeInfo:
     code: str
     name: str
 
+
 def get_stock_codes_from_url(url: str) -> List[CodeInfo]:
     response = requests.get(url)
     datas = response.json()
     ret = [
-        CodeInfo(
-            code=data[0], 
-            name=data[1]
-        ) for data in datas["tables"][8]["data"]
+        CodeInfo(code=data[0], name=data[1])
+        for data in datas["tables"][8]["data"]
     ]
     return ret
 
@@ -47,6 +47,7 @@ def get_average(ticks: List[Ticks]) -> int:
     avg = np.mean(closes)
     return avg
 
+
 class Rank(Enum):
     # 依價格漲跌幅排序
     ChangePercent = sj.constant.ScannerType.ChangePercentRank
@@ -71,10 +72,7 @@ def get_code_rank(api: sj.Shioaji, rank_type: Rank, count: int) -> List[str]:
     rank_type: Rank
         The type of rank.
     count: int
-        The number of rank. 
+        The number of rank.
     """
-    scanners = api.scanners(
-        scanner_type=rank_type.value, 
-        count=count
-    )
+    scanners = api.scanners(scanner_type=rank_type.value, count=count)
     return [s.code for s in scanners]

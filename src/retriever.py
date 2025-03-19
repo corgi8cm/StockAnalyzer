@@ -8,6 +8,7 @@ from shioaji.data import Ticks
 
 from src import utils
 
+
 class DataRetriever:
     def __init__(self, api: sj.Shioaji):
         self.api = api
@@ -28,7 +29,7 @@ class DataRetriever:
             date=date,
         )
         return ticks
-    
+
     def get_last_count(self, code: str, date: str, count: int) -> Ticks:
         """
         Get the last trade value of the code in the specific date.
@@ -60,6 +61,7 @@ class Register(ABC):
     """
     The base class for the register to store the stock data.
     """
+
     def __init__(self, api: sj.Shioaji, sleep: float = 0.1):
         """
         Parameters
@@ -72,7 +74,7 @@ class Register(ABC):
         self.retri = DataRetriever(api)
         self.sleep = sleep
         self.codes: Dict[str, List[float]] = {}
-    
+
     def set_sleep_time(self, sleep: float):
         self.sleep = sleep
 
@@ -98,12 +100,13 @@ class Register(ABC):
             The list of data of the code.
         """
         return self.codes[code]
-    
+
 
 class AllDay(Register):
     """
     The register to store the all day stock data.
     """
+
     def update(self, code: str, date: str, period: int):
         """
         Update the all day data of the code.
@@ -130,6 +133,7 @@ class LastCount(Register):
     """
     The register to store the last count stock data.
     """
+
     def update(self, code: str, date: str, period: int, count: int):
         """
         Update the last count data of the code .
