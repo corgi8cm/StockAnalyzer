@@ -12,27 +12,18 @@ from src import utils, retriever
 class Parser(ABC):
     """A base class to parse stocks information."""
 
-    def __init__(self, reg: retriever.Register):
+    def __init__(self, tracer: retriever.Tracer):
         """
         Parameters
         ----------
-        reg: retriever.Register
-            The register for the stocks
+        tracer: retriever.Tracer
+            The tracer for the stocks
         """
-        self.register = reg
+        self.tracer = tracer
 
 
 class GoldenCross(Parser):
     """A parser to assert the golden cross."""
-
-    def __init__(self, reg: retriever.LastCount):
-        """
-        Parameters
-        ----------
-        reg: retriever.LastCount
-            The last count register.
-        """
-        self.register = reg
 
     def is_cross(self, code: str, short: int, long: int) -> bool:
         """
@@ -57,11 +48,11 @@ class GoldenCross(Parser):
         assert (
             long > short
         ), f"long({long}) has to be larger than short({short})"
-        all_ticks = self.register.get_ticks(code)[:long]
-        short_today_avg = utils.get_average(all_ticks[:short])
-        short_last_avg = utils.get_average(all_ticks[1 : short + 1])
-        long_today_avg = utils.get_average(all_ticks[:-1])
-        long_last_avg = utils.get_average(all_ticks[1:])
+        all_data = self.tracer.get_days(code)[:long]
+        short_today_avg = np.mean(all_data[:short])
+        short_last_avg = np.mean(all_data[1:short + 1])
+        long_today_avg = np.mean(all_data[:-1])
+        long_last_avg = np.mean(all_data[1:])
         if short_today_avg > long_today_avg and short_last_avg <= long_last_avg:
             return True
         return False
@@ -91,12 +82,9 @@ class RSI(Parser):
           (Golden Cross) + RSI > 50, it may indicate a strong uptrend.
     """
 
-    def __init__(self, reg: retriever.AllDay):
-        self.register = reg
-
     def get_rsi(self, code: str, period: int) -> int:
         ticks = np.array(
-            [t[0] - t[-1] for t in self.register.get_ticks(code)[:period]]
+            [t[0] - t[-1] for t in self.tracer.get_days(code)[:period]]
         )
 
         gain = ticks[ticks > 0].mean() if np.any(ticks > 0) else 0

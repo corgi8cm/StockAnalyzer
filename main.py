@@ -22,7 +22,7 @@ def main():
     url_twse = "https://www.twse.com.tw/exchangeReport/MI_INDEX?type=ALL&date=20240301&response=json"
     codes = utils.get_stock_codes_from_url(url_twse)
 
-    date = "2025-03-12"
+    date = "2025-03-20"
 
     config_path = Path(__file__).parent.joinpath("config.yaml")
     with config_path.open("r") as file:
@@ -31,21 +31,13 @@ def main():
     api = sj.Shioaji()
     accounts = api.login(config["first_key"], config["secret_key"])
 
-    all_day_reg = retriever.AllDay(api)
+    tracer = retriever.Tracer(api)
+    tracer.add([code for code in codes if len(code.code) <= 4])
+    tracer.update_days(date, 14)
+
     period = 14
-    for code in tqdm(codes):
-        if len(code.code) > 4:
-            continue
 
-        try:
-            all_day_reg.update(code.code, date, period)
-        except AttributeError:
-            logger.warning(
-                f"AttributeError occur while updating {code.code} {code.name}. Abortion"
-            )
-            continue
-
-    p = parser.RSI(all_day_reg)
+    p = parser.RSI(tracer)
     for code in codes:
         if len(code.code) > 4:
             continue
@@ -58,16 +50,6 @@ def main():
             == parser.OverboughtOversoldStrategy.OTHERS
         ):
             logger.info(f"Match case: {code.code} {code.name}")
-
-    # codes = utils.get_code_rank(api, utils.Rank.Volume, 200)
-
-    # p = parser.GoldenCross(api)
-    # golden_cross_codes = []
-    # for code in tqdm(codes):
-    #     if p.is_cross(code, date, 50, 200):
-    #         golden_cross_codes.append(code)
-
-    # print(golden_cross_codes)
 
     api.logout()
 

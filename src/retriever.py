@@ -1,14 +1,24 @@
 import time
+import logging
 import shioaji as sj
 
 from typing import List, Dict
-from abc import ABC, abstractmethod
-from enum import Enum, auto
+from tqdm import tqdm
 from shioaji.data import Ticks
 from shioaji.data import Ticks
 
 from src import utils
 
+FORMAT = "%(asctime)s %(levelname)s: %(message)s"
+logging.basicConfig(
+    filename="main.log",
+    encoding="utf-8",
+    filemode="w",
+    level=logging.INFO,
+    format=FORMAT,
+    datefmt="%Y-%m-%d %H:%M:%S",
+)
+logger = logging.getLogger(__name__)
 
 class DataRetriever:
     def __init__(self, api: sj.Shioaji):
@@ -31,44 +41,14 @@ class DataRetriever:
         )
         return ticks
 
-    def get_last_count(self, code: str, date: str, count: int) -> Ticks:
-        """
-        Get the last trade value of the code in the specific date.
-
-        Parameters
-        ----------
-        code: str
-            The stock code.
-        date: str
-            The date.
-        count: int
-            The number of last trade value.
-
-        Returns
-        -------
-        Ticks:
-            The data.
-        """
-        ticks = self.api.ticks(
-            contract=self.api.Contracts.Stocks[code],
-            date=date,
-            query_type=sj.constant.TicksQueryType.LastCount,
-            last_cnt=count,
-        )
-        return ticks
+    def get_kbar(self):
+        ...
 
 
-class RegisterType(Enum):
-    ALL_DAY = auto()
-    LAST_COUNT = auto()
-
-
-class Register(ABC):
+class Tracer:
     """
-    The base class for the register to store the stock data.
+    The tracer to trace the stock data.
     """
-    reg_type: RegisterType = None
-
     def __init__(self, api: sj.Shioaji, sleep: float = 0.1):
         """
         Parameters
@@ -80,21 +60,53 @@ class Register(ABC):
         """
         self.retri = DataRetriever(api)
         self.sleep = sleep
-        self.codes: Dict[str, List[float]] = {}
+        self.codes: List[utils.CodeInfo] = []
+        self.days: Dict[str, List[float]] = {}
+        self.kbars: Dict[str, List[Ticks]] = {}
 
     def set_sleep_time(self, sleep: float):
         self.sleep = sleep
 
-    @abstractmethod
-    def update(self, code: str):
+    def add(self, codes: List[utils.CodeInfo]):
+        self.codes = codes
+        for code in codes:
+            self.days[code.code] = []
+            self.kbars[code.code] = []
+
+    def clear(self):
+        self.codes.clear()
+        self.days.clear()
+        self.kbars.clear()
+
+    def update_days(self, date: str, period: int):
         """
-        Update the data of the code.
+        Update the a period of all day data of the code.
+
+        Parameters
+        ----------
+        date: str
+            The final date.
+        period: int
+            The day period before the final date.
         """
+        dates = utils.generate_dates(date, period, False)
+        for code in tqdm(self.codes):
+            for d in dates:
+                try:
+                    t = self.retri.get_all_day(code.code, d)
+                    time.sleep(self.sleep)
+                    if t.close:
+                        self.days[code.code].append(t.close)
+                except AttributeError:
+                    logger.warning(f"AttributeError occur while updating {code.code} {code.name} date {d}. Abortion")
+                    continue
+
+    def update_kbar(self):
         ...
 
-    def get_ticks(self, code: str) -> List[float]:
+    def get_days(self, code: str) -> List[float]:
         """
-        Get the ticks of the code.
+        Get the days data of the code.
 
         Parameters
         ----------
@@ -106,62 +118,39 @@ class Register(ABC):
         List[float]
             The list of data of the code.
         """
-        return self.codes[code]
-
-
-class AllDay(Register):
-    """
-    The register to store the all day stock data.
-    """
-    reg_type = RegisterType.ALL_DAY
-
-    def update(self, code: str, date: str, period: int):
+        return self.days[code]
+    
+    def get_last_count(self, code: str, count: int) -> List[float]:
         """
-        Update the all day data of the code.
+        Get the last count of each day data of the code.
 
         Parameters
         ----------
         code: str
             The stock code.
-        date: str
-            The final date.
-        period: int
-            The day period before the final date.
-        """
-        dates = utils.generate_dates(date, period, False)
-        self.codes[code] = []
-        for d in dates:
-            t = self.retri.get_all_day(code, d)
-            time.sleep(self.sleep)
-            if t.close:
-                self.codes[code].append(t.close)
-
-
-class LastCount(Register):
-    """
-    The register to store the last count stock data.
-    """
-    reg_type = RegisterType.LAST_COUNT
-
-    def update(self, code: str, date: str, period: int, count: int):
-        """
-        Update the last count data of the code .
-
-        Parameters
-        ----------
-        code: str
-            The stock code.
-        date: str
-            The final date.
-        period: int
-            The days before the final date.
         count: int
-            The number of the last data.
+            The number of last count.
+
+        Returns
+        -------
+        List[float]
+            The list of data of the code.
         """
-        dates = utils.generate_dates(date, period, False)
-        self.codes[code] = []
-        for d in dates:
-            t = self.retri.get_last_count(code, d, count)
-            time.sleep(self.sleep)
-            if t.close:
-                self.codes[code].append(t.close)
+        last_count = [day[len(day) - count:] for day in self.days[code]]
+        return last_count
+    
+    def get_kbar(self, code: str) -> List[Ticks]:
+        """
+        Get the kbar data of the code.
+
+        Parameters
+        ----------
+        code: str
+            The stock code.
+
+        Returns
+        -------
+        List[float]
+            The list of data of the code.
+        """
+        return self.kbars[code]
