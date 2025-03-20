@@ -3,6 +3,7 @@ import shioaji as sj
 
 from typing import List, Dict
 from abc import ABC, abstractmethod
+from enum import Enum, auto
 from shioaji.data import Ticks
 from shioaji.data import Ticks
 
@@ -57,10 +58,16 @@ class DataRetriever:
         return ticks
 
 
+class RegisterType(Enum):
+    ALL_DAY = auto()
+    LAST_COUNT = auto()
+
+
 class Register(ABC):
     """
     The base class for the register to store the stock data.
     """
+    reg_type: RegisterType = None
 
     def __init__(self, api: sj.Shioaji, sleep: float = 0.1):
         """
@@ -106,6 +113,7 @@ class AllDay(Register):
     """
     The register to store the all day stock data.
     """
+    reg_type = RegisterType.ALL_DAY
 
     def update(self, code: str, date: str, period: int):
         """
@@ -133,6 +141,7 @@ class LastCount(Register):
     """
     The register to store the last count stock data.
     """
+    reg_type = RegisterType.LAST_COUNT
 
     def update(self, code: str, date: str, period: int, count: int):
         """
