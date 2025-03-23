@@ -12,18 +12,18 @@ from src import utils, retriever
 class Parser(ABC):
     """A base class to parse stocks information."""
 
-    def __init__(self, tracer: retriever.Tracer):
-        """
-        Parameters
-        ----------
-        tracer: retriever.Tracer
-            The tracer for the stocks
-        """
-        self.tracer = tracer
-
 
 class GoldenCross(Parser):
     """A parser to assert the golden cross."""
+
+    def __init__(self, tracer: retriever.DateTracer):
+        """
+        Parameters
+        ----------
+        tracer: retriever.DateTracer
+            The tracer for the stocks.
+        """
+        self.tracer = tracer
 
     def is_cross(self, code: str, short: int, long: int) -> bool:
         """
@@ -81,6 +81,15 @@ class RSI(Parser):
         * If the 50-day moving average crosses above the 200-day moving average
           (Golden Cross) + RSI > 50, it may indicate a strong uptrend.
     """
+
+    def __init__(self, tracer: retriever.DateTracer):
+        """
+        Parameters
+        ----------
+        tracer: retriever.DateTracer
+            The tracer for the stocks.
+        """
+        self.tracer = tracer
 
     def get_rsi(self, code: str, period: int) -> int:
         ticks = np.array(

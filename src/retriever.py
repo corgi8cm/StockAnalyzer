@@ -4,8 +4,7 @@ import shioaji as sj
 
 from typing import List, Dict
 from tqdm import tqdm
-from shioaji.data import Ticks
-from shioaji.data import Ticks
+from shioaji.data import Ticks, Kbars
 
 from src import utils
 
@@ -41,13 +40,38 @@ class DataRetriever:
         )
         return ticks
 
-    def get_kbar(self):
-        ...
-
+    def get_kbar(self, code: str, start: str, end: str) -> Kbars:
+        kbar = self.api.kbars(
+            contract=self.api.Contracts.Stocks[code], 
+            start=start, 
+            end=end, 
+        )
+        return kbar
+    
 
 class Tracer:
     """
-    The tracer to trace the stock data.
+    A tracer to trace the stock data.
+    """
+    def __init__(self, api: sj.Shioaji, sleep: float = 0.1):
+        """
+        Parameters
+        ----------
+        api: sj.Shioaji
+            The shioaji api.
+        sleep: float
+            The sleep time after retrieving data from shioaji api.
+        """
+        self.retri = DataRetriever(api)
+        self.sleep = sleep
+
+    def set_sleep_time(self, sleep: float):
+        self.sleep = sleep
+
+
+class DateTracer(Tracer):
+    """
+    A tracer to trace the stock data for a specific date or a range of date.
     """
     def __init__(self, api: sj.Shioaji, sleep: float = 0.1):
         """
@@ -62,23 +86,28 @@ class Tracer:
         self.sleep = sleep
         self.codes: List[utils.CodeInfo] = []
         self.days: Dict[str, List[float]] = {}
-        self.kbars: Dict[str, List[Ticks]] = {}
 
     def set_sleep_time(self, sleep: float):
         self.sleep = sleep
 
     def add(self, codes: List[utils.CodeInfo]):
+        """
+        Add stock codes to the tracer.
+
+        Parameters
+        ----------
+        codes: List[utils.CodeInfo]
+            The stock information. 
+        """
         self.codes = codes
         for code in codes:
             self.days[code.code] = []
-            self.kbars[code.code] = []
 
     def clear(self):
         self.codes.clear()
         self.days.clear()
-        self.kbars.clear()
 
-    def update_days(self, date: str, period: int):
+    def update(self, date: str, period: int):
         """
         Update the a period of all day data of the code.
 
@@ -100,9 +129,6 @@ class Tracer:
                 except AttributeError:
                     logger.warning(f"AttributeError occur while updating {code.code} {code.name} date {d}. Abortion")
                     continue
-
-    def update_kbar(self):
-        ...
 
     def get_days(self, code: str) -> List[float]:
         """
@@ -139,7 +165,56 @@ class Tracer:
         last_count = [day[len(day) - count:] for day in self.days[code]]
         return last_count
     
-    def get_kbar(self, code: str) -> List[Ticks]:
+
+class KBarTracer(Tracer):
+    """
+    The tracer to trace the stock data.
+    """
+    def __init__(self, api: sj.Shioaji, sleep: float = 0.1):
+        """
+        Parameters
+        ----------
+        api: sj.Shioaji
+            The shioaji api.
+        sleep: float
+            The sleep time after retrieving data from shioaji api.
+        """
+        self.retri = DataRetriever(api)
+        self.sleep = sleep
+        self.codes: List[utils.CodeInfo] = []
+        self.kbars: Dict[str, List[Ticks]] = {}
+
+    def set_sleep_time(self, sleep: float):
+        self.sleep = sleep
+
+    def add(self, codes: List[utils.CodeInfo]):
+        self.codes = codes
+        for code in codes:
+            self.kbars[code.code] = []
+
+    def clear(self):
+        self.codes.clear()
+        self.kbars.clear()
+
+    def update(self, date: str, period: int):
+        """
+        Update the a period of all day data of the code.
+
+        Parameters
+        ----------
+        date: str
+            The final date.
+        period: int
+            The day period before the final date.
+        """
+        dates = utils.generate_dates(date, period, False)
+        for code in tqdm(self.codes):
+            for d in dates:
+                k = self.retri.get_kbar(code.code, d[0], d[-1])
+                time.sleep(self.sleep)
+                self.kbars[code.code].append(k)
+                
+    def get_kbar(self, code: str) -> List[Kbars]:
         """
         Get the kbar data of the code.
 
