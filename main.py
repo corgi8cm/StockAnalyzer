@@ -1,20 +1,22 @@
 import yaml
 import shioaji as sj
 import logging
+import logging.config
+import datetime
+import json
+import pdb
 from pathlib import Path
-from tqdm import tqdm
+# from tqdm import tqdm
 
-from src import utils, retriever, parser
+from src.retriever import Retriever
+from src import utils
 
-FORMAT = "%(asctime)s %(levelname)s: %(message)s"
-logging.basicConfig(
-    filename="main.log",
-    encoding="utf-8",
-    filemode="w",
-    level=logging.INFO,
-    format=FORMAT,
-    datefmt="%Y-%m-%d %H:%M:%S",
-)
+# 加载日志配置
+logging_config_path = Path(__file__).parent.joinpath("logging_config.json")
+with logging_config_path.open("r") as file:
+    logging_config = json.load(file)
+
+logging.config.dictConfig(logging_config)
 logger = logging.getLogger(__name__)
 
 
@@ -22,34 +24,21 @@ def main():
     url_twse = "https://www.twse.com.tw/exchangeReport/MI_INDEX?type=ALL&date=20240301&response=json"
     codes = utils.get_stock_codes_from_url(url_twse)
 
-    date = "2025-03-20"
-
-    config_path = Path(__file__).parent.joinpath("config.yaml")
-    with config_path.open("r") as file:
-        config = yaml.load(file, yaml.SafeLoader)
+    key_path = Path(__file__).parent.parent.joinpath("api_key.yaml")
+    with key_path.open("r") as file:
+        key = yaml.load(file, yaml.SafeLoader)
 
     api = sj.Shioaji()
-    accounts = api.login(config["first_key"], config["secret_key"])
+    accounts = api.login(
+        key["SecondKey"]["api_key"], 
+        key["SecondKey"]["secret_key"]
+    )
 
-    tracer = retriever.Tracer(api)
-    tracer.add([code for code in codes if len(code.code) <= 4])
-    tracer.update_days(date, 14)
-
-    period = 14
-
-    p = parser.RSI(tracer)
-    for code in codes:
-        if len(code.code) > 4:
-            continue
-
-        logger.debug(f"Parse {code.code} {code.name}")
-        if (
-            p.momentum_strength_confirmation(code.code, period)
-            == parser.MomentumStrengthConfirmation.POTENTIAL_BUYING_OPPORTUNITY
-            and p.overbought_oversold_strategy(code.code, period)
-            == parser.OverboughtOversoldStrategy.OTHERS
-        ):
-            logger.info(f"Match case: {code.code} {code.name}")
+    stock_code = "2330"
+    retriever = Retriever(api)
+    d = datetime.date.today()
+    ma5 = retriever.get_day_ma(stock_code, d, 5)
+    # logger.info(f"{stock_code} 5-day MA : {ma5:.2f}")
 
     api.logout()
 

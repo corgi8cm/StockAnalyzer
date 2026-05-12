@@ -4,7 +4,7 @@ import shioaji as sj
 from enum import Enum
 
 from typing import List
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from shioaji.data import Ticks
 from dataclasses import dataclass
 
@@ -25,54 +25,24 @@ def get_stock_codes_from_url(url: str) -> List[CodeInfo]:
     return ret
 
 
-def generate_dates(
-    start_date: str, days: int, forward: bool = True
-) -> List[str]:
-    start = datetime.strptime(start_date, "%Y-%m-%d")
-    if forward:
-        return [
-            (start + timedelta(days=i)).strftime("%Y-%m-%d")
-            for i in range(days)
-        ]
-    return [
-        (start - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days)
-    ]
-
-
-def get_average(ticks: List[Ticks]) -> int:
-    closes = []
-    for t in ticks:
-        if t.close:
-            closes.extend(t.close)
-    avg = np.mean(closes)
-    return avg
-
-
-class Rank(Enum):
-    # 依價格漲跌幅排序
-    ChangePercent = sj.constant.ScannerType.ChangePercentRank
-    # 依價格漲跌排序
-    ChangePrice = sj.constant.ScannerType.ChangePriceRank
-    # 依高低價差排序
-    DayRange = sj.constant.ScannerType.DayRangeRank
-    # 依成交量排序
-    Volume = sj.constant.ScannerType.VolumeRank
-    # 依成交金額排序
-    Amount = sj.constant.ScannerType.AmountRank
-
-
-def get_code_rank(api: sj.Shioaji, rank_type: Rank, count: int) -> List[str]:
-    """
-    Get rank of code ordered by the indicated **rank_type**.
-
+def get_date_n_workdays_before(start_date: date, n: int) -> date:
+    """Calculate the date n workdays before the start_date, skipping weekends.
+    
     Parameters
     ----------
-    api: sj.Shioaji
-        The api
-    rank_type: Rank
-        The type of rank.
-    count: int
-        The number of rank.
+    start_date : date
+        The starting date.
+    n : int
+        Number of workdays to go back.
+    
+    Returns
+    -------
+    date
+        The date n workdays before start_date.
     """
-    scanners = api.scanners(scanner_type=rank_type.value, count=count)
-    return [s.code for s in scanners]
+    current = start_date
+    while n > 0:
+        current -= timedelta(days=1)
+        if current.weekday() < 5:  # Monday to Friday
+            n -= 1
+    return current
