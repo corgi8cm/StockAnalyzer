@@ -1,4 +1,5 @@
 import time
+import datetime
 import shioaji as sj
 import numpy as np
 from typing import List, Dict
@@ -6,67 +7,28 @@ from shioaji.data import Ticks
 from abc import ABC
 from enum import Enum, auto
 
-from src import utils, retriever
+from src.retriever import Retriever
+from src import utils
 
 
 class Parser(ABC):
     """A base class to parse stocks information."""
+    def __init__(self, retriever: Retriever):
+        """
+        Parameters
+        ----------
+        retriever: Retriever
+            The retriever for the stocks.
+        """
+        self.retriever = retriever
 
+    def update(self, code: str):
+        """Update the information for a stock code."""
+        raise NotImplementedError
+    
 
 class GoldenCross(Parser):
-    """A parser to assert the golden cross."""
-
-    def __init__(self, tracer: retriever.DateTracer):
-        """
-        Parameters
-        ----------
-        tracer: retriever.DateTracer
-            The tracer for the stocks.
-        """
-        self.tracer = tracer
-
-    def is_cross(self, code: str, short: int, long: int) -> bool:
-        """
-        Assert the stock has golden cross.
-
-        Parameters
-        ----------
-        code: str
-            The stock code.
-        date: str
-            The final date.
-        short: int
-            The number of days for the short average.
-        long: str
-            The number of days for the long average.
-
-        Returns
-        -------
-        bool:
-            Return True if golden cross, otherwise return False.
-        """
-        assert (
-            long > short
-        ), f"long({long}) has to be larger than short({short})"
-        all_data = self.tracer.get_days(code)[:long]
-        short_today_avg = np.mean(all_data[:short])
-        short_last_avg = np.mean(all_data[1:short + 1])
-        long_today_avg = np.mean(all_data[:-1])
-        long_last_avg = np.mean(all_data[1:])
-        if short_today_avg > long_today_avg and short_last_avg <= long_last_avg:
-            return True
-        return False
-
-
-class MomentumStrengthConfirmation(Enum):
-    POTENTIAL_BUYING_OPPORTUNITY = auto()
-    BUYING_MAYBE_AVOIDED = auto()
-
-
-class OverboughtOversoldStrategy(Enum):
-    POTENTIAL_PULLBACK = auto()
-    REBOUND_MAYBE_APPROACHING = auto()
-    OTHERS = auto()
+    ...
 
 
 class RSI(Parser):
@@ -81,51 +43,38 @@ class RSI(Parser):
         * If the 50-day moving average crosses above the 200-day moving average
           (Golden Cross) + RSI > 50, it may indicate a strong uptrend.
     """
-
-    def __init__(self, tracer: retriever.DateTracer):
+    def __init__(self, retriever: Retriever):
         """
         Parameters
         ----------
-        tracer: retriever.DateTracer
-            The tracer for the stocks.
+        retriever: Retriever
+            The retriever for the stocks.
         """
-        self.tracer = tracer
+        super().__init__(retriever)
+        self.rsi_dict: Dict[str, int] = {}
 
-    def get_rsi(self, code: str, period: int) -> int:
-        ticks = np.array(
-            [t[0] - t[-1] for t in self.tracer.get_days(code)[:period]]
-        )
+    def update(self, code: str, end_dt: datetime.date, days: int) -> int:
+        variations = self.retriever.get_variation(code, end_dt, days)
+        gain_loss = [0, 0]
+        for v in variations:
+            if v > 0:
+                gain_loss[0] += v
+            else:
+                gain_loss[1] += v
+        gain_loss[0] = gain_loss[0] / days
+        gain_loss[1] = gain_loss[1] / days
+        if gain_loss[1] == 0:
+            self.rsi_dict[code] = 100
+            return 100
 
-        gain = ticks[ticks > 0].mean() if np.any(ticks > 0) else 0
-        loss = -1 * ticks[ticks < 0].mean() if np.any(ticks < 0) else 0
-
-        rs = gain / loss if loss != 0 else np.inf
+        rs = gain_loss[0] / (-1 * gain_loss[1])
         rsi = 100 - (100 / (1 + rs))
-        return int(rsi)
+        self.rsi_dict[code] = rsi
+        return rsi
+    
+    def get_rsi(self, code: str):
+        return self.rsi_dict.get(code, None)
 
-    def momentum_strength_confirmation(
-        self, code: str, period: int
-    ) -> MomentumStrengthConfirmation:
-        rsi = self.get_rsi(code, period)
-        if rsi > 50:
-            return MomentumStrengthConfirmation.POTENTIAL_BUYING_OPPORTUNITY
-        else:
-            return MomentumStrengthConfirmation.BUYING_MAYBE_AVOIDED
-
-    def overbought_oversold_strategy(
-        self, code: str, period: int
-    ) -> OverboughtOversoldStrategy:
-        rsi = self.get_rsi(code, period)
-        if rsi > 70:
-            return OverboughtOversoldStrategy.POTENTIAL_PULLBACK
-        if rsi < 30:
-            return OverboughtOversoldStrategy.REBOUND_MAYBE_APPROACHING
-        return OverboughtOversoldStrategy.OTHERS
-
-    def combination_with_ma_strategy(self, code: str, period: int) -> bool: ...
-
-
-class StochasticOscillator(Parser):
-    """
-    KD indicator.
-    """
+    def is_underestimated(self, code: str) -> bool:
+        rsi = self.get_rsi(code)
+        return rsi < 30

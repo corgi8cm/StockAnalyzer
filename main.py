@@ -6,9 +6,10 @@ import datetime
 import json
 import pdb
 from pathlib import Path
-# from tqdm import tqdm
+from tqdm import tqdm
 
 from src.retriever import Retriever
+from src.parser import RSI
 from src import utils
 
 # 加载日志配置
@@ -34,11 +35,17 @@ def main():
         key["SecondKey"]["secret_key"]
     )
 
-    stock_code = "2330"
     retriever = Retriever(api)
     d = datetime.date.today()
-    ma5 = retriever.get_day_ma(stock_code, d, 5)
-    # logger.info(f"{stock_code} 5-day MA : {ma5:.2f}")
+    rsi = RSI(retriever)
+    for c in tqdm(codes):
+        try:
+            rsi.update(c.code, d, 14)
+        except Exception as e:
+            logger.error(f"Error occurred while updating RSI for {c.code}: {e}")
+            continue
+        if rsi.is_underestimated(c.code):
+            logger.info(f"{c.name}: {c.code} is underestimated.")
 
     api.logout()
 

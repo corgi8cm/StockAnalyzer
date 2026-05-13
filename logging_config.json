@@ -13,6 +13,7 @@
             "level": "INFO",
             "formatter": "standard",
             "filename": "main.log",
+            "mode": "w",
             "encoding": "utf-8"
         }
     },
