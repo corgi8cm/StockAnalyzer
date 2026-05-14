@@ -21,10 +21,17 @@ logging.config.dictConfig(logging_config)
 logger = logging.getLogger(__name__)
 
 
+def code_len_4(c: utils.CodeInfo) -> bool:
+    return len(c.code) == 4
+
+
 def main():
     url_twse = "https://www.twse.com.tw/exchangeReport/MI_INDEX?type=ALL&date=20240301&response=json"
     codes = utils.get_stock_codes_from_url(url_twse)
 
+    f = utils.Filter()
+    f.register_logic(code_len_4)   
+    target_codes = f.filter(codes)
     key_path = Path(__file__).parent.parent.joinpath("api_key.yaml")
     with key_path.open("r") as file:
         key = yaml.load(file, yaml.SafeLoader)
@@ -38,14 +45,14 @@ def main():
     retriever = Retriever(api)
     d = datetime.date.today()
     rsi = RSI(retriever)
-    for c in tqdm(codes):
+    for c in tqdm(target_codes):
         try:
             rsi.update(c.code, d, 14)
         except Exception as e:
-            logger.error(f"Error occurred while updating RSI for {c.code}: {e}")
+            # logger.error(f"Error occurred while updating RSI for {c.code}: {e}")
             continue
         if rsi.is_underestimated(c.code):
-            logger.info(f"{c.name}: {c.code} is underestimated.")
+            logger.info(f"{c.name}: {c.code} RSI < 30, potential rebound approaching.")
 
     api.logout()
 

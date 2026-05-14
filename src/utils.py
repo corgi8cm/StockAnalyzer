@@ -3,7 +3,7 @@ import requests
 import shioaji as sj
 from enum import Enum
 
-from typing import List
+from typing import List, Callable
 from datetime import datetime, timedelta, date
 from shioaji.data import Ticks
 from dataclasses import dataclass
@@ -13,6 +13,36 @@ from dataclasses import dataclass
 class CodeInfo:
     code: str
     name: str
+
+
+class Filter:
+    """A class to filter stock codes based on certain criteria."""
+
+    def __init__(self):
+        self.logics: List[Callable[[CodeInfo], bool]] = []
+
+    def register_logic(self, logic: Callable[[CodeInfo], bool]):
+        self.logics.append(logic)
+
+    def filter(self, codes: List[CodeInfo]) -> List[CodeInfo]:
+        """Filter out codes that are not in the desired categories.
+        
+        Parameters
+        ----------
+        codes : List[CodeInfo]
+            The list of CodeInfo objects to filter.
+        
+        Returns
+        -------
+        List[CodeInfo]
+            The filtered list of CodeInfo objects.
+        """
+        filtered = []
+        for logic in self.logics:
+            for c in codes:
+                if logic(c):
+                    filtered.append(c)
+        return filtered
 
 
 def get_stock_codes_from_url(url: str) -> List[CodeInfo]:
