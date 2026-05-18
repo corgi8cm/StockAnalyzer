@@ -4,6 +4,7 @@ import datetime
 import shioaji as sj
 import pdb
 
+from dataclasses import dataclass
 from typing import List, Dict, Tuple
 # from tqdm import tqdm
 from shioaji.data import Ticks, Kbars
@@ -13,6 +14,13 @@ from src import utils
 
 logger = logging.getLogger(__name__)
 
+@dataclass
+class RetrieveOrder:
+    max_update_range: int
+    long_term_range: int
+    short_term_range: int
+
+
 class Retriever:
     """A class to retrieve stock data using Shioaji API."""
     def __init__(self, api: sj.Shioaji):
@@ -20,6 +28,7 @@ class Retriever:
         self.contracts = self.api.Contracts.Stocks
         if self.contracts is None:
             raise ValueError(f"Stock contract not found")
+        self.kbars: Dict[str, Kbars] = {}
 
     def get_contract(self) -> StreamStockContracts:
         """Return the stock contract for a given stock code."""
@@ -29,7 +38,18 @@ class Retriever:
         """Return the stock contract for a given stock code."""
         return self.contracts[code]
     
-    def get_kbars(
+    def update_kbars(
+        self, 
+        code: str, 
+        end_dt: datetime.date, 
+        n: int
+    ) -> None:
+        """Update the kbars data for a given stock code and date range."""
+        start_dt = utils.get_date_n_workdays_before(end_dt, n)
+        kbars = self.retrieve_kbars(code, start_dt, end_dt)
+        self.kbars[code] = kbars
+
+    def retrieve_kbars(
         self, code: str, start: datetime.date, end: datetime.date
     ) -> Kbars:
         """Return the kbars data for a given stock code and date range."""
@@ -42,6 +62,8 @@ class Retriever:
             end=end.strftime("%Y-%m-%d")
         )
         time.sleep(0.1)  # To avoid hitting API rate limits
+        if len(kbars.Close) == 0:
+            raise ValueError(f"No kbar data found for {code} from {start} to {end}")
         return kbars
     
     def get_close(
@@ -57,33 +79,22 @@ class Retriever:
             daily_closings[date_key] = close
         return sorted(daily_closings.items())[-days:]
     
-    def get_day_ma(self, code: str, end_dt: datetime.date, n: int) -> float:
+    def get_day_ma(self, kbar: Kbars, n: int) -> float:
         """Return the n-day moving average of close price for a stock code."""
-        start_dt = utils.get_date_n_workdays_before(end_dt, n)
-        kbars = self.get_kbars(
-            code,
-            start_dt,
-            end_dt
-        )
-        
-        closes = self.get_close(n, kbars.ts, kbars.Close)
+        closes = self.get_close(n, kbar.ts, kbar.Close)
         return sum([c[1] for c in closes]) / n 
     
-    def get_variation(self, code: str, end_dt: datetime.date, n: int) -> float:
+    def get_variation(
+        self, 
+        kbar: Kbars,  
+    ) -> float:
         """Return the variation in close price from n days ago to end_dt."""
-        if n < 2:
+        d = len(kbar.Close)
+        if d < 2:
             raise ValueError(
-                f"Not enough data to calculate variation for {code}"
+                f"Not enough data to calculate variation: only {d} data points available"
             )
-
-        start_dt = utils.get_date_n_workdays_before(end_dt, n)
-        kbars = self.get_kbars(
-            code,
-            start_dt,
-            end_dt
-        )
-        
-        closes = self.get_close(n, kbars.ts, kbars.Close)
+        closes = self.get_close(d, kbar.ts, kbar.Close)
         variations = [
             closes[i + 1][1] - closes[i][1] 
             for i in range(len(closes) - 1)

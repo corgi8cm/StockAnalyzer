@@ -2,8 +2,9 @@ import time
 import datetime
 import shioaji as sj
 import numpy as np
+
 from typing import List, Dict
-from shioaji.data import Ticks
+from shioaji.data import Ticks, Kbars
 from abc import ABC
 from enum import Enum, auto
 
@@ -11,8 +12,8 @@ from src.retriever import Retriever
 from src import utils
 
 
-class Parser(ABC):
-    """A base class to parse stocks information."""
+class RSIParser(ABC):
+    """A base class to parse stocks RSI information."""
     def __init__(self, retriever: Retriever):
         """
         Parameters
@@ -22,16 +23,16 @@ class Parser(ABC):
         """
         self.retriever = retriever
 
-    def update(self, code: str):
+    def update(self, code: str, kbar: Kbars, days: int):
         """Update the information for a stock code."""
         raise NotImplementedError
     
 
-class GoldenCross(Parser):
+class GoldenCross(RSIParser):
     ...
 
 
-class RSI(Parser):
+class RSI(RSIParser):
     """
     1. Momentum Strength Confirmation
         * RSI > 50: Bullish momentum is strong, a potential buying opportunity.
@@ -51,10 +52,16 @@ class RSI(Parser):
             The retriever for the stocks.
         """
         super().__init__(retriever)
-        self.rsi_dict: Dict[str, int] = {}
+        self.long_rsi_dict: Dict[str, int] = {}
+        self.short_rsi_dict: Dict[str, int] = {}
 
-    def update(self, code: str, end_dt: datetime.date, days: int) -> int:
-        variations = self.retriever.get_variation(code, end_dt, days)
+    def calculate_rsi(self, variations: List[float], days: int) -> float:
+        """Calculate the RSI for a given stock code and date range."""
+        if len(variations) < days:
+            raise ValueError(
+                f"Not enough data to calculate RSI: only {len(variations)} variations available, but {days} required"
+            )
+        variations = variations[-days:]
         gain_loss = [0, 0]
         for v in variations:
             if v > 0:
@@ -64,17 +71,41 @@ class RSI(Parser):
         gain_loss[0] = gain_loss[0] / days
         gain_loss[1] = gain_loss[1] / days
         if gain_loss[1] == 0:
-            self.rsi_dict[code] = 100
             return 100
 
         rs = gain_loss[0] / (-1 * gain_loss[1])
-        rsi = 100 - (100 / (1 + rs))
-        self.rsi_dict[code] = rsi
-        return rsi
-    
-    def get_rsi(self, code: str):
-        return self.rsi_dict.get(code, None)
+        return 100 - (100 / (1 + rs))
 
-    def is_underestimated(self, code: str) -> bool:
-        rsi = self.get_rsi(code)
-        return rsi < 30
+    def update(self, code: str, long_term: int, short_term: int) -> None:
+        kbar = self.retriever.kbars.get(code, None)
+        if kbar is None:
+            raise ValueError(f"Kbar data for {code} not found")
+        variations = self.retriever.get_variation(kbar)
+        if len(variations) < long_term:
+            raise ValueError(
+                f"Not enough data to calculate RSI for {code}: only {len(variations)} variations available, but {long_term} required"
+            )
+        long_rsi = self.calculate_rsi(variations, long_term)
+        short_rsi = self.calculate_rsi(variations, short_term)
+        self.long_rsi_dict[code] = long_rsi
+        self.short_rsi_dict[code] = short_rsi
+
+    def get_rsi(self, code: str, long_term: bool) -> float:
+        if long_term:
+            return self.long_rsi_dict.get(code, None)
+        return self.short_rsi_dict.get(code, None)
+
+    def near_golden_cross(self, code: str) -> bool:
+        if self.get_rsi(code, False) is None or self.get_rsi(code, True) is None:
+            raise ValueError(f"RSI for {code} not found")
+        condition = []
+        condition.append(self.short_rsi_dict[code] < self.long_rsi_dict[code])
+        diff = self.short_rsi_dict[code] - self.long_rsi_dict[code] < 5
+        c = True if diff > -2.5 and diff < 0 else False
+        condition.append(c)
+        return all(condition)
+
+    def is_underestimated(self, code: str, long_term: bool) -> bool:
+        if self.get_rsi(code, long_term) is None:
+            raise ValueError(f"RSI for {code} not found")
+        return self.get_rsi(code, long_term) < 30
