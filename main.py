@@ -107,7 +107,7 @@ if __name__ == "__main__":
 
     api = sj.Shioaji()
     accounts = api.login(
-        key["Key"]["api_key"], 
+        key["SecondKey"]["api_key"], 
         key["SecondKey"]["secret_key"]
     )
 
