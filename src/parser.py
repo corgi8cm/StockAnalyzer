@@ -2,6 +2,7 @@ import time
 import datetime
 import shioaji as sj
 import numpy as np
+import logging
 
 from typing import List, Dict
 from shioaji.data import Ticks, Kbars
@@ -11,6 +12,7 @@ from enum import Enum, auto
 from src.retriever import Retriever
 from src import utils
 
+logger = logging.getLogger(__name__)
 
 class RSIParser(ABC):
     """A base class to parse stocks RSI information."""
@@ -76,12 +78,12 @@ class RSI(RSIParser):
         rs = gain_loss[0] / (-1 * gain_loss[1])
         return 100 - (100 / (1 + rs))
 
-    def update(self, code: str, long_term: int, short_term: int) -> None:
+    def update(self, code: str, long_term: int, short_term: int) -> bool:
         kbar = self.retriever.kbars.get(code, None)
         if kbar is None:
             raise ValueError(f"Kbar data for {code} not found")
         variations = self.retriever.get_variation(kbar)
-        if len(variations) < long_term:
+        if len(variations) < long_term + 1:
             raise ValueError(
                 f"Not enough data to calculate RSI for {code}: only {len(variations)} variations available, but {long_term} required"
             )
@@ -89,6 +91,7 @@ class RSI(RSIParser):
         short_rsi = self.calculate_rsi(variations, short_term)
         self.long_rsi_dict[code] = long_rsi
         self.short_rsi_dict[code] = short_rsi
+        return True
 
     def get_rsi(self, code: str, long_term: bool) -> float:
         if long_term:

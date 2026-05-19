@@ -47,7 +47,15 @@ class Retriever:
         """Update the kbars data for a given stock code and date range."""
         start_dt = utils.get_date_n_workdays_before(end_dt, n)
         kbars = self.retrieve_kbars(code, start_dt, end_dt)
-        self.kbars[code] = kbars
+        latest_date = datetime.datetime.fromtimestamp(kbars.ts[-1] / 1e9).strftime('%Y-%m-%d')
+        if latest_date == str(end_dt):
+            self.kbars[code] = kbars
+            return True
+        logger.error(
+            f"Failed to update kbars for {code}: latest data point is {latest_date}, expected {end_dt}"
+        )
+        return False
+            
 
     def retrieve_kbars(
         self, code: str, start: datetime.date, end: datetime.date
@@ -74,8 +82,8 @@ class Retriever:
     ) -> Tuple[str, float]:
         """Return a dictionary mapping date strings to close prices."""
         daily_closings = {}
-        for ts, close in zip(ts, closes):
-            date_key = datetime.datetime.fromtimestamp(ts / 1e9).strftime('%Y-%m-%d')
+        for t, close in zip(ts, closes):
+            date_key = datetime.datetime.fromtimestamp(t / 1e9).strftime('%Y-%m-%d')
             daily_closings[date_key] = close
         return sorted(daily_closings.items())[-days:]
     
