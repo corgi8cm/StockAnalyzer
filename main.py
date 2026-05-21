@@ -116,7 +116,10 @@ if __name__ == "__main__":
         key["SecondKey"]["api_key"], 
         key["SecondKey"]["secret_key"]
     )
-
+    usage = api.usage()
+    logger.info(f"已用 {usage.bytes / 1024 / 1024:.2f} MB / "
+                f"上限 {usage.limit_bytes / 1024 / 1024:.0f} MB / "
+                f"剩餘 {usage.remaining_bytes / 1024 / 1024:.2f} MB")
     try:
         main(api)
     except Exception as e:
