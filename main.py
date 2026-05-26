@@ -13,6 +13,7 @@ from tqdm import tqdm
 from src.retriever import Retriever, RetrieveOrder
 from src.parser import RSI, Volume
 from src import utils
+from openpyxl import Workbook
 
 # 加载日志配置
 logging_config_path = Path(__file__).parent.joinpath("logging_config.json")
@@ -78,31 +79,66 @@ def main(api: sj.Shioaji):
             report_list.append(c)
         
     logger.info(f"Reporting results for {len(report_list)} target stock codes...")
+    results = []
     for c in tqdm(report_list):
         short_rsi = rsi.get_rsi(c.code, False)
         long_rsi = rsi.get_rsi(c.code, True)
         if short_rsi > 30 and long_rsi > 30:
             if short_rsi < 50 and long_rsi < 50:
                 logger.info(f"{c.name}: {c.code} short-term and long-term RSI are both under 50 and above 30.")
+        near_gc = None
         try:
-            if rsi.near_golden_cross(c.code):
+            near_gc = bool(rsi.near_golden_cross(c.code))
+            if near_gc:
                 logger.info(f"{c.name}: {c.code} is near golden cross.")
         except ValueError as e:
             logger.error(f"Error occurred while checking golden cross for {c.code}: {e}")
         
+        volume_ratio = None
         try:
             volume_ratio = volume.calculate_volume_ratio(
                 c.code, 
                 volume_retrieve_order.long_term_range, 
                 volume_retrieve_order.short_term_range
             )
-            if volume_ratio > 1.2:
+            if volume_ratio is not None and volume_ratio > 1.2:
                 logger.info(f"{c.name}: {c.code} has volume surge with volume ratio {volume_ratio} > 1.2")
         except ValueError as e:
             logger.error(f"Error occurred while calculating volume ratio for {c.code}: {e}")
+        # determine conditions
+        rsi_flag = (short_rsi > 30 and short_rsi < 50 and long_rsi > 30 and long_rsi < 50)
+        near_gc_flag = bool(near_gc) if near_gc is not None else False
+        volume_flag = (volume_ratio is not None and volume_ratio > 1.2)
+        # only keep stocks matching any condition
+        if rsi_flag or near_gc_flag or volume_flag:
+            results.append({
+                "name": c.name,
+                "code": c.code,
+                "rsi_30_50": rsi_flag,
+                "near_golden_cross": near_gc_flag,
+                "volume_ratio_gt_1_2": volume_flag,
+            })
         
-        # logger.info(f"{c.name}: {c.code} has potential golden cross with short-term RSI {rsi.get_rsi(c.code, False)} and long-term RSI {rsi.get_rsi(c.code, True)}")
-
+    # write results to Excel
+    try:
+        wb = Workbook()
+        ws = wb.active
+        headers = ["name", "code", "RSI_30_50", "near_golden_cross", "volume_ratio_gt_1.2"]
+        ws.append(headers)
+        for r in results:
+            ws.append([
+                r.get("name"),
+                r.get("code"),
+                r.get("rsi_30_50"),
+                r.get("near_golden_cross"),
+                r.get("volume_ratio_gt_1_2"),
+            ])
+        filename = f"report_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+        out_path = Path(__file__).parent.joinpath(filename)
+        wb.save(out_path)
+        logger.info(f"Saved Excel report to {out_path}")
+    except Exception as e:
+        logger.error(f"Failed to write Excel report: {e}")
     
 
 
