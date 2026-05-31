@@ -134,11 +134,11 @@ class RSI(Parser):
             logger.error(f"Error occurred while calculating RSI for {code}: {e}")
             return False
 
-        self.long_rsi_dict[code] = long_rsi
-        self.short_rsi_dict[code] = short_rsi
+        self.long_rsi_dict[code] = round(long_rsi, 2)
+        self.short_rsi_dict[code] = round(short_rsi, 2)
         return True
 
-    def get_rsi(self, code: str, long_term: bool) -> float:
+    def get_rsi(self, code: str, long_term: bool) -> float | None:
         if long_term:
             return self.long_rsi_dict.get(code, None)
         return self.short_rsi_dict.get(code, None)
@@ -205,7 +205,7 @@ class Volume(Parser):
             raise ValueError(
                 f"Not enough data to calculate volume ratio: only {len(avg_volumes)} average volumes available, but {long_term} required"
             )
-        return avg_volumes[-short_term] / avg_volumes[-long_term]
+        return round(avg_volumes[-short_term] / avg_volumes[-long_term], 2)
     
     def update(self, code: str, long_term: int, short_term: int) -> bool:
         kbar = self.retriever.kbars.get(code, None)

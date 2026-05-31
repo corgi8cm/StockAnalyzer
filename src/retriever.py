@@ -40,7 +40,7 @@ class Retriever:
         end_dt: datetime.date, 
         n: int
     ) -> bool:
-        """Update the kbars data for a given stock code and date range."""
+        """Update the kbars data for a given stock code and date range. Return True if update is successful, False otherwise."""
         start_dt = utils.get_date_n_workdays_before(end_dt, n)
         stocks = self.get_stock(code)
         if stocks is None:
