@@ -1,42 +1,41 @@
-import time
-import datetime
-import shioaji as sj
-import numpy as np
+"""Stock analysis parsers using Strategy Pattern."""
+
 import logging
-import pdb
+from abc import ABC, abstractmethod
+from typing import List, Dict, Optional, Tuple
+from datetime import datetime
 
-from typing import List, Dict, Tuple
-from shioaji.data import Ticks, Kbars
-from abc import ABC
-from enum import Enum, auto
-
+from shioaji.data import Kbars
 from src.retriever import Retriever
-from src import utils
+from src.data_processor import DateCalculator
 
 logger = logging.getLogger(__name__)
 
-class Parser(ABC):
-    """A base class to parse stocks RSI information."""
+
+class StockAnalyzer(ABC):
+    """Base class for stock analyzers (Strategy Pattern)."""
+    
     def __init__(self, retriever: Retriever):
-        """
+        """Initialize analyzer with data retriever.
+        
         Parameters
         ----------
-        retriever: Retriever
+        retriever : Retriever
             The retriever for the stocks.
         """
         self.retriever = retriever
 
-    def update(self, code: str, kbar: Kbars, days: int):
-        """Update the information for a stock code."""
+    @abstractmethod
+    def analyze(self, code: str, *args, **kwargs) -> Optional[float]:
+        """Analyze a stock and return result."""
         raise NotImplementedError
-    
-
-class GoldenCross(Parser):
-    ...
 
 
-class RSI(Parser):
+class RSIAnalyzer(StockAnalyzer):
     """
+    RSI (Relative Strength Index) Analyzer.
+    
+    Analysis Strategies:
     1. Momentum Strength Confirmation
         * RSI > 50: Bullish momentum is strong, a potential buying opportunity.
         * RSI < 50: Bearish momentum is strong, buying may be avoided.
@@ -47,184 +46,200 @@ class RSI(Parser):
         * If the 50-day moving average crosses above the 200-day moving average
           (Golden Cross) + RSI > 50, it may indicate a strong uptrend.
     """
+    
     def __init__(self, retriever: Retriever):
-        """
+        """Initialize RSI Analyzer.
+        
         Parameters
         ----------
-        retriever: Retriever
+        retriever : Retriever
             The retriever for the stocks.
         """
         super().__init__(retriever)
-        self.long_rsi_dict: Dict[str, int] = {}
-        self.short_rsi_dict: Dict[str, int] = {}
+        self.rsi_history: Dict[str, List[Dict[str, float]]] = {}
+        self.short_rsi_dict: Dict[str, List[float]] = {}
+        self.long_rsi_dict: Dict[str, List[float]] = {}
 
-    def get_variation(
-        self, 
-        kbar: Kbars,  
-    ) -> float:
-        """Return the variation in close price from n days ago to end_dt."""
-        d = len(kbar.Close)
-        if d < 2:
-            raise ValueError(
-                f"Not enough data to calculate variation: only {d} data points available"
-            )
-        closes = self.get_close(d, kbar.ts, kbar.Close)
-        variations = [
-            closes[i + 1][1] - closes[i][1] 
-            for i in range(len(closes) - 1)
-        ]
-        return variations
-    
-    def get_close(
-        self, 
-        days: int, 
-        ts: List[int], 
-        closes: List[float]
-    ) -> Tuple[str, float]:
-        """Return a dictionary mapping date strings to close prices."""
-        daily_closings = {}
-        for t, close in zip(ts, closes):
-            date_key = datetime.datetime.fromtimestamp(t / 1e9).strftime('%Y-%m-%d')
-            daily_closings[date_key] = close
-        return sorted(daily_closings.items())[-days:]
-    
-    def calculate_rsi(self, variations: List[float], days: int) -> float:
-        """Calculate the RSI for a given stock code and date range."""
-        if len(variations) < days:
-            raise ValueError(
-                f"Not enough data to calculate RSI: only {len(variations)} variations available, but {days} required"
-            )
-        variations = variations[-days:]
-        gain_loss = [0, 0]
-        for v in variations:
-            if v > 0:
-                gain_loss[0] += v
-            else:
-                gain_loss[1] += v
-        gain_loss[0] = gain_loss[0] / days
-        gain_loss[1] = gain_loss[1] / days
-        if gain_loss[1] == 0:
-            return 100
-
-        rs = gain_loss[0] / (-1 * gain_loss[1])
-        return 100 - (100 / (1 + rs))
-
-    def update(self, code: str, long_term: int, short_term: int) -> bool:
-        kbar = self.retriever.kbars.get(code, None)
-        if kbar is None:
-            logger.error(f"Kbar data for {code} not found")
-            return False
-        
-        try:
-            variations = self.get_variation(kbar)
-        except ValueError as e:
-            logger.error(f"Error occurred while retrieving variation for {code}: {e}")
-            return False
-        
-        if len(variations) < long_term + 1:
-            logger.error(
-                f"Not enough data to calculate RSI for {code}: only {len(variations)} variations available, but {long_term} required"
-            )
-            return False
-        
-        try:
-            long_rsi = self.calculate_rsi(variations, long_term)
-            short_rsi = self.calculate_rsi(variations, short_term)
-        except ValueError as e:
-            logger.error(f"Error occurred while calculating RSI for {code}: {e}")
-            return False
-
-        self.long_rsi_dict[code] = round(long_rsi, 2)
-        self.short_rsi_dict[code] = round(short_rsi, 2)
-        return True
-
-    def get_rsi(self, code: str, long_term: bool) -> float | None:
-        if long_term:
-            return self.long_rsi_dict.get(code, None)
-        return self.short_rsi_dict.get(code, None)
-
-    def near_golden_cross(self, code: str) -> bool:
-        if self.get_rsi(code, False) is None or self.get_rsi(code, True) is None:
-            raise ValueError(f"RSI for {code} not found")
-        condition = []
-        condition.append(self.short_rsi_dict[code] < self.long_rsi_dict[code])
-        diff = self.short_rsi_dict[code] - self.long_rsi_dict[code] < 5
-        c = True if diff > -2.5 and diff < 0 else False
-        condition.append(c)
-        return all(condition)
-
-    def is_underestimated(self, code: str, long_term: bool) -> bool:
-        if self.get_rsi(code, long_term) is None:
-            raise ValueError(f"RSI for {code} not found")
-        return self.get_rsi(code, long_term) < 30
-    
-
-class Volume(Parser):
-    def __init__(self, retriever: Retriever):
-        """
-        Parameters
-        ----------
-        retriever: Retriever
-            The retriever for the stocks.
-        """
-        super().__init__(retriever)
-        self.avg_volume_dict: Dict[str, List[int]] = {}
-        
-    def get_volume(
+    def update(
         self,
-        ts: List[int],
-        volumes: List[int]
-    ) -> List[Tuple[str, int]]:
-        """Return a dictionary mapping date strings to volumes."""
-        daily_volumes = []
-        for t, volume in zip(ts, volumes):
-            date_key = datetime.datetime.fromtimestamp(t / 1e9).strftime('%Y-%m-%d')
-            daily_volumes.append((date_key, volume))
-        return daily_volumes
-    
-    def calculate_avg_volume(self, volumes: List[Tuple[str, int]]) -> List[int]:
-        """Calculate the average volume for a given stock code and date range."""
-        avg_volume: Dict[str, int] = {}
-        day_counter: Dict[str, int] = {}
-        for vol in volumes:
-            avg_volume[vol[0]] = avg_volume.get(vol[0], 0) + vol[1]
-            day_counter[vol[0]] = day_counter.get(vol[0], 0) + 1
-        for date in avg_volume:
-            avg_volume[date] = avg_volume[date] / day_counter[date]        
-        return list(avg_volume.values())
-    
-    def calculate_volume_ratio(
-        self, 
-        code: str, 
-        long_term: int, 
-        short_term: int
-    ) -> float:
-        """Calculate the volume ratio for a given stock code and date range."""
-        avg_volumes = self.avg_volume_dict.get(code, [])
-        if len(avg_volumes) < long_term:
-            raise ValueError(
-                f"Not enough data to calculate volume ratio: only {len(avg_volumes)} average volumes available, but {long_term} required"
-            )
-        return round(avg_volumes[-short_term] / avg_volumes[-long_term], 2)
-    
-    def update(self, code: str, long_term: int, short_term: int) -> bool:
-        kbar = self.retriever.kbars.get(code, None)
-        if kbar is None:
-            logger.error(f"Kbar data for {code} not found")
-            return False
+        code: str,
+        long_term_range: int,
+        short_term_range: int,
+        duration: int,
+    ) -> None:
+        """Update RSI analysis for a stock code.
         
-        try:            
-            volumes = self.get_volume(kbar.ts, kbar.Volume)
-        except ValueError as e:
-            logger.error(f"Error occurred while retrieving volume for {code}: {e}")
-            return False
+        Parameters
+        ----------
+        code : str
+            Stock code.
+        long_term_range : int
+            Long-term RSI range in days.
+        short_term_range : int
+            Short-term RSI range in days.
+        duration : int
+            Duration for history tracking in days.
+        """
+        kbar = self.retriever.kbars.get(code)
+        if kbar is None or len(kbar.Close) == 0:
+            logger.warning(f"No kbar data found for {code}")
+            return
         
-        avg_volumes = self.calculate_avg_volume(volumes)
-        if len(avg_volumes) < long_term:
-            logger.error(
-                f"Not enough data to calculate average volume for {code}: only {len(avg_volumes)} days available, but {long_term} required"
-            )
-            return False
+        self._calculate_rsi(code, kbar, long_term_range, short_term_range, duration)
+
+    def _calculate_rsi(
+        self,
+        code: str,
+        kbar: Kbars,
+        long_term_range: int,
+        short_term_range: int,
+        duration: int,
+    ) -> None:
+        """Calculate RSI metrics for a stock."""
+        daily_closings = self._get_daily_closings(kbar)
+        closes_list = sorted(daily_closings.items())
         
-        self.avg_volume_dict[code] = avg_volumes
-        return True
+        # Calculate short-term and long-term RSI
+        short_rsi_values = []
+        long_rsi_values = []
+        
+        for i in range(len(closes_list) - max(long_term_range, short_term_range)):
+            # Short-term RSI
+            short_closes = [c[1] for c in closes_list[i:i + short_term_range]]
+            short_rsi = self._compute_rsi(short_closes)
+            short_rsi_values.append(short_rsi)
+            
+            # Long-term RSI
+            long_closes = [c[1] for c in closes_list[i:i + long_term_range]]
+            long_rsi = self._compute_rsi(long_closes)
+            long_rsi_values.append(long_rsi)
+        
+        # Store results
+        self.short_rsi_dict[code] = short_rsi_values
+        self.long_rsi_dict[code] = long_rsi_values
+        
+        # Store history for the specified duration
+        for i, (date, close) in enumerate(closes_list[-duration:]):
+            if code not in self.rsi_history:
+                self.rsi_history[code] = []
+            
+            short_idx = len(closes_list) - duration + i - (len(closes_list) - len(short_rsi_values))
+            long_idx = len(closes_list) - duration + i - (len(closes_list) - len(long_rsi_values))
+            
+            short_rsi = short_rsi_values[short_idx] if 0 <= short_idx < len(short_rsi_values) else None
+            long_rsi = long_rsi_values[long_idx] if 0 <= long_idx < len(long_rsi_values) else None
+            
+            self.rsi_history[code].append({
+                "date": date,
+                "short_rsi": short_rsi,
+                "long_rsi": long_rsi,
+            })
+
+    def get_latest_rsi(self, code: str, is_long_term: bool = False) -> Optional[float]:
+        """Get the latest RSI value for a stock.
+        
+        Parameters
+        ----------
+        code : str
+            Stock code.
+        is_long_term : bool
+            If True, return long-term RSI; otherwise return short-term RSI.
+            
+        Returns
+        -------
+        Optional[float]
+            Latest RSI value or None if not available.
+        """
+        if is_long_term:
+            values = self.long_rsi_dict.get(code, [])
+        else:
+            values = self.short_rsi_dict.get(code, [])
+        
+        return values[-1] if values else None
+
+    @staticmethod
+    def _get_daily_closings(kbar: Kbars) -> Dict[str, float]:
+        """Extract daily closing prices from kbar data."""
+        daily_closings = {}
+        for t, close in zip(kbar.ts, kbar.Close):
+            date_key = DateCalculator.timestamp_to_date(t)
+            if date_key not in daily_closings:
+                daily_closings[date_key] = close
+            else:
+                daily_closings[date_key] = close  # Keep latest
+        return daily_closings
+
+    @staticmethod
+    def _compute_rsi(closes: List[float]) -> float:
+        """Compute RSI from a list of closing prices.
+        
+        Parameters
+        ----------
+        closes : List[float]
+            List of closing prices.
+            
+        Returns
+        -------
+        float
+            RSI value (0-100).
+        """
+        if len(closes) < 2:
+            return 0.0
+        
+        changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+        gains = sum(max(c, 0) for c in changes)
+        losses = abs(sum(min(c, 0) for c in changes))
+        
+        avg_gain = gains / (len(changes) - 1) if len(changes) > 1 else 0
+        avg_loss = losses / (len(changes) - 1) if len(changes) > 1 else 0
+        
+        if avg_loss == 0:
+            return 100.0 if avg_gain > 0 else 0.0
+        
+        rs = avg_gain / avg_loss
+        rsi = 100 - (100 / (1 + rs))
+        return rsi
+
+
+class VolumeAnalyzer(StockAnalyzer):
+    """Volume trend analyzer."""
+    
+    def __init__(self, retriever: Retriever):
+        """Initialize Volume Analyzer."""
+        super().__init__(retriever)
+        self.volume_ratios: Dict[str, float] = {}
+
+    def analyze(self, code: str, long_term_range: int, short_term_range: int) -> Optional[float]:
+        """Analyze volume trend.
+        
+        Parameters
+        ----------
+        code : str
+            Stock code.
+        long_term_range : int
+            Long-term range in days.
+        short_term_range : int
+            Short-term range in days.
+            
+        Returns
+        -------
+        Optional[float]
+            Volume ratio or None if not available.
+        """
+        kbar = self.retriever.kbars.get(code)
+        if kbar is None or len(kbar.Volume) < long_term_range:
+            return None
+        
+        recent_volume = sum(kbar.Volume[-short_term_range:]) / short_term_range
+        historical_volume = sum(kbar.Volume[-long_term_range:]) / long_term_range
+        
+        if historical_volume == 0:
+            return None
+        
+        ratio = recent_volume / historical_volume
+        self.volume_ratios[code] = ratio
+        return ratio
+
+    def update(self, code: str, long_term_range: int) -> None:
+        """Update volume analysis for a stock."""
+        self.analyze(code, long_term_range, 1)

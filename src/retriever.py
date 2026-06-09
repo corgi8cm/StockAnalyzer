@@ -2,28 +2,31 @@ import time
 import logging
 import datetime
 import shioaji as sj
-import pdb
 
-from dataclasses import dataclass
-from typing import List, Dict, Tuple
-# from tqdm import tqdm
-from shioaji.data import Ticks, Kbars
-from shioaji.contracts import StreamStockContracts, Stock
+from typing import Dict, Optional
+from shioaji.data import Kbars
+from shioaji.contracts import Stock
 
-from src import utils
+from src.data_processor import DateCalculator
 
 logger = logging.getLogger(__name__)
 
-@dataclass
-class RetrieveOrder:
-    max_update_range: int
-    long_term_range: int
-    short_term_range: int
-
 
 class Retriever:
-    """A class to retrieve stock data using Shioaji API."""
+    """A class to retrieve stock data using Shioaji API (Facade Pattern)."""
     def __init__(self, api: sj.Shioaji):
+        """Initialize Retriever with Shioaji API.
+        
+        Parameters
+        ----------
+        api : sj.Shioaji
+            Shioaji API instance.
+            
+        Raises
+        ------
+        ValueError
+            If stock contract not found.
+        """
         self.api = api
         self.stocks = self.api.Contracts.Stocks
         if self.stocks is None:
@@ -31,7 +34,18 @@ class Retriever:
         self.kbars: Dict[str, Kbars] = {}
 
     def get_stock(self, code: str) -> Stock:
-        """Return the stock contract for a given stock code."""
+        """Return the stock contract for a given stock code.
+        
+        Parameters
+        ----------
+        code : str
+            Stock code.
+            
+        Returns
+        -------
+        Stock
+            Stock contract object.
+        """
         return self.stocks[code]
     
     def update_kbars(
@@ -40,8 +54,23 @@ class Retriever:
         end_dt: datetime.date, 
         n: int
     ) -> bool:
-        """Update the kbars data for a given stock code and date range. Return True if update is successful, False otherwise."""
-        start_dt = utils.get_date_n_workdays_before(end_dt, n)
+        """Update the kbars data for a given stock code and date range.
+        
+        Parameters
+        ----------
+        code : str
+            Stock code.
+        end_dt : datetime.date
+            End date for data retrieval.
+        n : int
+            Number of workdays to retrieve.
+            
+        Returns
+        -------
+        bool
+            True if update is successful, False otherwise.
+        """
+        start_dt = DateCalculator.get_workdays_before(end_dt, n)
         stocks = self.get_stock(code)
         if stocks is None:
             logger.error(f"Stock contract for {code} not found")
@@ -65,7 +94,22 @@ class Retriever:
     def retrieve_kbars(
         self, stocks: Stock, start: datetime.date, end: datetime.date
     ) -> Kbars:
-        """Return the kbars data for a given stock code and date range."""
+        """Return the kbars data for a given stock code and date range.
+        
+        Parameters
+        ----------
+        stocks : Stock
+            Stock contract.
+        start : datetime.date
+            Start date.
+        end : datetime.date
+            End date.
+            
+        Returns
+        -------
+        Kbars
+            Kbars data.
+        """
         kbars = self.api.kbars(
             stocks, 
             start=start.strftime("%Y-%m-%d"), 
@@ -73,9 +117,4 @@ class Retriever:
         )
         time.sleep(0.1)  # To avoid hitting API rate limits
         return kbars
-    
-    # def get_day_ma(self, kbar: Kbars, n: int) -> float:
-    #     """Return the n-day moving average of close price for a stock code."""
-    #     closes = self.get_close(n, kbar.ts, kbar.Close)
-    #     return sum([c[1] for c in closes]) / n 
 
