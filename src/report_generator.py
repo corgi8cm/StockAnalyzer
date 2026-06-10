@@ -3,11 +3,11 @@
 import logging
 import numpy as np
 import pandas as pd
+import pdb
 from pathlib import Path
-from datetime import datetime
 from typing import Optional, List, Dict
 
-from src.models import StockCode, AnalysisConfig
+from src.models import AnalysisConfig
 from src.data_processor import CSVReader, NumericConverter, DateCalculator
 
 logger = logging.getLogger(__name__)
@@ -158,35 +158,6 @@ class FundamentalsReportBuilder:
         return df
 
 
-class StockRanker:
-    """Ranks stocks based on financial metrics."""
-    
-    @staticmethod
-    def rank(df: pd.DataFrame, sort_columns: List[str] = None) -> pd.DataFrame:
-        """Rank stocks by financial metrics.
-        
-        Parameters
-        ----------
-        df : pd.DataFrame
-            Input dataframe with stock data.
-        sort_columns : List[str], optional
-            Columns to sort by. Defaults to ROIC, ROE, EPS.
-            
-        Returns
-        -------
-        pd.DataFrame
-            Ranked dataframe.
-        """
-        if sort_columns is None:
-            sort_columns = ["ROIC (%)", "ROE (%)", "eps"]
-        
-        df["ROE (%)"] = pd.to_numeric(df.get("ROE (%)"), errors="coerce")
-        df["ROIC (%)"] = pd.to_numeric(df.get("ROIC (%)"), errors="coerce")
-        df["eps"] = pd.to_numeric(df.get("eps"), errors="coerce")
-        
-        return df.sort_values(by=sort_columns, ascending=False)
-
-
 class RSIReportGenerator:
     """Generates RSI analysis reports (Builder-like pattern)."""
     
@@ -243,74 +214,81 @@ class RSIReportGenerator:
         self.df_ranked["code"] = self.df_ranked["code"].astype(str)
         
         return self.df_ranked.merge(rsi_pivot, on=["code", "name"], how="left")
-
-
-class AnalysisReportFilter:
-    """Filters analysis reports based on criteria."""
     
-    def __init__(self, df: pd.DataFrame, config: AnalysisConfig):
-        self.df = df
-        self.config = config
-    
-    def apply_filters(self) -> pd.DataFrame:
-        """Apply filtering criteria to dataframe.
+    def build_short_rsi(self) -> pd.DataFrame:
+        """Build the Short-term RSI report.
         
         Returns
         -------
         pd.DataFrame
-            Filtered dataframe.
+            Dataframe with short-term RSI values by date.
         """
-        before_count = len(self.df)
+        if not self.rsi_daily_rows or self.df_ranked is None:
+            logger.warning("No RSI data to build short RSI report")
+            return pd.DataFrame()
         
-        # Apply filters
-        self.df["Volume Ratio"] = pd.to_numeric(self.df.get("Volume Ratio"), errors="coerce")
-        self.df["Short RSI"] = pd.to_numeric(self.df.get("Short RSI"), errors="coerce")
+        ranked_df = self.df_ranked[["code", "name"]].copy()
+        ranked_df["code"] = ranked_df["code"].astype(str)
+        ranked_df["name"] = ranked_df["name"].astype(str)
         
-        filtered = self.df[
-            (self.df["Volume Ratio"] >= self.config.volume_ratio_threshold) &
-            (self.df["Short RSI"].between(self.config.short_rsi_min, self.config.short_rsi_max))
-        ]
+        rsi_daily_df = pd.DataFrame(self.rsi_daily_rows)
+        rsi_daily_df["date"] = pd.to_datetime(
+            rsi_daily_df["date"], format="%Y-%m-%d", errors="coerce"
+        ).dt.strftime("%Y%m%d")
         
-        after_count = len(filtered)
-        logger.info(
-            f"Filtered from {before_count} to {after_count} rows using "
-            f"Volume Ratio>={self.config.volume_ratio_threshold} and "
-            f"Short RSI {self.config.short_rsi_min}-{self.config.short_rsi_max}"
+        rsi_pivot = rsi_daily_df.pivot_table(
+            index=["code", "name"],
+            columns="date",
+            values="short_rsi",
+            aggfunc="first",
         )
         
-        return filtered
-
-
-class ExcelWriter:
-    """Writes dataframes to Excel files."""
-    
-    @staticmethod
-    def write(df: pd.DataFrame, filename: str, output_dir: Optional[Path] = None) -> Path:
-        """Write dataframe to Excel file.
+        rsi_pivot.columns = [f"{date}" for date in rsi_pivot.columns]
+        rsi_pivot = rsi_pivot.reset_index()
+        rsi_pivot["code"] = rsi_pivot["code"].astype(str)
         
-        Parameters
-        ----------
-        df : pd.DataFrame
-            Dataframe to write.
-        filename : str
-            Output filename.
-        output_dir : Path, optional
-            Output directory. Defaults to current directory.
-            
+        ordered_df = ranked_df.merge(rsi_pivot, on=["code", "name"], how="left")
+        
+        numeric_columns = ordered_df.select_dtypes(include=["float64", "float32"]).columns
+        ordered_df[numeric_columns] = ordered_df[numeric_columns].round(2)
+        
+        return ordered_df
+    
+    def build_long_rsi(self) -> pd.DataFrame:
+        """Build the Long-term RSI report.
+        
         Returns
         -------
-        Path
-            Path to the created file.
+        pd.DataFrame
+            Dataframe with long-term RSI values by date.
         """
-        if output_dir is None:
-            output_dir = Path.cwd()
+        if not self.rsi_daily_rows or self.df_ranked is None:
+            logger.warning("No RSI data to build long RSI report")
+            return pd.DataFrame()
         
-        output_path = output_dir / filename
+        ranked_df = self.df_ranked[["code", "name"]].copy()
+        ranked_df["code"] = ranked_df["code"].astype(str)
+        ranked_df["name"] = ranked_df["name"].astype(str)
         
-        try:
-            df.to_excel(output_path, index=False)
-            logger.info(f"Saved report to {output_path}")
-            return output_path
-        except Exception as e:
-            logger.error(f"Failed to write report: {e}")
-            raise
+        rsi_daily_df = pd.DataFrame(self.rsi_daily_rows)
+        rsi_daily_df["date"] = pd.to_datetime(
+            rsi_daily_df["date"], format="%Y-%m-%d", errors="coerce"
+        ).dt.strftime("%Y%m%d")
+        
+        rsi_pivot = rsi_daily_df.pivot_table(
+            index=["code", "name"],
+            columns="date",
+            values="long_rsi",
+            aggfunc="first",
+        )
+        
+        rsi_pivot.columns = [f"{date}" for date in rsi_pivot.columns]
+        rsi_pivot = rsi_pivot.reset_index()
+        rsi_pivot["code"] = rsi_pivot["code"].astype(str)
+        
+        ordered_df = ranked_df.merge(rsi_pivot, on=["code", "name"], how="left")
+        
+        numeric_columns = ordered_df.select_dtypes(include=["float64", "float32"]).columns
+        ordered_df[numeric_columns] = ordered_df[numeric_columns].round(2)
+        
+        return ordered_df

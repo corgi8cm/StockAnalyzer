@@ -29,7 +29,6 @@ class AnalysisConfig:
     short_rsi_max: float = 75.0
     rsi_long_term_range: int = 14
     rsi_short_term_range: int = 6
-    rsi_duration: int = 14
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
 
@@ -37,9 +36,10 @@ class AnalysisConfig:
 @dataclass
 class FilteringConfig:
     """Configuration for stock filtering."""
-    min_eps: float = 1.0
-    min_roe: float = 3.0
-    top_stocks: int = 50
+    min_operating_income: float = 100000.0
+    min_eps: float = 0.0
+    min_roe: float = 0.0
+    min_roic: float = 0.0
 
 
 @dataclass

@@ -9,20 +9,19 @@ import datetime
 import json
 import logging
 import logging.config
+import pandas as pd
 import shioaji as sj
+import pdb
 from pathlib import Path
 from tqdm import tqdm
 
 from src.models import StockCode, RetrieveOrder, AnalysisConfig, FilteringConfig
-from src.data_processor import CSVReader, DateCalculator, StockFilter
+# from src.data_processor import CSVReader, DateCalculator, StockFilter
 from src.parser import RSIAnalyzer, VolumeAnalyzer
 from src.retriever import Retriever
 from src.report_generator import (
     FundamentalsReportBuilder,
-    StockRanker,
     RSIReportGenerator,
-    AnalysisReportFilter,
-    ExcelWriter,
 )
 from src.config import ConfigLoader
 
@@ -41,9 +40,9 @@ def run_analyze(calculate_report, num):
         "This will be the last step to produce the final stock recommendations based on the calculate report."
     )
 
-def run_calculate(
+def run_calculate_rsi(
     api: sj.Shioaji,
-    analysis_date: datetime.date,
+    duration: int,
     df_ranked,
 ) -> None:
     """Run technical analysis and generate report.
@@ -52,39 +51,36 @@ def run_calculate(
     ----------
     api : sj.Shioaji
         Shioaji API instance.
-    analysis_date : datetime.date
-        Date for analysis.
+    duration : int
+        RSI calculation duration in days.
     df_ranked : pd.DataFrame
         Ranked stocks dataframe.
     """
     analysis_config = AnalysisConfig()
+    max_update_range = duration + analysis_config.rsi_long_term_range + 10  # Add buffer for long-term RSI calculation
     rsi_retrieve_order = RetrieveOrder(
-        max_update_range=40,
+        max_update_range=max_update_range,
         long_term_range=analysis_config.rsi_long_term_range,
         short_term_range=analysis_config.rsi_short_term_range,
-        duration=analysis_config.rsi_duration,
+        duration=duration,
     )
-    volume_retrieve_order = RetrieveOrder(
-        max_update_range=40,
-        long_term_range=analysis_config.volume_long_term_range,
-        short_term_range=analysis_config.volume_short_term_range,
-        duration=analysis_config.rsi_duration,
-    )
-    max_update_range = max(
-        rsi_retrieve_order.max_update_range,
-        volume_retrieve_order.max_update_range,
-    )
+    # volume_retrieve_order = RetrieveOrder(
+    #     max_update_range=max_update_range,
+    #     long_term_range=analysis_config.volume_long_term_range,
+    #     short_term_range=analysis_config.volume_short_term_range,
+    #     duration=analysis_config.rsi_duration,
+    # )
+    
 
     retriever = Retriever(api)
-    d = analysis_date or datetime.date.today()
     logger.info(f"Updating {len(df_ranked)} kbars stock code data for {max_update_range} days...")
     for c in tqdm(df_ranked["code"]):
         logger.debug(f"Updating {c} kbars stock code data...")
-        retriever.update_kbars(str(c), d, max_update_range)
+        retriever.update_kbars(str(c), datetime.date.today(), max_update_range)
 
     # Create analyzers
     rsi_analyzer = RSIAnalyzer(retriever)
-    volume_analyzer = VolumeAnalyzer(retriever)
+    # volume_analyzer = VolumeAnalyzer(retriever)
 
     logger.info(f"Analyzing {len(df_ranked)} stock codes information...")
     for c in tqdm(df_ranked["code"]):
@@ -94,11 +90,11 @@ def run_calculate(
             rsi_retrieve_order.short_term_range,
             rsi_retrieve_order.duration,
         )
-        volume_analyzer.analyze(
-            str(c),
-            volume_retrieve_order.long_term_range,
-            volume_retrieve_order.short_term_range,
-        )
+        # volume_analyzer.analyze(
+        #     str(c),
+        #     volume_retrieve_order.long_term_range,
+        #     volume_retrieve_order.short_term_range,
+        # )
 
     # Generate report
     logger.info(f"Generating report for {len(df_ranked)} target stock codes...")
@@ -116,37 +112,17 @@ def run_calculate(
                 str(c), n, item["date"], item["short_rsi"], item["long_rsi"]
             )
 
-    df_report = rsi_report.build()
-    df_report.to_excel(f"{d}_精選股票名單.xlsx", index=False)
-    logger.info(f"Saved calculate report to {d}_精選股票名單.xlsx")  
-
-
-def ranking(fundamentals_report: str):
-    """Rank stocks by financial metrics.
+    # Build separate reports for short_rsi and long_rsi
+    df_short_rsi = rsi_report.build_short_rsi()
+    df_long_rsi = rsi_report.build_long_rsi()
     
-    Parameters
-    ----------
-    fundamentals_report : str
-        Path to fundamentals report file.
-        
-    Returns
-    -------
-    pd.DataFrame or None
-        Ranked stocks dataframe.
-    """
-    import pandas as pd
-
-    if fundamentals_report is None:
-        logger.error("Fundamentals report file path is required for ranking.")
-        return None
-
-    try:
-        df = pd.read_excel(fundamentals_report)
-    except Exception as e:
-        logger.error(f"Failed to read fundamentals report: {e}")
-        return None
-
-    return StockRanker.rank(df)
+    # Save to Excel with two sheets
+    filename = f"{datetime.date.today()}_精選股票名單.xlsx"
+    with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+        df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
+        df_short_rsi.to_excel(writer, sheet_name="Short Term RSI", index=False)
+        df_long_rsi.to_excel(writer, sheet_name="Long Term RSI", index=False)
+    logger.info(f"Saved calculate report to {filename}")  
 
 
 def run_fundamentals_report(
@@ -194,17 +170,16 @@ class ArgumentManager:
 
     def parse_args(self) -> argparse.Namespace:
         """Parse command-line arguments."""
-        self._add_calculate_command()
-        self._add_analyze_command()
-        self._add_rank_command()
+        self._add_calculate_rsi_command()
+        # self._add_analyze_command()
         self._add_fundamentals_command()
         return self.parser.parse_args()
 
-    def _add_calculate_command(self) -> None:
-        """Add 'calculate' subcommand for technical analysis."""
+    def _add_calculate_rsi_command(self) -> None:
+        """Add 'calculate_rsi' subcommand for technical analysis."""
         cmd = self.subparsers.add_parser(
-            "calculate",
-            help="Run technical analysis and generate calculate report."
+            "calculate_rsi",
+            help="Run RSI calculation and generate report."
         )
         cmd.add_argument(
             "--fundamentals_report",
@@ -212,16 +187,16 @@ class ArgumentManager:
             help="Path to the fundamentals report Excel file.",
         )
         cmd.add_argument(
-            "--date",
-            type=lambda s: datetime.datetime.strptime(s, "%Y%m%d").date(),
-            default=None,
-            help="Optional analysis date in YYYYMMDD format. Defaults to today.",
+            "--duration",
+            type=int,
+            default=14,
+            help="RSI calculation duration in days. Defaults to 14.",
         )
         cmd.add_argument(
             "--num",
             type=int,
-            default=50,
-            help="Number of top stocks to analyze. Defaults to 50.",
+            default=200,
+            help="Number of top stocks to analyze. Defaults to 200.",
         )
 
     def _add_analyze_command(self) -> None:
@@ -238,20 +213,8 @@ class ArgumentManager:
         cmd.add_argument(
             "--num",
             type=int,
-            default=50,
-            help="Number of top stocks to output. Defaults to 50.",
-        )
-
-    def _add_rank_command(self) -> None:
-        """Add 'rank' subcommand for stock ranking."""
-        cmd = self.subparsers.add_parser(
-            "rank",
-            help="Rank stocks by financial metrics."
-        )
-        cmd.add_argument(
-            "--fundamentals_report",
-            required=True,
-            help="Path to the fundamentals report Excel file.",
+            default=200,
+            help="Number of top stocks to output. Defaults to 200.",
         )
 
     def _add_fundamentals_command(self) -> None:
@@ -286,12 +249,10 @@ def main() -> None:
     """Main entry point for the application."""
     args = ArgumentManager().parse_args()
 
-    if args.command == "calculate":
-        _handle_calculate(args)
+    if args.command == "calculate_rsi":
+        _handle_calculate_rsi(args)
     elif args.command == "analyze":
         run_analyze(args.calculate_report, args.num)
-    elif args.command == "rank":
-        _handle_rank(args)
     elif args.command == "fundamentals":
         run_fundamentals_report(
             args.income,
@@ -301,17 +262,29 @@ def main() -> None:
         )
 
 
-def _handle_calculate(args: argparse.Namespace) -> None:
-    """Handle calculate command."""
+def _handle_calculate_rsi(args: argparse.Namespace) -> None:
+    """Handle calculate_rsi command."""
     try:
-        df_ranked = ranking(args.fundamentals_report)
+        df_ranked = pd.read_excel(args.fundamentals_report)
         if df_ranked is None:
             return
 
         # Apply filtering criteria
         config = FilteringConfig()
+        # Remove stocks that are unprofitable and have negative cash flow
+        df_ranked = df_ranked[
+            ~((df_ranked["operating_income"] < 0) & 
+              (df_ranked["operating_cash_flow"] < 0))
+        ]
+
+        # Filter out stocks with very low operating income
+        df_ranked = df_ranked[
+            df_ranked["operating_income"].abs() > config.min_operating_income
+        ] 
+
         df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
         df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
+        df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
         df_ranked = df_ranked.sort_values(
             by=["ROIC (%)", "ROE (%)"],
             ascending=False
@@ -334,24 +307,11 @@ def _handle_calculate(args: argparse.Namespace) -> None:
             f"剩餘 {usage.remaining_bytes / 1024 / 1024:.2f} MB"
         )
         try:
-            run_calculate(api, args.date, df_ranked)
+            run_calculate_rsi(api, args.duration, df_ranked)
         finally:
             api.logout()
     except Exception as e:
-        logger.error(f"Error during calculate: {e}", exc_info=True)
-
-
-def _handle_rank(args: argparse.Namespace) -> None:
-    """Handle rank command."""
-    try:
-        df_ranked = ranking(args.fundamentals_report)
-        if df_ranked is None:
-            return
-
-        filename = f"ranked_stocks_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-        ExcelWriter.write(df_ranked, filename, Path(__file__).parent)
-    except Exception as e:
-        logger.error(f"Error during rank: {e}", exc_info=True)
+        logger.error(f"Error during calculate_rsi: {e}", exc_info=True)
 
 
 if __name__ == "__main__":

@@ -85,7 +85,9 @@ class RSIAnalyzer(StockAnalyzer):
             logger.warning(f"No kbar data found for {code}")
             return
         
-        self._calculate_rsi(code, kbar, long_term_range, short_term_range, duration)
+        self._calculate_rsi(
+            code, kbar, long_term_range, short_term_range, duration
+        )
 
     def _calculate_rsi(
         self,
@@ -123,8 +125,16 @@ class RSIAnalyzer(StockAnalyzer):
             if code not in self.rsi_history:
                 self.rsi_history[code] = []
             
-            short_idx = len(closes_list) - duration + i - (len(closes_list) - len(short_rsi_values))
-            long_idx = len(closes_list) - duration + i - (len(closes_list) - len(long_rsi_values))
+            short_idx = (
+                len(closes_list) - 
+                duration + i - 
+                (len(closes_list) - len(short_rsi_values))
+            )
+            long_idx = (
+                len(closes_list) - 
+                duration + i - 
+                (len(closes_list) - len(long_rsi_values))
+            )
             
             short_rsi = short_rsi_values[short_idx] if 0 <= short_idx < len(short_rsi_values) else None
             long_rsi = long_rsi_values[long_idx] if 0 <= long_idx < len(long_rsi_values) else None
@@ -156,6 +166,23 @@ class RSIAnalyzer(StockAnalyzer):
             values = self.short_rsi_dict.get(code, [])
         
         return values[-1] if values else None
+
+    def analyze(self, code: str, *args, **kwargs) -> Optional[float]:
+        """Analyze stock RSI (returns latest short-term RSI).
+        
+        Parameters
+        ----------
+        code : str
+            Stock code.
+        *args, **kwargs
+            Additional arguments (for interface compatibility).
+            
+        Returns
+        -------
+        Optional[float]
+            Latest short-term RSI value or None if not available.
+        """
+        return self.get_latest_rsi(code, is_long_term=False)
 
     @staticmethod
     def _get_daily_closings(kbar: Kbars) -> Dict[str, float]:
