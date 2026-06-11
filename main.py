@@ -34,13 +34,96 @@ logging.config.dictConfig(logging_config)
 logger = logging.getLogger(__name__)
 
 
-def run_analyze(calculate_report, num):
-    NotImplementedError(
-        "Final analysis and filtering logic is not implemented yet. " + 
-        "This will be the last step to produce the final stock recommendations based on the calculate report."
-    )
+def run_analyze(calculate_report: str) -> None:
+    raise NotImplementedError("Analyze functionality is not implemented yet.")
 
-def run_calculate_rsi(
+
+def _build_rsi_crossovers(
+    df_short: pd.DataFrame, 
+    df_long: pd.DataFrame
+) -> pd.DataFrame:
+    """Build RSI crossover rows from short-term and long-term RSI sheets."""
+    def normalize(df: pd.DataFrame) -> pd.DataFrame:
+        df = df.copy()
+        df["code"] = df["code"].astype(str)
+        df["name"] = df["name"].astype(str)
+        date_cols = [col for col in df.columns if col not in ["code", "name"]]
+        sorted_cols = sorted(date_cols, key=lambda x: str(x))
+        return df[["code", "name"] + sorted_cols]
+
+    df_short = normalize(df_short)
+    df_long = normalize(df_long)
+
+    short_indexed = df_short.set_index(["code", "name"])
+    long_indexed = df_long.set_index(["code", "name"])
+
+    date_columns = [col for col in df_short.columns if col not in ["code", "name"]]
+    if not date_columns:
+        return pd.DataFrame(
+            columns=[
+                "code",
+                "name",
+                "crossover_date",
+                "crossover_type",
+                "previous_short_rsi",
+                "previous_long_rsi",
+                "short_rsi",
+                "long_rsi",
+                "previous_diff",
+                "current_diff",
+            ]
+        )
+
+    crossover_rows = []
+    for code_name, short_row in short_indexed.iterrows():
+        if code_name not in long_indexed.index:
+            continue
+
+        long_row = long_indexed.loc[code_name]
+        prev_short = None
+        prev_long = None
+
+        for date in date_columns:
+            if date not in short_row.index or date not in long_row.index:
+                continue
+
+            curr_short = short_row[date]
+            curr_long = long_row[date]
+            if pd.isna(curr_short) or pd.isna(curr_long):
+                continue
+
+            if prev_short is not None and prev_long is not None:
+                previous_diff = prev_short - prev_long
+                current_diff = curr_short - curr_long
+
+                if previous_diff < 0 and current_diff >= 0:
+                    crossover_type = "Golden Cross"
+                elif previous_diff > 0 and current_diff <= 0:
+                    crossover_type = "Death Cross"
+                else:
+                    crossover_type = None
+
+                if crossover_type is not None:
+                    crossover_rows.append({
+                        "code": code_name[0],
+                        "name": code_name[1],
+                        "crossover_date": date,
+                        "crossover_type": crossover_type,
+                        "previous_short_rsi": round(prev_short, 2),
+                        "previous_long_rsi": round(prev_long, 2),
+                        "short_rsi": round(curr_short, 2),
+                        "long_rsi": round(curr_long, 2),
+                        "previous_diff": round(previous_diff, 2),
+                        "current_diff": round(current_diff, 2),
+                    })
+
+            prev_short = curr_short
+            prev_long = curr_long
+
+    return pd.DataFrame(crossover_rows)
+
+
+def run_calculate(
     api: sj.Shioaji,
     duration: int,
     df_ranked,
@@ -116,12 +199,20 @@ def run_calculate_rsi(
     df_short_rsi = rsi_report.build_short_rsi()
     df_long_rsi = rsi_report.build_long_rsi()
     
-    # Save to Excel with two sheets
-    filename = f"{datetime.date.today()}_精選股票名單.xlsx"
+    df_crossovers = _build_rsi_crossovers(df_short_rsi, df_long_rsi)
+    if df_crossovers.empty:
+        logger.info("No RSI crossover signals found in the report.")
+    else:
+        logger.info(f"Found {len(df_crossovers)} RSI crossover records.")
+
+
+    # Save to Excel
+    filename = f"{datetime.date.today()}_股票計算結果.xlsx"
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
         df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
         df_short_rsi.to_excel(writer, sheet_name="Short Term RSI", index=False)
         df_long_rsi.to_excel(writer, sheet_name="Long Term RSI", index=False)
+        df_crossovers.to_excel(writer, sheet_name="RSI Crossovers", index=False)
     logger.info(f"Saved calculate report to {filename}")  
 
 
@@ -170,16 +261,16 @@ class ArgumentManager:
 
     def parse_args(self) -> argparse.Namespace:
         """Parse command-line arguments."""
-        self._add_calculate_rsi_command()
-        # self._add_analyze_command()
+        self._add_calculate_command()
+        self._add_analyze_command()
         self._add_fundamentals_command()
         return self.parser.parse_args()
 
-    def _add_calculate_rsi_command(self) -> None:
-        """Add 'calculate_rsi' subcommand for technical analysis."""
+    def _add_calculate_command(self) -> None:
+        """Add 'calculate' subcommand for technical analysis."""
         cmd = self.subparsers.add_parser(
-            "calculate_rsi",
-            help="Run RSI calculation and generate report."
+            "calculate",
+            help="Run calculation and generate report."
         )
         cmd.add_argument(
             "--fundamentals_report",
@@ -209,12 +300,6 @@ class ArgumentManager:
             "--calculate_report",
             required=True,
             help="Path to the calculate report Excel file.",
-        )
-        cmd.add_argument(
-            "--num",
-            type=int,
-            default=200,
-            help="Number of top stocks to output. Defaults to 200.",
         )
 
     def _add_fundamentals_command(self) -> None:
@@ -249,10 +334,23 @@ def main() -> None:
     """Main entry point for the application."""
     args = ArgumentManager().parse_args()
 
-    if args.command == "calculate_rsi":
-        _handle_calculate_rsi(args)
+    if args.command == "calculate":
+        try:
+            df_ranked = handle_calculate(args)
+        except Exception as e:
+            logger.error(f"Error during calculate: {e}", exc_info=True)
+            return
+
+        key_path = Path(__file__).parent.parent.joinpath("api_key.yaml")
+        api = get_api(key_path)
+        try:
+            run_calculate(api, args.duration, df_ranked)
+        except Exception as e:
+            logger.error(f"Error during calculate: {e}", exc_info=True)
+        finally:
+            api.logout()
     elif args.command == "analyze":
-        run_analyze(args.calculate_report, args.num)
+        run_analyze(args.calculate_report)
     elif args.command == "fundamentals":
         run_fundamentals_report(
             args.income,
@@ -261,57 +359,48 @@ def main() -> None:
             args.output,
         )
 
+def get_api(key_path: Path) -> sj.Shioaji:
+    # Get API credentials
+    config_loader = ConfigLoader()
+    key = config_loader.get_api_key(key_path)
 
-def _handle_calculate_rsi(args: argparse.Namespace) -> None:
-    """Handle calculate_rsi command."""
-    try:
-        df_ranked = pd.read_excel(args.fundamentals_report)
-        if df_ranked is None:
-            return
+    api = sj.Shioaji()
+    accounts = api.login(
+        key["api_key"],
+        key["secret_key"],
+    )
+    return api
 
-        # Apply filtering criteria
-        config = FilteringConfig()
-        # Remove stocks that are unprofitable and have negative cash flow
-        df_ranked = df_ranked[
-            ~((df_ranked["operating_income"] < 0) & 
-              (df_ranked["operating_cash_flow"] < 0))
-        ]
-
-        # Filter out stocks with very low operating income
-        df_ranked = df_ranked[
-            df_ranked["operating_income"].abs() > config.min_operating_income
-        ] 
-
-        df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
-        df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
-        df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
-        df_ranked = df_ranked.sort_values(
-            by=["ROIC (%)", "ROE (%)"],
-            ascending=False
-        ).head(args.num)
-
-        # Get API credentials
-        key_path = Path(__file__).parent.parent.joinpath("api_key.yaml")
-        config_loader = ConfigLoader()
-        key = config_loader.get_api_key(key_path)
-
-        api = sj.Shioaji()
-        accounts = api.login(
-            key["api_key"],
-            key["secret_key"],
+def handle_calculate(args: argparse.Namespace) -> pd.DataFrame:
+    """Handle calculate command."""
+    df_ranked = pd.read_excel(args.fundamentals_report)
+    if df_ranked is None:
+        raise ValueError(
+            f"Failed to read fundamentals report from {args.fundamentals_report}"
         )
-        usage = api.usage()
-        logger.info(
-            f"已用 {usage.bytes / 1024 / 1024:.2f} MB / "
-            f"上限 {usage.limit_bytes / 1024 / 1024:.0f} MB / "
-            f"剩餘 {usage.remaining_bytes / 1024 / 1024:.2f} MB"
-        )
-        try:
-            run_calculate_rsi(api, args.duration, df_ranked)
-        finally:
-            api.logout()
-    except Exception as e:
-        logger.error(f"Error during calculate_rsi: {e}", exc_info=True)
+
+
+    # Apply filtering criteria
+    config = FilteringConfig()
+    # Remove stocks that are unprofitable and have negative cash flow
+    df_ranked = df_ranked[
+        ~((df_ranked["operating_income"] < 0) & 
+            (df_ranked["operating_cash_flow"] < 0))
+    ]
+
+    # Filter out stocks with very low operating income
+    df_ranked = df_ranked[
+        df_ranked["operating_income"].abs() > config.min_operating_income
+    ] 
+
+    df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
+    df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
+    df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
+    df_ranked = df_ranked.sort_values(
+        by=["ROIC (%)", "ROE (%)"],
+        ascending=False
+    ).head(args.num)
+    return df_ranked
 
 
 if __name__ == "__main__":
