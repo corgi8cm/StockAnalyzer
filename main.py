@@ -23,7 +23,12 @@ from src.report_generator import (
     FundamentalsReportBuilder,
     RSIReportGenerator,
 )
-from src.utils import build_daily_close_map, build_rsi_crossovers
+from src.utils import (
+    build_nday_average_sheet,
+    build_daily_close_map,
+    build_ma_crossovers,
+    build_rsi_crossovers,
+)
 from src.config import ConfigLoader
 
 # Setup logging
@@ -61,7 +66,7 @@ def run_calculate(
     if isinstance(date, str):
         date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     analysis_config = AnalysisConfig()
-    max_update_range = duration + analysis_config.rsi_long_term_range + 10  # Add buffer for long-term RSI calculation
+    max_update_range = duration + analysis_config.get_max_value() + 10  # Add buffer for calculation
     rsi_retrieve_order = RetrieveOrder(
         max_update_range=max_update_range,
         long_term_range=analysis_config.rsi_long_term_range,
@@ -120,12 +125,21 @@ def run_calculate(
     df_short_rsi = rsi_report.build_short_rsi()
     df_long_rsi = rsi_report.build_long_rsi()
 
-    close_price_map = _build_daily_close_map(retriever, df_ranked["code"])
-    df_crossovers = _build_rsi_crossovers(df_short_rsi, df_long_rsi, close_price_map)
+    close_price_map = build_daily_close_map(retriever, df_ranked["code"])
+    df_crossovers = build_rsi_crossovers(df_short_rsi, df_long_rsi, close_price_map)
+    df_5day_avg = build_nday_average_sheet(close_price_map, df_ranked, window_days=5)
+    df_30day_avg = build_nday_average_sheet(close_price_map, df_ranked, window_days=30)
+    df_ma_crossovers = build_ma_crossovers(df_5day_avg, df_30day_avg, close_price_map)
+
     if df_crossovers.empty:
         logger.info("No RSI crossover signals found in the report.")
     else:
         logger.info(f"Found {len(df_crossovers)} RSI crossover records.")
+
+    if df_ma_crossovers.empty:
+        logger.info("No MA crossover signals found in the report.")
+    else:
+        logger.info(f"Found {len(df_ma_crossovers)} MA crossover records.")
 
 
     # Save to Excel
@@ -135,6 +149,9 @@ def run_calculate(
         df_short_rsi.to_excel(writer, sheet_name="Short Term RSI", index=False)
         df_long_rsi.to_excel(writer, sheet_name="Long Term RSI", index=False)
         df_crossovers.to_excel(writer, sheet_name="RSI Crossovers", index=False)
+        df_5day_avg.to_excel(writer, sheet_name="Short MA", index=False)
+        df_30day_avg.to_excel(writer, sheet_name="Long MA", index=False)
+        df_ma_crossovers.to_excel(writer, sheet_name="MA Crossovers", index=False)
     logger.info(f"Saved calculate report to {filename}")  
 
 

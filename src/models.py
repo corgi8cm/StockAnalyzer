@@ -1,6 +1,6 @@
 """Data models for stock analysis."""
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import List, Dict, Optional
 from datetime import date
 
@@ -29,8 +29,17 @@ class AnalysisConfig:
     short_rsi_max: float = 75.0
     rsi_long_term_range: int = 14
     rsi_short_term_range: int = 6
+    ma_long_term_range: int = 30
+    ma_short_term_range: int = 5
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
+
+    def get_max_value(self) -> float:
+        """Get the maximum value among all numeric configuration parameters."""
+        config_dict = asdict(self)
+        return max(
+            v for v in config_dict.values() if isinstance(v, (int, float))
+        )
 
 
 @dataclass
