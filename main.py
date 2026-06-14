@@ -15,6 +15,7 @@ import pdb
 from pathlib import Path
 from tqdm import tqdm
 
+from src.data_processor import DateCalculator
 from src.models import StockCode, RetrieveOrder, AnalysisConfig, FilteringConfig
 # from src.data_processor import CSVReader, DateCalculator, StockFilter
 from src.parser import RSIAnalyzer, VolumeAnalyzer
@@ -39,8 +40,9 @@ def run_analyze(calculate_report: str) -> None:
 
 
 def _build_rsi_crossovers(
-    df_short: pd.DataFrame, 
-    df_long: pd.DataFrame
+    df_short: pd.DataFrame,
+    df_long: pd.DataFrame,
+    close_prices: dict,
 ) -> pd.DataFrame:
     """Build RSI crossover rows from short-term and long-term RSI sheets."""
     def normalize(df: pd.DataFrame) -> pd.DataFrame:
@@ -71,6 +73,10 @@ def _build_rsi_crossovers(
                 "long_rsi",
                 "previous_diff",
                 "current_diff",
+                "crossover_close_price",
+                "previous_crossover_close_price",
+                "crossover_close_diff",
+                "crossover_close_pct_change",
             ]
         )
 
@@ -82,6 +88,7 @@ def _build_rsi_crossovers(
         long_row = long_indexed.loc[code_name]
         prev_short = None
         prev_long = None
+        prev_crossover_close = None
 
         for date in date_columns:
             if date not in short_row.index or date not in long_row.index:
@@ -104,6 +111,15 @@ def _build_rsi_crossovers(
                     crossover_type = None
 
                 if crossover_type is not None:
+                    crossover_close_price = close_prices.get(code_name[0], {}).get(date)
+                    previous_close = prev_crossover_close
+                    close_diff = None
+                    close_pct_change = None
+                    if crossover_close_price is not None and previous_close is not None:
+                        close_diff = round(crossover_close_price - previous_close, 2)
+                        if previous_close != 0:
+                            close_pct_change = round((close_diff / previous_close) * 100, 2)
+
                     crossover_rows.append({
                         "code": code_name[0],
                         "name": code_name[1],
@@ -115,7 +131,20 @@ def _build_rsi_crossovers(
                         "long_rsi": round(curr_long, 2),
                         "previous_diff": round(previous_diff, 2),
                         "current_diff": round(current_diff, 2),
+                        "crossover_close_price": round(crossover_close_price, 2)
+                        if crossover_close_price is not None
+                        else "--",
+                        "previous_crossover_close_price": round(previous_close, 2)
+                        if previous_close is not None
+                        else "--",
+                        "crossover_close_diff": close_diff if close_diff is not None else "--",
+                        "crossover_close_pct_change": close_pct_change
+                        if close_pct_change is not None
+                        else "--",
                     })
+
+                    if crossover_close_price is not None:
+                        prev_crossover_close = crossover_close_price
 
             prev_short = curr_short
             prev_long = curr_long
@@ -123,9 +152,28 @@ def _build_rsi_crossovers(
     return pd.DataFrame(crossover_rows)
 
 
+def _build_daily_close_map(retriever: Retriever, codes: pd.Series) -> dict:
+    """Build a lookup map for daily close prices by stock code and date."""
+    close_map: dict[str, dict[str, float]] = {}
+    for code in codes.astype(str).unique():
+        kbar = retriever.kbars.get(str(code))
+        if kbar is None:
+            continue
+
+        daily_closes: dict[str, float] = {}
+        for ts, close in zip(kbar.ts, kbar.Close):
+            date_key = DateCalculator.timestamp_to_date(ts).replace("-", "")
+            daily_closes[date_key] = close
+
+        if daily_closes:
+            close_map[str(code)] = daily_closes
+    return close_map
+
+
 def run_calculate(
     api: sj.Shioaji,
     duration: int,
+    date: datetime.date | str,
     df_ranked,
 ) -> None:
     """Run technical analysis and generate report.
@@ -136,9 +184,13 @@ def run_calculate(
         Shioaji API instance.
     duration : int
         RSI calculation duration in days.
+    date : datetime.date or str
+        End date for kbar retrieval.
     df_ranked : pd.DataFrame
         Ranked stocks dataframe.
     """
+    if isinstance(date, str):
+        date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     analysis_config = AnalysisConfig()
     max_update_range = duration + analysis_config.rsi_long_term_range + 10  # Add buffer for long-term RSI calculation
     rsi_retrieve_order = RetrieveOrder(
@@ -159,7 +211,7 @@ def run_calculate(
     logger.info(f"Updating {len(df_ranked)} kbars stock code data for {max_update_range} days...")
     for c in tqdm(df_ranked["code"]):
         logger.debug(f"Updating {c} kbars stock code data...")
-        retriever.update_kbars(str(c), datetime.date.today(), max_update_range)
+        retriever.update_kbars(str(c), date, max_update_range)
 
     # Create analyzers
     rsi_analyzer = RSIAnalyzer(retriever)
@@ -198,8 +250,9 @@ def run_calculate(
     # Build separate reports for short_rsi and long_rsi
     df_short_rsi = rsi_report.build_short_rsi()
     df_long_rsi = rsi_report.build_long_rsi()
-    
-    df_crossovers = _build_rsi_crossovers(df_short_rsi, df_long_rsi)
+
+    close_price_map = _build_daily_close_map(retriever, df_ranked["code"])
+    df_crossovers = _build_rsi_crossovers(df_short_rsi, df_long_rsi, close_price_map)
     if df_crossovers.empty:
         logger.info("No RSI crossover signals found in the report.")
     else:
@@ -207,7 +260,7 @@ def run_calculate(
 
 
     # Save to Excel
-    filename = f"{datetime.date.today()}_股票計算結果.xlsx"
+    filename = f"{date.strftime('%Y-%m-%d')}_股票計算結果.xlsx"
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
         df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
         df_short_rsi.to_excel(writer, sheet_name="Short Term RSI", index=False)
@@ -289,6 +342,12 @@ class ArgumentManager:
             default=200,
             help="Number of top stocks to analyze. Defaults to 200.",
         )
+        cmd.add_argument(
+            "--date",
+            type=str,
+            default=datetime.date.today().strftime("%Y-%m-%d"),
+            help="Date for analysis. Defaults to today.",
+        )
 
     def _add_analyze_command(self) -> None:
         """Add 'analyze' subcommand for final analysis."""
@@ -344,7 +403,7 @@ def main() -> None:
         key_path = Path(__file__).parent.parent.joinpath("api_key.yaml")
         api = get_api(key_path)
         try:
-            run_calculate(api, args.duration, df_ranked)
+            run_calculate(api, args.duration, args.date, df_ranked)
         except Exception as e:
             logger.error(f"Error during calculate: {e}", exc_info=True)
         finally:
@@ -368,6 +427,12 @@ def get_api(key_path: Path) -> sj.Shioaji:
     accounts = api.login(
         key["api_key"],
         key["secret_key"],
+    )
+    usage = api.usage()
+    logger.info(
+        f"已用 {usage.bytes / 1024 / 1024:.2f} MB / "
+        f"上限 {usage.limit_bytes / 1024 / 1024:.0f} MB / "
+        f"剩餘 {usage.remaining_bytes / 1024 / 1024:.2f} MB"
     )
     return api
 
