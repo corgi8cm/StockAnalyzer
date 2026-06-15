@@ -1,7 +1,3 @@
-"""Utility functions and helpers for stock analysis."""
-
-from typing import Dict
-
 import pandas as pd
 
 from src.data_processor import DateCalculator

@@ -226,7 +226,7 @@ class RSIReportGenerator:
         if not self.rsi_daily_rows or self.df_ranked is None:
             logger.warning("No RSI data to build short RSI report")
             return pd.DataFrame()
-        
+
         ranked_df = self.df_ranked[["code", "name"]].copy()
         ranked_df["code"] = ranked_df["code"].astype(str)
         ranked_df["name"] = ranked_df["name"].astype(str)

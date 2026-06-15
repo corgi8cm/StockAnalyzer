@@ -13,15 +13,6 @@ class StockCode:
 
 
 @dataclass
-class RetrieveOrder:
-    """Configuration for data retrieval."""
-    max_update_range: int
-    long_term_range: int
-    short_term_range: int
-    duration: int
-
-
-@dataclass
 class AnalysisConfig:
     """Configuration for technical analysis."""
     volume_ratio_threshold: float = 1.3

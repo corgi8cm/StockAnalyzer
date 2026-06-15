@@ -2,8 +2,9 @@ import time
 import logging
 import datetime
 import shioaji as sj
+import pandas as pd
 
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from shioaji.data import Kbars
 from shioaji.contracts import Stock
 
@@ -32,7 +33,7 @@ class Retriever:
         if self.stocks is None:
             raise ValueError(f"Stock contract not found")
         self.kbars: Dict[str, Kbars] = {}
-
+        
     def get_stock(self, code: str) -> Stock:
         """Return the stock contract for a given stock code.
         
@@ -47,6 +48,39 @@ class Retriever:
             Stock contract object.
         """
         return self.stocks[code]
+    
+    def get_close_series_map(self) -> Optional[Dict[str, pd.Series]]:
+        """Return the close price series map for all stocks."""
+        close_series_map: Dict[str, pd.Series] = {}
+        for code_str, kbars in self.kbars.items():
+            # Convert nanosecond timestamps to date strings
+            dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
+            close_series_map[code_str] = pd.Series(data=kbars.Close, index=dates)
+        return close_series_map
+
+    def get_volume_series_map(self) -> Optional[Dict[str, pd.Series]]:
+        """Return the volume series map for all stocks."""
+        volume_series_map: Dict[str, pd.Series] = {}
+        for code_str, kbars in self.kbars.items():
+            # Convert nanosecond timestamps to date strings
+            dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
+            volume_series_map[code_str] = pd.Series(data=kbars.Volume, index=dates)
+        return volume_series_map
+
+    def get_kbars(self, code: str) -> Optional[Kbars]:
+        """Return the kbars data for a given stock code.
+        
+        Parameters
+        ----------
+        code : str
+            Stock code.
+            
+        Returns
+        -------
+        Optional[Kbars]
+            Kbars data if available, None otherwise.
+        """
+        return self.kbars.get(code)
     
     def update_kbars(
         self, 

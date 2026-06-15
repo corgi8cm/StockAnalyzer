@@ -15,7 +15,7 @@ import pdb
 from pathlib import Path
 from tqdm import tqdm
 
-from src.models import StockCode, RetrieveOrder, AnalysisConfig, FilteringConfig
+from src.models import StockCode, AnalysisConfig, FilteringConfig
 # from src.data_processor import CSVReader, DateCalculator, StockFilter
 from src.parser import RSIAnalyzer, VolumeAnalyzer
 from src.retriever import Retriever
@@ -29,7 +29,7 @@ from src.utils import (
     build_ma_crossovers,
     build_rsi_crossovers,
 )
-from src.config import ConfigLoader
+from src.api import ApiManager
 
 # Setup logging
 logging_config_path = Path(__file__).parent.joinpath("logging_config.json")
@@ -44,72 +44,137 @@ def run_analyze(calculate_report: str) -> None:
     raise NotImplementedError("Analyze functionality is not implemented yet.")
 
 
-def run_calculate(
+def run_get_data(
     api: sj.Shioaji,
-    duration: int,
     date: datetime.date | str,
-    df_ranked,
+    duration: int,
+    df_ranked: pd.DataFrame,
 ) -> None:
-    """Run technical analysis and generate report.
+    """Retrieve stock data from Shioaji API.
     
     Parameters
     ----------
     api : sj.Shioaji
         Shioaji API instance.
-    duration : int
-        RSI calculation duration in days.
     date : datetime.date or str
-        End date for kbar retrieval.
+        Date for data retrieval.
+    duration : int
+        Duration for data retrieval in days.
     df_ranked : pd.DataFrame
         Ranked stocks dataframe.
     """
     if isinstance(date, str):
         date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
-    analysis_config = AnalysisConfig()
-    max_update_range = duration + analysis_config.get_max_value() + 10  # Add buffer for calculation
-    rsi_retrieve_order = RetrieveOrder(
-        max_update_range=max_update_range,
-        long_term_range=analysis_config.rsi_long_term_range,
-        short_term_range=analysis_config.rsi_short_term_range,
-        duration=duration,
-    )
-    # volume_retrieve_order = RetrieveOrder(
-    #     max_update_range=max_update_range,
-    #     long_term_range=analysis_config.volume_long_term_range,
-    #     short_term_range=analysis_config.volume_short_term_range,
-    #     duration=analysis_config.rsi_duration,
-    # )
-    
 
     retriever = Retriever(api)
-    logger.info(f"Updating {len(df_ranked)} kbars stock code data for {max_update_range} days...")
+    logger.info(f"Updating {len(df_ranked)} kbars stock code data for {duration} days...")
+
+    # Collect close price and volume series per stock (keyed by string stock code)
     for c in tqdm(df_ranked["code"]):
-        logger.debug(f"Updating {c} kbars stock code data...")
-        retriever.update_kbars(str(c), date, max_update_range)
+        code_str = str(c)
+        logger.debug(f"Updating {code_str} kbars stock code data...")
+        success = retriever.update_kbars(code_str, date, duration)
+        if not success:
+            logger.warning(f"Failed to update kbars for {code_str}; skipping series.")
+            continue
+        
+
+    # Convert nanosecond timestamps to date strings
+    close_series_map = retriever.get_close_series_map()
+    volume_series_map = retriever.get_volume_series_map()
+
+    # Build DataFrames with stocks as rows (aligned to df_ranked) and dates as columns
+    if len(close_series_map) == 0 or len(volume_series_map) == 0:
+        logger.error("Empty close or volume series map; no data to build DataFrames.")
+        return
+
+    df_close = pd.DataFrame.from_dict(
+        close_series_map, orient="index"
+    ) if len(close_series_map) else pd.DataFrame()
+    df_volume = pd.DataFrame.from_dict(
+        volume_series_map, orient="index"
+    ) if len(volume_series_map) else pd.DataFrame()
+
+    # Ensure row order aligns with df_ranked
+    ranked_codes_str = [str(x) for x in df_ranked["code"]]
+    if not df_close.empty:
+        df_close = df_close.reindex(ranked_codes_str)
+    if not df_volume.empty:
+        df_volume = df_volume.reindex(ranked_codes_str)
+
+    # Add code and stock names columns so sheets align with Fundamentals
+    if not df_close.empty:
+        df_close.insert(0, "code", df_close.index)
+    if not df_volume.empty:
+        df_volume.insert(0, "code", df_volume.index)
+
+    if "name" in df_ranked.columns:
+        name_map = {
+            str(c): n for c, n in zip(df_ranked["code"], df_ranked["name"]) 
+        }
+        if not df_close.empty:
+            df_close.insert(
+                1, "name", df_close["code"].map(lambda k: name_map.get(k, ""))
+            )
+        if not df_volume.empty:
+            df_volume.insert(
+                1, "name", df_volume["code"].map(lambda k: name_map.get(k, ""))
+            )
+
+    # Save to Excel named as requested
+    filename = f"{date}_stock_data.xlsx"
+    with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+        df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
+        if not df_close.empty:
+            df_close.to_excel(writer, sheet_name="Close Prices", index=False)
+        if not df_volume.empty:
+            df_volume.to_excel(writer, sheet_name="Volume", index=False)
+    logger.info(f"Saved stock kbar data to {filename}")
+    
+    
+def run_calculate(
+    duration: int,
+    date: str,
+    df_close_prices: pd.DataFrame,
+) -> None:
+    """Run technical analysis and generate report.
+    
+    Parameters
+    ----------
+    duration : int
+        RSI calculation duration in days.
+    date : str
+        Date for data retrieval.
+    df_close_prices : pd.DataFrame
+        Close price data dataframe.
+    """
+    if isinstance(date, str):
+        date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
+    analysis_config = AnalysisConfig()
 
     # Create analyzers
-    rsi_analyzer = RSIAnalyzer(retriever)
+    rsi_analyzer = RSIAnalyzer(df_close_prices)
     # volume_analyzer = VolumeAnalyzer(retriever)
 
-    logger.info(f"Analyzing {len(df_ranked)} stock codes information...")
-    for c in tqdm(df_ranked["code"]):
+    logger.info(f"Analyzing {len(df_close_prices)} stock codes information...")
+    for c in tqdm(df_close_prices.index):
         rsi_analyzer.update(
             str(c),
-            rsi_retrieve_order.long_term_range,
-            rsi_retrieve_order.short_term_range,
-            rsi_retrieve_order.duration,
+            analysis_config.rsi_long_term_range,
+            analysis_config.rsi_short_term_range,
+            duration,
         )
-        # volume_analyzer.analyze(
-        #     str(c),
-        #     volume_retrieve_order.long_term_range,
-        #     volume_retrieve_order.short_term_range,
-        # )
+    # volume_analyzer.analyze(
+    #     str(c),
+    #     volume_order.long_term_range,
+    #     volume_order.short_term_range,
+    # )
 
     # Generate report
-    logger.info(f"Generating report for {len(df_ranked)} target stock codes...")
-    rsi_report = RSIReportGenerator().set_ranked_df(df_ranked)
+    logger.info(f"Generating report for {len(df_close_prices)} target stock codes...")
+    rsi_report = RSIReportGenerator().set_ranked_df(df_close_prices)
 
-    for c, n in zip(df_ranked["code"], df_ranked["name"]):
+    for c, n in zip(df_close_prices.index, df_close_prices["name"]):
         short_rsi = rsi_analyzer.get_latest_rsi(str(c), False)
         long_rsi = rsi_analyzer.get_latest_rsi(str(c), True)
         if short_rsi is not None and long_rsi is not None:
@@ -125,10 +190,23 @@ def run_calculate(
     df_short_rsi = rsi_report.build_short_rsi()
     df_long_rsi = rsi_report.build_long_rsi()
 
-    close_price_map = build_daily_close_map(retriever, df_ranked["code"])
+    # Convert df_close_prices to close_price_map format (code -> {date -> close})
+    close_price_map = {}
+    for code in df_close_prices.index:
+        code_str = str(code)
+        # Skip "code" and "name" columns, keep only date columns with numeric values
+        close_dict = {}
+        for col in df_close_prices.columns:
+            if col not in ["code", "name"]:
+                val = df_close_prices.loc[code, col]
+                if pd.notna(val):
+                    close_dict[col] = val
+        if close_dict:
+            close_price_map[code_str] = close_dict
+    
     df_crossovers = build_rsi_crossovers(df_short_rsi, df_long_rsi, close_price_map)
-    df_5day_avg = build_nday_average_sheet(close_price_map, df_ranked, window_days=5)
-    df_30day_avg = build_nday_average_sheet(close_price_map, df_ranked, window_days=30)
+    df_5day_avg = build_nday_average_sheet(close_price_map, df_close_prices, window_days=5)
+    df_30day_avg = build_nday_average_sheet(close_price_map, df_close_prices, window_days=30)
     df_ma_crossovers = build_ma_crossovers(df_5day_avg, df_30day_avg, close_price_map)
 
     if df_crossovers.empty:
@@ -145,7 +223,7 @@ def run_calculate(
     # Save to Excel
     filename = f"{date.strftime('%Y-%m-%d')}_股票計算結果.xlsx"
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-        df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
+        df_close_prices.to_excel(writer, sheet_name="Fundamentals", index=False)
         df_short_rsi.to_excel(writer, sheet_name="Short Term RSI", index=False)
         df_long_rsi.to_excel(writer, sheet_name="Long Term RSI", index=False)
         df_crossovers.to_excel(writer, sheet_name="RSI Crossovers", index=False)
@@ -200,16 +278,17 @@ class ArgumentManager:
 
     def parse_args(self) -> argparse.Namespace:
         """Parse command-line arguments."""
+        self._add_get_data_command()
         self._add_calculate_command()
         self._add_analyze_command()
         self._add_fundamentals_command()
         return self.parser.parse_args()
 
-    def _add_calculate_command(self) -> None:
-        """Add 'calculate' subcommand for technical analysis."""
+    def _add_get_data_command(self) -> None:
+        """Add 'get_data' subcommand for retrieving stock data."""
         cmd = self.subparsers.add_parser(
-            "calculate",
-            help="Run calculation and generate report."
+            "get_data",
+            help="Retrieve stock data from Shioaji API."
         )
         cmd.add_argument(
             "--fundamentals_report",
@@ -217,10 +296,10 @@ class ArgumentManager:
             help="Path to the fundamentals report Excel file.",
         )
         cmd.add_argument(
-            "--duration",
-            type=int,
-            default=14,
-            help="RSI calculation duration in days. Defaults to 14.",
+            "--date",
+            type=str,
+            default=datetime.date.today().strftime("%Y-%m-%d"),
+            help="Date for data retrieval. Defaults to today.",
         )
         cmd.add_argument(
             "--num",
@@ -229,10 +308,34 @@ class ArgumentManager:
             help="Number of top stocks to analyze. Defaults to 200.",
         )
         cmd.add_argument(
+            "--duration",
+            type=int,
+            default=60,
+            help="Duration for data retrieval in days. Defaults to 60.",
+        )
+        
+    def _add_calculate_command(self) -> None:
+        """Add 'calculate' subcommand for technical analysis."""
+        cmd = self.subparsers.add_parser(
+            "calculate",
+            help="Run calculation and generate report."
+        )
+        cmd.add_argument(
+            "--stock_data",
+            required=True,
+            help="Path to the stock data Excel file.",
+        )
+        cmd.add_argument(
             "--date",
             type=str,
             default=datetime.date.today().strftime("%Y-%m-%d"),
-            help="Date for analysis. Defaults to today.",
+            help="Date for data retrieval. Defaults to today.",
+        )
+        cmd.add_argument(
+            "--duration",
+            type=int,
+            default=14,
+            help="RSI calculation duration in days. Defaults to 14.",
         )
 
     def _add_analyze_command(self) -> None:
@@ -279,21 +382,37 @@ def main() -> None:
     """Main entry point for the application."""
     args = ArgumentManager().parse_args()
 
-    if args.command == "calculate":
+    if args.command == "get_data":
         try:
-            df_ranked = handle_calculate(args)
+            df_ranked = handle_fundamentals(args.fundamentals_report, args.num)
         except Exception as e:
-            logger.error(f"Error during calculate: {e}", exc_info=True)
+            logger.error(
+                f"Error during fundamentals handling: {e}", exc_info=True
+            )
             return
 
+        api_mgr = ApiManager()
         key_path = Path(__file__).parent.parent.joinpath("api_key.yaml")
-        api = get_api(key_path)
+        api_mgr.login(key_path)
         try:
-            run_calculate(api, args.duration, args.date, df_ranked)
+            run_get_data(api_mgr.get_api(), args.date, args.duration, df_ranked)
+        except Exception as e:
+            logger.error(f"Error during get_data: {e}", exc_info=True)
+        finally:
+            api_mgr.logout()
+    elif args.command == "calculate":
+        df_fundamentals = pd.read_excel(args.stock_data, sheet_name="Fundamentals")
+        df_close_prices = pd.read_excel(args.stock_data, sheet_name="Close Prices")
+        df_volume = pd.read_excel(args.stock_data, sheet_name="Volume")
+        
+        # Set code as index for proper DataFrame access
+        df_close_prices = df_close_prices.set_index("code")
+        df_volume = df_volume.set_index("code")
+        
+        try:
+            run_calculate(args.duration, args.date, df_close_prices)
         except Exception as e:
             logger.error(f"Error during calculate: {e}", exc_info=True)
-        finally:
-            api.logout()
     elif args.command == "analyze":
         run_analyze(args.calculate_report)
     elif args.command == "fundamentals":
@@ -304,30 +423,13 @@ def main() -> None:
             args.output,
         )
 
-def get_api(key_path: Path) -> sj.Shioaji:
-    # Get API credentials
-    config_loader = ConfigLoader()
-    key = config_loader.get_api_key(key_path)
 
-    api = sj.Shioaji()
-    accounts = api.login(
-        key["api_key"],
-        key["secret_key"],
-    )
-    usage = api.usage()
-    logger.info(
-        f"已用 {usage.bytes / 1024 / 1024:.2f} MB / "
-        f"上限 {usage.limit_bytes / 1024 / 1024:.0f} MB / "
-        f"剩餘 {usage.remaining_bytes / 1024 / 1024:.2f} MB"
-    )
-    return api
-
-def handle_calculate(args: argparse.Namespace) -> pd.DataFrame:
-    """Handle calculate command."""
-    df_ranked = pd.read_excel(args.fundamentals_report)
+def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
+    """Handle fundamentals report."""
+    df_ranked = pd.read_excel(fundamentals_report)
     if df_ranked is None:
         raise ValueError(
-            f"Failed to read fundamentals report from {args.fundamentals_report}"
+            f"Failed to read fundamentals report from {fundamentals_report}"
         )
 
 
@@ -350,7 +452,7 @@ def handle_calculate(args: argparse.Namespace) -> pd.DataFrame:
     df_ranked = df_ranked.sort_values(
         by=["ROIC (%)", "ROE (%)"],
         ascending=False
-    ).head(args.num)
+    ).head(num)
     return df_ranked
 
 
