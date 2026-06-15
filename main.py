@@ -135,6 +135,7 @@ def run_get_data(
 def run_calculate(
     duration: int,
     date: str,
+    df_fundamentals: pd.DataFrame,
     df_close_prices: pd.DataFrame,
 ) -> None:
     """Run technical analysis and generate report.
@@ -145,6 +146,8 @@ def run_calculate(
         RSI calculation duration in days.
     date : str
         Date for data retrieval.
+    df_fundamentals : pd.DataFrame
+        Fundamentals data dataframe.
     df_close_prices : pd.DataFrame
         Close price data dataframe.
     """
@@ -172,7 +175,7 @@ def run_calculate(
 
     # Generate report
     logger.info(f"Generating report for {len(df_close_prices)} target stock codes...")
-    rsi_report = RSIReportGenerator().set_ranked_df(df_close_prices)
+    rsi_report = RSIReportGenerator().set_ranked_df(df_fundamentals)
 
     for c, n in zip(df_close_prices.index, df_close_prices["name"]):
         short_rsi = rsi_analyzer.get_latest_rsi(str(c), False)
@@ -205,8 +208,8 @@ def run_calculate(
             close_price_map[code_str] = close_dict
     
     df_crossovers = build_rsi_crossovers(df_short_rsi, df_long_rsi, close_price_map)
-    df_5day_avg = build_nday_average_sheet(close_price_map, df_close_prices, window_days=5)
-    df_30day_avg = build_nday_average_sheet(close_price_map, df_close_prices, window_days=30)
+    df_5day_avg = build_nday_average_sheet(close_price_map, df_fundamentals, window_days=5)
+    df_30day_avg = build_nday_average_sheet(close_price_map, df_fundamentals, window_days=30)
     df_ma_crossovers = build_ma_crossovers(df_5day_avg, df_30day_avg, close_price_map)
 
     if df_crossovers.empty:
@@ -223,7 +226,7 @@ def run_calculate(
     # Save to Excel
     filename = f"{date.strftime('%Y-%m-%d')}_股票計算結果.xlsx"
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-        df_close_prices.to_excel(writer, sheet_name="Fundamentals", index=False)
+        df_fundamentals.to_excel(writer, sheet_name="Fundamentals", index=False)
         df_short_rsi.to_excel(writer, sheet_name="Short Term RSI", index=False)
         df_long_rsi.to_excel(writer, sheet_name="Long Term RSI", index=False)
         df_crossovers.to_excel(writer, sheet_name="RSI Crossovers", index=False)
@@ -410,7 +413,12 @@ def main() -> None:
         df_volume = df_volume.set_index("code")
         
         try:
-            run_calculate(args.duration, args.date, df_close_prices)
+            run_calculate(
+                args.duration, 
+                args.date, 
+                df_fundamentals, 
+                df_close_prices
+            )
         except Exception as e:
             logger.error(f"Error during calculate: {e}", exc_info=True)
     elif args.command == "analyze":
