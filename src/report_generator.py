@@ -195,7 +195,7 @@ class RSIReportGenerator:
         
         rsi_daily_df = pd.DataFrame(self.rsi_daily_rows)
         rsi_daily_df["date"] = pd.to_datetime(
-            rsi_daily_df["date"], format="%Y-%m-%d", errors="coerce"
+            rsi_daily_df["date"], format="%Y%m%d", errors="coerce"
         ).dt.strftime("%Y%m%d")
         
         rsi_pivot = rsi_daily_df.pivot_table(
@@ -233,7 +233,7 @@ class RSIReportGenerator:
         
         rsi_daily_df = pd.DataFrame(self.rsi_daily_rows)
         rsi_daily_df["date"] = pd.to_datetime(
-            rsi_daily_df["date"], format="%Y-%m-%d", errors="coerce"
+            rsi_daily_df["date"], format="%Y%m%d", errors="coerce"
         ).dt.strftime("%Y%m%d")
         
         rsi_pivot = rsi_daily_df.pivot_table(
@@ -272,7 +272,7 @@ class RSIReportGenerator:
         
         rsi_daily_df = pd.DataFrame(self.rsi_daily_rows)
         rsi_daily_df["date"] = pd.to_datetime(
-            rsi_daily_df["date"], format="%Y-%m-%d", errors="coerce"
+            rsi_daily_df["date"], format="%Y%m%d", errors="coerce"
         ).dt.strftime("%Y%m%d")
         
         rsi_pivot = rsi_daily_df.pivot_table(
