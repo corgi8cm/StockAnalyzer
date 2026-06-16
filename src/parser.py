@@ -46,6 +46,20 @@ class RSIAnalyzer:
 
     def update(
         self,
+        long_term_range: int,
+        short_term_range: int,
+        duration: int,
+    ) -> None:
+        for c in self.close_prices.index:
+            self.calculate(
+                str(c),
+                long_term_range,
+                short_term_range,
+                duration,
+            )
+
+    def calculate(
+        self,
         code: str,
         long_term_range: int,
         short_term_range: int,

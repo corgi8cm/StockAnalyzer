@@ -130,8 +130,55 @@ def run_get_data(
         if not df_volume.empty:
             df_volume.to_excel(writer, sheet_name="Volume", index=False)
     logger.info(f"Saved stock kbar data to {filename}")
+
+
+def _parse_date_str(date: str | datetime.date) -> datetime.date:
+    """Parse date string to date object.
     
+    Parameters
+    ----------
+    date : str or datetime.date
+        Date string or object.
+        
+    Returns
+    -------
+    datetime.date
+        Parsed date object.
+    """
+    if isinstance(date, datetime.date):
+        return date
+    return datetime.datetime.strptime(date, "%Y-%m-%d").date()
+
+
+def _build_close_price_map(df_close_prices: pd.DataFrame) -> dict[str, dict]:
+    """Convert close prices dataframe to dictionary format.
     
+    Parameters
+    ----------
+    df_close_prices : pd.DataFrame
+        Close price data dataframe with date columns.
+        
+    Returns
+    -------
+    dict
+        Dictionary mapping code to {date -> close price}.
+    """
+    close_price_map = {}
+    date_cols = [col for col in df_close_prices.columns if col not in ["code", "name"]]
+    
+    for code in df_close_prices.index:
+        code_str = str(code)
+        close_dict = {}
+        for col in date_cols:
+            val = df_close_prices.loc[code, col]
+            if pd.notna(val):
+                close_dict[col] = val
+        if close_dict:
+            close_price_map[code_str] = close_dict
+    
+    return close_price_map
+
+
 def run_calculate(
     duration: int,
     date: str,
@@ -151,89 +198,118 @@ def run_calculate(
     df_close_prices : pd.DataFrame
         Close price data dataframe.
     """
-    if isinstance(date, str):
-        date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
+    # Parse and validate inputs
+    date_obj = _parse_date_str(date)
+    if len(df_close_prices) == 0:
+        logger.warning("No stock data to analyze. Skipping calculation.")
+        return
+    
     analysis_config = AnalysisConfig()
+    stock_count = len(df_close_prices)
 
-    # Create analyzers
+    # Step 1: Update RSI analysis
+    logger.info(f"Analyzing {stock_count} stock codes for RSI...")
     rsi_analyzer = RSIAnalyzer(df_close_prices)
-    # volume_analyzer = VolumeAnalyzer(retriever)
+    rsi_analyzer.update(
+        analysis_config.rsi_long_term_range,
+        analysis_config.rsi_short_term_range,
+        duration
+    )
 
-    logger.info(f"Analyzing {len(df_close_prices)} stock codes information...")
-    for c in tqdm(df_close_prices.index):
-        rsi_analyzer.update(
-            str(c),
-            analysis_config.rsi_long_term_range,
-            analysis_config.rsi_short_term_range,
-            duration,
-        )
-    # volume_analyzer.analyze(
-    #     str(c),
-    #     volume_order.long_term_range,
-    #     volume_order.short_term_range,
-    # )
-
-    # Generate report
-    logger.info(f"Generating report for {len(df_close_prices)} target stock codes...")
+    # Step 2: Collect RSI results
     rsi_report = RSIReportGenerator().set_ranked_df(df_fundamentals)
-
+    rsi_records_count = 0
+    
     for c, n in zip(df_close_prices.index, df_close_prices["name"]):
-        short_rsi = rsi_analyzer.get_latest_rsi(str(c), False)
-        long_rsi = rsi_analyzer.get_latest_rsi(str(c), True)
+        code_str = str(c)
+        short_rsi = rsi_analyzer.get_latest_rsi(code_str, False)
+        long_rsi = rsi_analyzer.get_latest_rsi(code_str, True)
+        
         if short_rsi is not None and long_rsi is not None:
-            logger.info(f"{n}: {c} short-term RSI {short_rsi:.2f} long-term RSI {long_rsi:.2f}")
+            logger.debug(f"{n} ({c}): short-term RSI {short_rsi:.2f}, long-term RSI {long_rsi:.2f}")
 
-        history = rsi_analyzer.rsi_history.get(str(c), [])
+        history = rsi_analyzer.rsi_history.get(code_str, [])
         for item in history:
             rsi_report.add_rsi_result(
-                str(c), n, item["date"], item["short_rsi"], item["long_rsi"]
+                code_str, n, item["date"], item["short_rsi"], item["long_rsi"]
             )
+            rsi_records_count += 1
 
-    # Build separate reports for short_rsi and long_rsi
+    # Step 3: Build RSI reports
     df_short_rsi = rsi_report.build_short_rsi()
     df_long_rsi = rsi_report.build_long_rsi()
+    logger.info(f"Generated {rsi_records_count} RSI history records")
 
-    # Convert df_close_prices to close_price_map format (code -> {date -> close})
-    close_price_map = {}
-    for code in df_close_prices.index:
-        code_str = str(code)
-        # Skip "code" and "name" columns, keep only date columns with numeric values
-        close_dict = {}
-        for col in df_close_prices.columns:
-            if col not in ["code", "name"]:
-                val = df_close_prices.loc[code, col]
-                if pd.notna(val):
-                    close_dict[col] = val
-        if close_dict:
-            close_price_map[code_str] = close_dict
+    # Step 4: Prepare data for crossover and MA analysis
+    close_price_map = _build_close_price_map(df_close_prices)
     
+    # Step 5: Build crossover and MA reports
+    logger.info("Building technical signal reports...")
     df_crossovers = build_rsi_crossovers(df_short_rsi, df_long_rsi, close_price_map)
     df_5day_avg = build_nday_average_sheet(close_price_map, df_fundamentals, window_days=5)
     df_30day_avg = build_nday_average_sheet(close_price_map, df_fundamentals, window_days=30)
     df_ma_crossovers = build_ma_crossovers(df_5day_avg, df_30day_avg, close_price_map)
 
-    if df_crossovers.empty:
-        logger.info("No RSI crossover signals found in the report.")
+    # Log signal summary
+    signal_summary = []
+    if not df_crossovers.empty:
+        signal_summary.append(f"RSI crossovers: {len(df_crossovers)}")
+    if not df_ma_crossovers.empty:
+        signal_summary.append(f"MA crossovers: {len(df_ma_crossovers)}")
+    
+    if signal_summary:
+        logger.info(f"Technical signals found: {', '.join(signal_summary)}")
     else:
-        logger.info(f"Found {len(df_crossovers)} RSI crossover records.")
+        logger.info("No technical signals found in the report.")
 
-    if df_ma_crossovers.empty:
-        logger.info("No MA crossover signals found in the report.")
-    else:
-        logger.info(f"Found {len(df_ma_crossovers)} MA crossover records.")
-
-
-    # Save to Excel
-    filename = f"{date.strftime('%Y-%m-%d')}_股票計算結果.xlsx"
+    # Step 6: Save all reports to Excel
+    filename = f"{date_obj.strftime('%Y-%m-%d')}_股票計算結果.xlsx"
+    logger.info(f"Saving reports to {filename}...")
+    
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
         df_fundamentals.to_excel(writer, sheet_name="Fundamentals", index=False)
         df_short_rsi.to_excel(writer, sheet_name="Short Term RSI", index=False)
         df_long_rsi.to_excel(writer, sheet_name="Long Term RSI", index=False)
-        df_crossovers.to_excel(writer, sheet_name="RSI Crossovers", index=False)
+        if not df_crossovers.empty:
+            df_crossovers.to_excel(writer, sheet_name="RSI Crossovers", index=False)
         df_5day_avg.to_excel(writer, sheet_name="Short MA", index=False)
         df_30day_avg.to_excel(writer, sheet_name="Long MA", index=False)
-        df_ma_crossovers.to_excel(writer, sheet_name="MA Crossovers", index=False)
+        if not df_ma_crossovers.empty:
+            df_ma_crossovers.to_excel(writer, sheet_name="MA Crossovers", index=False)
+    
     logger.info(f"Saved calculate report to {filename}")  
+
+
+def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
+    """Handle fundamentals report."""
+    df_ranked = pd.read_excel(fundamentals_report)
+    if df_ranked is None:
+        raise ValueError(
+            f"Failed to read fundamentals report from {fundamentals_report}"
+        )
+
+
+    # Apply filtering criteria
+    config = FilteringConfig()
+    # Remove stocks that are unprofitable and have negative cash flow
+    df_ranked = df_ranked[
+        ~((df_ranked["operating_income"] < 0) & 
+            (df_ranked["operating_cash_flow"] < 0))
+    ]
+
+    # Filter out stocks with very low operating income
+    df_ranked = df_ranked[
+        df_ranked["operating_income"].abs() > config.min_operating_income
+    ] 
+
+    df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
+    df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
+    df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
+    df_ranked = df_ranked.sort_values(
+        by=["ROIC (%)", "ROE (%)"],
+        ascending=False
+    ).head(num)
+    return df_ranked
 
 
 def run_fundamentals_report(
@@ -430,38 +506,6 @@ def main() -> None:
             args.cash,
             args.output,
         )
-
-
-def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
-    """Handle fundamentals report."""
-    df_ranked = pd.read_excel(fundamentals_report)
-    if df_ranked is None:
-        raise ValueError(
-            f"Failed to read fundamentals report from {fundamentals_report}"
-        )
-
-
-    # Apply filtering criteria
-    config = FilteringConfig()
-    # Remove stocks that are unprofitable and have negative cash flow
-    df_ranked = df_ranked[
-        ~((df_ranked["operating_income"] < 0) & 
-            (df_ranked["operating_cash_flow"] < 0))
-    ]
-
-    # Filter out stocks with very low operating income
-    df_ranked = df_ranked[
-        df_ranked["operating_income"].abs() > config.min_operating_income
-    ] 
-
-    df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
-    df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
-    df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
-    df_ranked = df_ranked.sort_values(
-        by=["ROIC (%)", "ROE (%)"],
-        ascending=False
-    ).head(num)
-    return df_ranked
 
 
 if __name__ == "__main__":
