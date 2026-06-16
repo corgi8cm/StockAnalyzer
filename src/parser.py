@@ -207,6 +207,58 @@ class RSIAnalyzer:
         return rsi
 
 
+class BiasAnalyzer:
+    """BIAS (Bias Ratio) Analyzer."""
+    
+    def __init__(
+        self, 
+        close_prices: pd.DataFrame,
+        short_ma: pd.DataFrame,
+        long_ma: pd.DataFrame
+    ):
+        """Initialize BIAS Analyzer."""
+        self.close_prices: pd.DataFrame = close_prices
+        self.short_ma: pd.DataFrame = short_ma
+        self.long_ma: pd.DataFrame = long_ma
+        self.short_bias_ratios: Dict[str, float] = {}
+        self.long_bias_ratios: Dict[str, float] = {}
+
+    def calculate_bias(self, close_price: float, ma: float) -> float:
+        """Calculate BIAS ratios for a stock."""
+        if ma == 0:
+            return 0.0
+        bias_ratio = (close_price - ma) / ma * 100
+        return bias_ratio.round(2)
+
+    def get_short_bias_ratio(self) -> Dict[str, float]:
+        """Get the short-term BIAS ratios for all stocks."""
+        for code in self.close_prices.index:
+            if int(code) not in self.close_prices.index or int(code) not in self.short_ma.index:
+                logger.warning(f"Missing data for {code} in close prices or short MA")
+                continue
+            
+            recent_close = self.close_prices.loc[int(code)].drop("name", errors="ignore").dropna().iloc[-1]
+            recent_short_ma = self.short_ma.loc[int(code)].drop("name", errors="ignore").dropna().iloc[-1]
+            bias_ratio = self.calculate_bias(recent_close, recent_short_ma)
+            self.short_bias_ratios[code] = bias_ratio
+        
+        return self.short_bias_ratios
+
+    def get_long_bias_ratio(self) -> Dict[str, float]:
+        """Get the long-term BIAS ratios for all stocks."""
+        for code in self.close_prices.index:
+            if int(code) not in self.close_prices.index or int(code) not in self.long_ma.index:
+                logger.warning(f"Missing data for {code} in close prices or long MA")
+                continue
+            
+            recent_close = self.close_prices.loc[int(code)].drop("name", errors="ignore").dropna().iloc[-1]
+            recent_long_ma = self.long_ma.loc[int(code)].drop("name", errors="ignore").dropna().iloc[-1]
+            bias_ratio = self.calculate_bias(recent_close, recent_long_ma)
+            self.long_bias_ratios[code] = bias_ratio
+        
+        return self.long_bias_ratios
+
+
 class VolumeAnalyzer:
     """Volume trend analyzer."""
     

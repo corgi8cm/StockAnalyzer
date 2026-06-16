@@ -17,7 +17,7 @@ from tqdm import tqdm
 
 from src.models import StockCode, AnalysisConfig, FilteringConfig
 # from src.data_processor import CSVReader, DateCalculator, StockFilter
-from src.parser import RSIAnalyzer, VolumeAnalyzer
+from src.parser import RSIAnalyzer, BiasAnalyzer, VolumeAnalyzer
 from src.retriever import Retriever
 from src.report_generator import (
     FundamentalsReportBuilder,
@@ -40,8 +40,71 @@ logging.config.dictConfig(logging_config)
 logger = logging.getLogger(__name__)
 
 
-def run_analyze(calculate_report: str) -> None:
-    raise NotImplementedError("Analyze functionality is not implemented yet.")
+def run_analyze(
+    df_fundamentals: pd.DataFrame,
+    df_close_prices: pd.DataFrame,
+    df_volume: pd.DataFrame,
+    df_short_rsi: pd.DataFrame,
+    df_long_rsi: pd.DataFrame,
+    df_rsi_crossovers: pd.DataFrame,
+    df_short_ma: pd.DataFrame,
+    df_long_ma: pd.DataFrame,
+    df_ma_crossovers: pd.DataFrame,
+) -> None:
+    latest_date = df_close_prices.columns[-1]
+    df_close_prices_ = df_close_prices.set_index("code")
+    df_short_ma_ = df_short_ma.set_index("code")
+    df_long_ma_ = df_long_ma.set_index("code")
+    bias_analyzer = BiasAnalyzer(
+        df_close_prices_,
+        df_short_ma_,
+        df_long_ma_
+    )
+    bias_short = bias_analyzer.get_short_bias_ratio()
+    bias_long = bias_analyzer.get_long_bias_ratio()
+
+    df_bias_short = pd.DataFrame.from_dict(
+        bias_short, orient="index", columns=["Short Bias Ratio"]
+    )
+    df_bias_short.index = df_bias_short.index.astype(str)
+    df_bias_long = pd.DataFrame.from_dict(
+        bias_long, orient="index", columns=["Long Bias Ratio"]
+    )
+    df_bias_long.index = df_bias_long.index.astype(str)
+
+    ranked_codes_str = [str(x) for x in df_close_prices["code"]]
+    if not df_bias_short.empty:
+        df_bias_short = df_bias_short.reindex(ranked_codes_str)
+    if not df_bias_long.empty:
+        df_bias_long = df_bias_long.reindex(ranked_codes_str)
+
+    # Add code and stock names columns so sheets align with Fundamentals
+    if not df_bias_short.empty:
+        df_bias_short.insert(0, "code", df_bias_short.index)
+    if not df_bias_long.empty:
+        df_bias_long.insert(0, "code", df_bias_long.index)
+
+    if "name" in df_close_prices.columns:
+        name_map = {
+            str(c): n for c, n in zip(df_close_prices["code"], df_close_prices["name"]) 
+        }
+        if not df_bias_short.empty:
+            df_bias_short.insert(
+                1, "name", df_bias_short["code"].map(lambda k: name_map.get(k, ""))
+            )
+        if not df_bias_long.empty:
+            df_bias_long.insert(
+                1, "name", df_bias_long["code"].map(lambda k: name_map.get(k, ""))
+            )
+
+    filename = f"{datetime.datetime.strptime(latest_date, '%Y%m%d').strftime('%Y-%m-%d')}_analyze_report.xlsx"
+    with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+        df_fundamentals.to_excel(writer, sheet_name="Fundamentals", index=False)
+        if not df_bias_short.empty:
+            df_bias_short.to_excel(writer, sheet_name="Short Bias Ratios", index=False)
+        if not df_bias_long.empty:
+            df_bias_long.to_excel(writer, sheet_name="Long Bias Ratios", index=False)
+    logger.info(f"Saved stock kbar data to {filename}")
 
 
 def run_get_data(
@@ -263,7 +326,7 @@ def run_calculate(
         logger.info("No technical signals found in the report.")
 
     # Step 6: Save all reports to Excel
-    filename = f"{date_obj.strftime('%Y-%m-%d')}_股票計算結果.xlsx"
+    filename = f"{date_obj.strftime('%Y-%m-%d')}_calculate_report.xlsx"
     logger.info(f"Saving reports to {filename}...")
     
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
@@ -428,6 +491,11 @@ class ArgumentManager:
             required=True,
             help="Path to the calculate report Excel file.",
         )
+        cmd.add_argument(
+            "--stock_data",
+            required=True,
+            help="Path to the stock data Excel file.",
+        )
 
     def _add_fundamentals_command(self) -> None:
         """Add 'fundamentals' subcommand for generating fundamentals report."""
@@ -498,7 +566,39 @@ def main() -> None:
         except Exception as e:
             logger.error(f"Error during calculate: {e}", exc_info=True)
     elif args.command == "analyze":
-        run_analyze(args.calculate_report)
+        df_fundamentals = pd.read_excel(args.stock_data, sheet_name="Fundamentals")
+        df_close_prices = pd.read_excel(args.stock_data, sheet_name="Close Prices")
+        df_volume = pd.read_excel(args.stock_data, sheet_name="Volume")
+
+        df_short_rsi = pd.read_excel(
+            args.calculate_report, sheet_name="Short Term RSI"
+        )
+        df_long_rsi = pd.read_excel(
+            args.calculate_report, sheet_name="Long Term RSI"
+        )
+        df_rsi_crossovers = pd.read_excel(
+            args.calculate_report, sheet_name="RSI Crossovers"
+        )
+        df_short_ma = pd.read_excel(
+            args.calculate_report, sheet_name="Short MA"
+        )
+        df_long_ma = pd.read_excel(
+            args.calculate_report, sheet_name="Long MA"
+        )
+        df_ma_crossovers = pd.read_excel(
+            args.calculate_report, sheet_name="MA Crossovers"
+        )
+        run_analyze(
+            df_fundamentals,
+            df_close_prices,
+            df_volume,
+            df_short_rsi,
+            df_long_rsi,
+            df_rsi_crossovers,
+            df_short_ma,
+            df_long_ma,
+            df_ma_crossovers,
+        )
     elif args.command == "fundamentals":
         run_fundamentals_report(
             args.income,
