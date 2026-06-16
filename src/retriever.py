@@ -49,45 +49,30 @@ class Retriever:
         """
         return self.stocks[code]
     
-    def get_close_series_map(self) -> Optional[Dict[str, pd.Series]]:
+    def get_close_series_map(self, kbars: Dict[str, Kbars]) -> Optional[Dict[str, pd.Series]]:
         """Return the close price series map for all stocks."""
         close_series_map: Dict[str, pd.Series] = {}
-        for code_str, kbars in self.kbars.items():
+        for code_str, kbars in kbars.items():
             # Convert nanosecond timestamps to date strings
             dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
             close_series_map[code_str] = pd.Series(data=kbars.Close, index=dates)
         return close_series_map
 
-    def get_volume_series_map(self) -> Optional[Dict[str, pd.Series]]:
+    def get_volume_series_map(self, kbars: Dict[str, Kbars]) -> Optional[Dict[str, pd.Series]]:
         """Return the volume series map for all stocks."""
         volume_series_map: Dict[str, pd.Series] = {}
-        for code_str, kbars in self.kbars.items():
+        for code_str, kbars in kbars.items():
             # Convert nanosecond timestamps to date strings
             dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
             volume_series_map[code_str] = pd.Series(data=kbars.Volume, index=dates)
         return volume_series_map
 
-    def get_kbars(self, code: str) -> Optional[Kbars]:
-        """Return the kbars data for a given stock code.
-        
-        Parameters
-        ----------
-        code : str
-            Stock code.
-            
-        Returns
-        -------
-        Optional[Kbars]
-            Kbars data if available, None otherwise.
-        """
-        return self.kbars.get(code)
-    
-    def update_kbars(
+    def get_kbars(
         self, 
         code: str, 
         end_dt: datetime.date, 
         n: int
-    ) -> bool:
+    ) -> Optional[Kbars]:
         """Update the kbars data for a given stock code and date range.
         
         Parameters
@@ -101,29 +86,28 @@ class Retriever:
             
         Returns
         -------
-        bool
-            True if update is successful, False otherwise.
+        Optional[Kbars]
+            Kbars data if update is successful, None otherwise.
         """
         start_dt = DateCalculator.get_workdays_before(end_dt, n)
         stocks = self.get_stock(code)
         if stocks is None:
             logger.error(f"Stock contract for {code} not found")
-            return False
+            return None
 
         kbars = self.retrieve_kbars(stocks, start_dt, end_dt)
         if len(kbars.Close) == 0:
             logger.error(
                 f"No kbar data found for {code} from {start_dt} to {end_dt}"
             )
-            return False
+            return None
         latest_date = datetime.datetime.fromtimestamp(kbars.ts[-1] / 1e9).strftime('%Y-%m-%d')
         if latest_date == str(end_dt):
-            self.kbars[code] = kbars
-            return True
+            return kbars
         logger.error(
             f"Failed to update kbars for {code}: latest data point is {latest_date}, expected {end_dt}"
         )
-        return False
+        return None
 
     def retrieve_kbars(
         self, stocks: Stock, start: datetime.date, end: datetime.date

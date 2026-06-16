@@ -158,6 +158,74 @@ class FundamentalsReportBuilder:
         return df
 
 
+class StockDataReportBuilder:
+    """Builder for stock data report (Builder Pattern)."""
+    
+    def __init__(self):
+        self.close_series_map: Optional[Dict[str, pd.Series]] = None
+        self.volume_series_map: Optional[Dict[str, pd.Series]] = None
+        self.df_ranked: Optional[pd.DataFrame] = None
+    
+    def set_close_series_map(self, close_series_map: Dict[str, pd.Series]) -> "StockDataReportBuilder":
+        """Set the close price series map."""
+        self.close_series_map = close_series_map
+        return self
+    
+    def set_volume_series_map(self, volume_series_map: Dict[str, pd.Series]) -> "StockDataReportBuilder":
+        """Set the volume series map."""
+        self.volume_series_map = volume_series_map
+        return self
+    
+    def set_ranked_df(self, df: pd.DataFrame) -> "StockDataReportBuilder":
+        """Set the ranked dataframe."""
+        self.df_ranked = df.copy()
+        return self
+    
+    def build(self, date: str):
+        """Build the stock data report."""
+        if not self.close_series_map or not self.volume_series_map or self.df_ranked is None:
+            logger.warning("Close series, volume series, and ranked dataframe must be set")
+        
+        df_close = pd.DataFrame.from_dict(
+            self.close_series_map, orient="index"
+        ) if len(self.close_series_map) else pd.DataFrame()
+        df_volume = pd.DataFrame.from_dict(
+            self.volume_series_map, orient="index"
+        ) if len(self.volume_series_map) else pd.DataFrame()
+
+        # Ensure row order aligns with df_ranked
+        ranked_codes_str = [str(x) for x in self.df_ranked["code"]]
+        if not df_close.empty:
+            df_close = df_close.reindex(ranked_codes_str)
+        if not df_volume.empty:
+            df_volume = df_volume.reindex(ranked_codes_str)
+
+        # Add code and stock names columns so sheets align with Fundamentals
+        if not df_close.empty:
+            df_close.insert(0, "code", df_close.index)
+        if not df_volume.empty:
+            df_volume.insert(0, "code", df_volume.index)
+
+        name_map = {
+            str(c): n for c, n in zip(self.df_ranked["code"], self.df_ranked["name"]) 
+        }
+        if not df_close.empty:
+            df_close.insert(
+                1, "name", df_close["code"].map(lambda k: name_map.get(k, ""))
+            )
+        if not df_volume.empty:
+            df_volume.insert(
+                1, "name", df_volume["code"].map(lambda k: name_map.get(k, ""))
+            )
+
+        # Save to Excel named as requested
+        filename = f"{date}_stock_data.xlsx"
+        with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+            df_close.to_excel(writer, sheet_name="Close Prices", index=False)
+            df_volume.to_excel(writer, sheet_name="Volume", index=False)
+        logger.info(f"Saved stock kbar data to {filename}")
+    
+
 class RSIReportGenerator:
     """Generates RSI analysis reports (Builder-like pattern)."""
     

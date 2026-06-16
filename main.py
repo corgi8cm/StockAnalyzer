@@ -21,6 +21,7 @@ from src.parser import RSIAnalyzer, BiasAnalyzer, VolumeAnalyzer
 from src.retriever import Retriever
 from src.report_generator import (
     FundamentalsReportBuilder,
+    StockDataReportBuilder,
     RSIReportGenerator,
 )
 from src.utils import (
@@ -133,66 +134,30 @@ def run_get_data(
     logger.info(f"Updating {len(df_ranked)} kbars stock code data for {duration} days...")
 
     # Collect close price and volume series per stock (keyed by string stock code)
+    kbars_dict = {}
     for c in tqdm(df_ranked["code"]):
         code_str = str(c)
         logger.debug(f"Updating {code_str} kbars stock code data...")
-        success = retriever.update_kbars(code_str, date, duration)
-        if not success:
+        kbars = retriever.get_kbars(code_str, date, duration)
+        if kbars is None:
             logger.warning(f"Failed to update kbars for {code_str}; skipping series.")
             continue
-        
+        kbars_dict[code_str] = kbars
 
     # Convert nanosecond timestamps to date strings
-    close_series_map = retriever.get_close_series_map()
-    volume_series_map = retriever.get_volume_series_map()
+    close_series_map = retriever.get_close_series_map(kbars_dict)
+    volume_series_map = retriever.get_volume_series_map(kbars_dict)
 
     # Build DataFrames with stocks as rows (aligned to df_ranked) and dates as columns
     if len(close_series_map) == 0 or len(volume_series_map) == 0:
         logger.error("Empty close or volume series map; no data to build DataFrames.")
         return
 
-    df_close = pd.DataFrame.from_dict(
-        close_series_map, orient="index"
-    ) if len(close_series_map) else pd.DataFrame()
-    df_volume = pd.DataFrame.from_dict(
-        volume_series_map, orient="index"
-    ) if len(volume_series_map) else pd.DataFrame()
-
-    # Ensure row order aligns with df_ranked
-    ranked_codes_str = [str(x) for x in df_ranked["code"]]
-    if not df_close.empty:
-        df_close = df_close.reindex(ranked_codes_str)
-    if not df_volume.empty:
-        df_volume = df_volume.reindex(ranked_codes_str)
-
-    # Add code and stock names columns so sheets align with Fundamentals
-    if not df_close.empty:
-        df_close.insert(0, "code", df_close.index)
-    if not df_volume.empty:
-        df_volume.insert(0, "code", df_volume.index)
-
-    if "name" in df_ranked.columns:
-        name_map = {
-            str(c): n for c, n in zip(df_ranked["code"], df_ranked["name"]) 
-        }
-        if not df_close.empty:
-            df_close.insert(
-                1, "name", df_close["code"].map(lambda k: name_map.get(k, ""))
-            )
-        if not df_volume.empty:
-            df_volume.insert(
-                1, "name", df_volume["code"].map(lambda k: name_map.get(k, ""))
-            )
-
-    # Save to Excel named as requested
-    filename = f"{date}_stock_data.xlsx"
-    with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-        df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
-        if not df_close.empty:
-            df_close.to_excel(writer, sheet_name="Close Prices", index=False)
-        if not df_volume.empty:
-            df_volume.to_excel(writer, sheet_name="Volume", index=False)
-    logger.info(f"Saved stock kbar data to {filename}")
+    stock_report_builder = StockDataReportBuilder()
+    stock_report_builder.set_close_series_map(close_series_map)
+    stock_report_builder.set_volume_series_map(volume_series_map)
+    stock_report_builder.set_ranked_df(df_ranked)
+    stock_report_builder.build(date.strftime("%Y-%m-%d"))
 
 
 def _parse_date_str(date: str | datetime.date) -> datetime.date:
@@ -325,6 +290,9 @@ def run_calculate(
     else:
         logger.info("No technical signals found in the report.")
 
+
+
+
     # Step 6: Save all reports to Excel
     filename = f"{date_obj.strftime('%Y-%m-%d')}_calculate_report.xlsx"
     logger.info(f"Saving reports to {filename}...")
@@ -351,26 +319,21 @@ def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
             f"Failed to read fundamentals report from {fundamentals_report}"
         )
 
-
     # Apply filtering criteria
     config = FilteringConfig()
     # Remove stocks that are unprofitable and have negative cash flow
-    df_ranked = df_ranked[
-        ~((df_ranked["operating_income"] < 0) & 
-            (df_ranked["operating_cash_flow"] < 0))
-    ]
+    operating_income = df_ranked["operating_income"]
+    operating_cash_flow = df_ranked["operating_cash_flow"]
+    df_ranked = df_ranked[~(operating_income < 0 & operating_cash_flow < 0)]
 
     # Filter out stocks with very low operating income
-    df_ranked = df_ranked[
-        df_ranked["operating_income"].abs() > config.min_operating_income
-    ] 
+    df_ranked = df_ranked[operating_income.abs() > config.min_operating_income] 
 
     df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
     df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
     df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
     df_ranked = df_ranked.sort_values(
-        by=["ROIC (%)", "ROE (%)"],
-        ascending=False
+        by=["ROIC (%)", "ROE (%)"], ascending=False
     ).head(num)
     return df_ranked
 
