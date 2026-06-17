@@ -22,13 +22,9 @@ from src.retriever import Retriever
 from src.report_generator import (
     FundamentalsReportBuilder,
     StockDataReportBuilder,
-    RSIReportGenerator,
-)
-from src.utils import (
-    build_nday_average_sheet,
-    build_daily_close_map,
-    build_ma_crossovers,
-    build_rsi_crossovers,
+    RSIReportBuilder,
+    MAReportBuilder,
+    TechnicalAnalysisReportBuilder,
 )
 from src.api import ApiManager
 
@@ -178,35 +174,6 @@ def _parse_date_str(date: str | datetime.date) -> datetime.date:
     return datetime.datetime.strptime(date, "%Y-%m-%d").date()
 
 
-def _build_close_price_map(df_close_prices: pd.DataFrame) -> dict[str, dict]:
-    """Convert close prices dataframe to dictionary format.
-    
-    Parameters
-    ----------
-    df_close_prices : pd.DataFrame
-        Close price data dataframe with date columns.
-        
-    Returns
-    -------
-    dict
-        Dictionary mapping code to {date -> close price}.
-    """
-    close_price_map = {}
-    date_cols = [col for col in df_close_prices.columns if col not in ["code", "name"]]
-    
-    for code in df_close_prices.index:
-        code_str = str(code)
-        close_dict = {}
-        for col in date_cols:
-            val = df_close_prices.loc[code, col]
-            if pd.notna(val):
-                close_dict[col] = val
-        if close_dict:
-            close_price_map[code_str] = close_dict
-    
-    return close_price_map
-
-
 def run_calculate(
     duration: int,
     date: str,
@@ -237,46 +204,30 @@ def run_calculate(
 
     # Step 1: Update RSI analysis
     logger.info(f"Analyzing {stock_count} stock codes for RSI...")
-    rsi_analyzer = RSIAnalyzer(df_close_prices)
-    rsi_analyzer.update(
+    rsi_analyzer = RSIAnalyzer()
+    rsi_analyzer.set_close_prices(df_close_prices)
+    df_rsi_history = rsi_analyzer.build(
         analysis_config.rsi_long_term_range,
         analysis_config.rsi_short_term_range,
         duration
     )
 
     # Step 2: Collect RSI results
-    rsi_report = RSIReportGenerator().set_ranked_df(df_fundamentals)
-    rsi_records_count = 0
-    
-    for c, n in zip(df_close_prices.index, df_close_prices["name"]):
-        code_str = str(c)
-        short_rsi = rsi_analyzer.get_latest_rsi(code_str, False)
-        long_rsi = rsi_analyzer.get_latest_rsi(code_str, True)
-        
-        if short_rsi is not None and long_rsi is not None:
-            logger.debug(f"{n} ({c}): short-term RSI {short_rsi:.2f}, long-term RSI {long_rsi:.2f}")
-
-        history = rsi_analyzer.rsi_history.get(code_str, [])
-        for item in history:
-            rsi_report.add_rsi_result(
-                code_str, n, item["date"], item["short_rsi"], item["long_rsi"]
-            )
-            rsi_records_count += 1
+    rsi_report = RSIReportBuilder().set_ranked_df(df_fundamentals)
+    rsi_report.set_rsi_history(df_rsi_history)
+    rsi_report.set_close_price_map(df_close_prices)
 
     # Step 3: Build RSI reports
     df_short_rsi = rsi_report.build_short_rsi()
     df_long_rsi = rsi_report.build_long_rsi()
-    logger.info(f"Generated {rsi_records_count} RSI history records")
+    df_crossovers = rsi_report.build_rsi_crossovers(df_short_rsi, df_long_rsi)
+    logger.info(f"Generated {len(df_rsi_history)} RSI history records")
 
-    # Step 4: Prepare data for crossover and MA analysis
-    close_price_map = _build_close_price_map(df_close_prices)
-    
-    # Step 5: Build crossover and MA reports
-    logger.info("Building technical signal reports...")
-    df_crossovers = build_rsi_crossovers(df_short_rsi, df_long_rsi, close_price_map)
-    df_5day_avg = build_nday_average_sheet(close_price_map, df_fundamentals, window_days=5)
-    df_30day_avg = build_nday_average_sheet(close_price_map, df_fundamentals, window_days=30)
-    df_ma_crossovers = build_ma_crossovers(df_5day_avg, df_30day_avg, close_price_map)
+    ma_report = MAReportBuilder().set_ranked_df(df_fundamentals)
+    ma_report.set_close_price_map(df_close_prices)
+    df_5day_avg = ma_report.build_nday_average_sheet(window_days=5)
+    df_30day_avg = ma_report.build_nday_average_sheet(window_days=30)
+    df_ma_crossovers = ma_report.build_ma_crossovers(df_5day_avg, df_30day_avg)
 
     # Log signal summary
     signal_summary = []
@@ -290,25 +241,12 @@ def run_calculate(
     else:
         logger.info("No technical signals found in the report.")
 
-
-
-
-    # Step 6: Save all reports to Excel
-    filename = f"{date_obj.strftime('%Y-%m-%d')}_calculate_report.xlsx"
-    logger.info(f"Saving reports to {filename}...")
-    
-    with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-        df_fundamentals.to_excel(writer, sheet_name="Fundamentals", index=False)
-        df_short_rsi.to_excel(writer, sheet_name="Short Term RSI", index=False)
-        df_long_rsi.to_excel(writer, sheet_name="Long Term RSI", index=False)
-        if not df_crossovers.empty:
-            df_crossovers.to_excel(writer, sheet_name="RSI Crossovers", index=False)
-        df_5day_avg.to_excel(writer, sheet_name="Short MA", index=False)
-        df_30day_avg.to_excel(writer, sheet_name="Long MA", index=False)
-        if not df_ma_crossovers.empty:
-            df_ma_crossovers.to_excel(writer, sheet_name="MA Crossovers", index=False)
-    
-    logger.info(f"Saved calculate report to {filename}")  
+    # Step 6: Save all reports to Excel using Builder pattern
+    builder = TechnicalAnalysisReportBuilder()
+    builder.set_fundamentals(df_fundamentals)
+    builder.set_rsi_data(df_short_rsi, df_long_rsi, df_crossovers)
+    builder.set_ma_data(df_5day_avg, df_30day_avg, df_ma_crossovers)
+    builder.build(date_obj.strftime('%Y-%m-%d'))
 
 
 def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
@@ -324,7 +262,7 @@ def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
     # Remove stocks that are unprofitable and have negative cash flow
     operating_income = df_ranked["operating_income"]
     operating_cash_flow = df_ranked["operating_cash_flow"]
-    df_ranked = df_ranked[~(operating_income < 0 & operating_cash_flow < 0)]
+    df_ranked = df_ranked[~((operating_income < 0) & (operating_cash_flow < 0))]
 
     # Filter out stocks with very low operating income
     df_ranked = df_ranked[operating_income.abs() > config.min_operating_income] 
@@ -573,4 +511,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

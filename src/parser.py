@@ -31,34 +31,53 @@ class RSIAnalyzer:
           (Golden Cross) + RSI > 50, it may indicate a strong uptrend.
     """
     
-    def __init__(self, close_prices: pd.DataFrame):
-        """Initialize RSI Analyzer.
-        
-        Parameters
-        ----------
-        close_prices : pd.DataFrame
-            DataFrame containing close price data (rows: stock codes, columns: dates).
-        """
-        self.close_prices: pd.DataFrame = close_prices
+    def __init__(self):
+        """Initialize RSI Analyzer."""
+        self.close_prices: pd.DataFrame = None
         self.rsi_history: Dict[str, List[Dict[str, float]]] = {}
-        self.short_rsi_dict: Dict[str, List[float]] = {}
-        self.long_rsi_dict: Dict[str, List[float]] = {}
 
-    def update(
+    def set_close_prices(self, close_prices: pd.DataFrame) -> None:
+        """Set close price data for RSI analysis."""
+        self.close_prices = close_prices
+
+    def build(
         self,
         long_term_range: int,
         short_term_range: int,
         duration: int,
-    ) -> None:
+    ) -> pd.DataFrame:
+        """Update RSI analysis for all stocks and return the history as a DataFrame.
+        
+        Returns
+        -------
+        pd.DataFrame
+            Flattened RSI history records including code and name.
+        """
+        self.rsi_history = {}
+
         for c in self.close_prices.index:
-            self.calculate(
+            self.calculate_rsi(
                 str(c),
                 long_term_range,
                 short_term_range,
                 duration,
             )
+            
+        # Transform the RSI history into a DataFrame for easier analysis and visualization
+        records = []
+        name_map = self.close_prices["name"].to_dict() if "name" in self.close_prices.columns else {}
+        
+        for code_str, history in self.rsi_history.items():
+            idx = int(code_str) if code_str.isdigit() else code_str
+            name = name_map.get(idx, "")
+            for item in history:
+                record = {"code": code_str, "name": name}
+                record.update(item)
+                records.append(record)
+                
+        return pd.DataFrame(records)
 
-    def calculate(
+    def calculate_rsi(
         self,
         code: str,
         long_term_range: int,
@@ -66,28 +85,6 @@ class RSIAnalyzer:
         duration: int,
     ) -> None:
         """Update RSI analysis for a stock code.
-        
-        Parameters
-        ----------
-        code : str
-            Stock code.
-        long_term_range : int
-            Long-term RSI range in days.
-        short_term_range : int
-            Short-term RSI range in days.
-        duration : int
-            Duration for history tracking in days.
-        """
-        self._calculate_rsi(code, long_term_range, short_term_range, duration)
-
-    def _calculate_rsi(
-        self,
-        code: str,
-        long_term_range: int,
-        short_term_range: int,
-        duration: int,
-    ) -> None:
-        """Calculate RSI metrics for a stock.
         
         Parameters
         ----------
@@ -131,10 +128,6 @@ class RSIAnalyzer:
             long_rsi = self._compute_rsi(long_closes)
             long_rsi_values.append(long_rsi)
         
-        # Store results
-        self.short_rsi_dict[code] = short_rsi_values
-        self.long_rsi_dict[code] = long_rsi_values
-        
         # Store history for the specified duration
         history_window = min(duration, len(closes_list))
         for i, (date, close) in enumerate(closes_list[-history_window:]):
@@ -152,28 +145,6 @@ class RSIAnalyzer:
                 "short_rsi": short_rsi,
                 "long_rsi": long_rsi,
             })
-
-    def get_latest_rsi(self, code: str, is_long_term: bool = False) -> Optional[float]:
-        """Get the latest RSI value for a stock.
-        
-        Parameters
-        ----------
-        code : str
-            Stock code.
-        is_long_term : bool
-            If True, return long-term RSI; otherwise return short-term RSI.
-            
-        Returns
-        -------
-        Optional[float]
-            Latest RSI value or None if not available.
-        """
-        if is_long_term:
-            values = self.long_rsi_dict.get(code, [])
-        else:
-            values = self.short_rsi_dict.get(code, [])
-        
-        return values[-1] if values else None
 
     @staticmethod
     def _compute_rsi(closes: List[float]) -> float:
