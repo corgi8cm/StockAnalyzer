@@ -516,6 +516,53 @@ class MAReportBuilder:
 
         return pd.DataFrame(crossover_rows)
 
+
+class BiasReportBuilder:
+    """Builder for Bias analysis report (Builder Pattern)."""
+    
+    def __init__(self):
+        self.df_ranked: Optional[pd.DataFrame] = None
+        self.df_bias_short: Optional[pd.DataFrame] = None
+        self.df_bias_long: Optional[pd.DataFrame] = None
+
+    def set_bias_short(self, df: pd.DataFrame) -> "BiasReportBuilder":
+        """Set the short-term BIAS dataframe."""
+        self.df_bias_short = df.copy()
+        return self
+    
+    def set_bias_long(self, df: pd.DataFrame) -> "BiasReportBuilder":
+        """Set the long-term BIAS dataframe."""
+        self.df_bias_long = df.copy()
+        return self
+    
+    def build_bias(self, long: bool = False) -> pd.DataFrame:
+        """Build the bias report."""
+        if long:
+            df_bias = self.df_bias_long
+        else:
+            df_bias = self.df_bias_short
+
+        df_bias.index = df_bias.index.astype(str)
+
+        ranked_codes_str = [str(x) for x in self.df_ranked["code"]]
+        if not df_bias.empty:
+            df_bias = df_bias.reindex(ranked_codes_str)
+        
+        # Add code and stock names columns so sheets align with Fundamentals
+        if not df_bias.empty:
+            df_bias.insert(0, "code", df_bias.index)
+        
+        if "name" in self.df_ranked.columns:
+            name_map = {
+                str(c): n for c, n in zip(self.df_ranked["code"], self.df_ranked["name"]) 
+            }
+            if not df_bias.empty:
+                df_bias.insert(
+                    1, "name", df_bias["code"].map(lambda k: name_map.get(k, ""))
+                )
+        return df_bias
+
+
 class TechnicalAnalysisReportBuilder:
     """Builder for technical analysis report (Builder Pattern)."""
     
@@ -527,6 +574,8 @@ class TechnicalAnalysisReportBuilder:
         self.df_short_ma: Optional[pd.DataFrame] = None
         self.df_long_ma: Optional[pd.DataFrame] = None
         self.df_ma_crossovers: Optional[pd.DataFrame] = None
+        self.df_short_bias: Optional[pd.DataFrame] = None
+        self.df_long_bias: Optional[pd.DataFrame] = None
 
     def set_fundamentals(self, df: pd.DataFrame) -> "TechnicalAnalysisReportBuilder":
         """Set fundamentals dataframe."""
@@ -550,6 +599,13 @@ class TechnicalAnalysisReportBuilder:
         self.df_long_ma = df_long
         self.df_ma_crossovers = df_crossovers
         return self
+    
+    def set_bias_data(
+        self, df_short: pd.DataFrame, df_long: pd.DataFrame
+    ) -> "TechnicalAnalysisReportBuilder":
+        self.df_short_bias = df_short
+        self.df_long_bias = df_long
+        return self
 
     def build(self, date: str) -> None:
         """Build the technical analysis report and save to Excel."""
@@ -564,6 +620,8 @@ class TechnicalAnalysisReportBuilder:
                 ("Short MA", self.df_short_ma),
                 ("Long MA", self.df_long_ma),
                 ("MA Crossovers", self.df_ma_crossovers),
+                ("Short Bias Ratios", self.df_short_bias),
+                ("Long Bias Ratios", self.df_long_bias),
             ]
             for sheet_name, df in sheets:
                 if df is not None:

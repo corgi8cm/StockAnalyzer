@@ -181,54 +181,94 @@ class RSIAnalyzer:
 class BiasAnalyzer:
     """BIAS (Bias Ratio) Analyzer."""
     
-    def __init__(
-        self, 
-        close_prices: pd.DataFrame,
-        short_ma: pd.DataFrame,
-        long_ma: pd.DataFrame
-    ):
+    def __init__(self):
         """Initialize BIAS Analyzer."""
-        self.close_prices: pd.DataFrame = close_prices
-        self.short_ma: pd.DataFrame = short_ma
-        self.long_ma: pd.DataFrame = long_ma
-        self.short_bias_ratios: Dict[str, float] = {}
-        self.long_bias_ratios: Dict[str, float] = {}
+        self.close_prices: pd.DataFrame = None
 
-    def calculate_bias(self, close_price: float, ma: float) -> float:
-        """Calculate BIAS ratios for a stock."""
-        if ma == 0:
-            return 0.0
-        bias_ratio = (close_price - ma) / ma * 100
-        return bias_ratio.round(2)
+    def set_close_prices(self, close_prices: pd.DataFrame) -> None:
+        """Set close price data for BIAS analysis."""
+        self.close_prices = close_prices
 
-    def get_short_bias_ratio(self) -> Dict[str, float]:
-        """Get the short-term BIAS ratios for all stocks."""
+    def get_bias_ratio(self, df_ma: pd.DataFrame) -> pd.DataFrame:
+        """Calculate bias ratios for all overlapping dates and return as a DataFrame.
+        
+        Parameters
+        ----------
+        df_ma : pd.DataFrame
+            DataFrame containing moving average values, indexed by stock code,
+            with dates as columns.
+            
+        Returns
+        -------
+        pd.DataFrame
+            DataFrame of bias ratios, indexed by stock code, with dates as columns.
+        """
+        all_bias_data = []
+
         for code in self.close_prices.index:
-            if int(code) not in self.close_prices.index or int(code) not in self.short_ma.index:
-                logger.warning(f"Missing data for {code} in close prices or short MA")
+            code_str = str(code) # Ensure code is string for df_ma lookup
+            if code_str not in df_ma.index:
+                logger.warning(f"Missing MA data for {code_str}")
                 continue
             
-            recent_close = self.close_prices.loc[int(code)].drop("name", errors="ignore").dropna().iloc[-1]
-            recent_short_ma = self.short_ma.loc[int(code)].drop("name", errors="ignore").dropna().iloc[-1]
-            bias_ratio = self.calculate_bias(recent_close, recent_short_ma)
-            self.short_bias_ratios[code] = bias_ratio
-        
-        return self.short_bias_ratios
+            # Extract series and drop non-numeric column 'name' if present
+            # Ensure the series are numeric and indexed by date
+            prices_series = self.close_prices.loc[code].drop("name", errors="ignore").dropna()
+            ma_series = df_ma.loc[code_str].drop("name", errors="ignore").dropna()
+            
+            # Convert index to datetime for proper comparison and intersection
+            # Assuming date columns are in YYYYMMDD format string
+            prices_dates = pd.to_datetime(prices_series.index, format="%Y%m%d", errors="coerce")
+            ma_dates = pd.to_datetime(ma_series.index, format="%Y%m%d", errors="coerce")
 
-    def get_long_bias_ratio(self) -> Dict[str, float]:
-        """Get the long-term BIAS ratios for all stocks."""
-        for code in self.close_prices.index:
-            if int(code) not in self.close_prices.index or int(code) not in self.long_ma.index:
-                logger.warning(f"Missing data for {code} in close prices or long MA")
+            # Filter out invalid dates (NaT) and reindex with datetime objects
+            prices_series = prices_series[prices_dates.notna()]
+            prices_series.index = prices_dates[prices_dates.notna()]
+            
+            ma_series = ma_series[ma_dates.notna()]
+            ma_series.index = ma_dates[ma_dates.notna()]
+
+            # Find common dates
+            common_dates = prices_series.index.intersection(ma_series.index)
+            
+            if common_dates.empty:
+                logger.warning(f"No common dates for {code_str} between close prices and MA.")
                 continue
             
-            recent_close = self.close_prices.loc[int(code)].drop("name", errors="ignore").dropna().iloc[-1]
-            recent_long_ma = self.long_ma.loc[int(code)].drop("name", errors="ignore").dropna().iloc[-1]
-            bias_ratio = self.calculate_bias(recent_close, recent_long_ma)
-            self.long_bias_ratios[code] = bias_ratio
-        
-        return self.long_bias_ratios
+            # Sort common dates to ensure chronological order
+            common_dates = sorted(common_dates)
 
+            for date_obj in common_dates:
+                date_str = date_obj.strftime("%Y%m%d")
+                close_price = prices_series.loc[date_obj]
+                ma_value = ma_series.loc[date_obj]
+                
+                if ma_value != 0:
+                    bias = ((close_price - ma_value) / ma_value) * 100
+                    all_bias_data.append({"code": code_str, "date": date_str, "bias_ratio": round(float(bias), 2)})
+                else:
+                    all_bias_data.append({"code": code_str, "date": date_str, "bias_ratio": 0.0}) # Handle zero MA case
+        
+        if not all_bias_data:
+            return pd.DataFrame(columns=["code", "name"]) # Return empty DataFrame if no data
+
+        df_raw_bias = pd.DataFrame(all_bias_data)
+        df_pivoted = df_raw_bias.pivot(index="code", columns="date", values="bias_ratio").reset_index()
+        df_pivoted.columns.name = None # Remove the 'date' name from columns
+
+        # Add 'name' column from self.close_prices
+        if "name" in self.close_prices.columns:
+            name_map = self.close_prices["name"].to_dict()
+            # Ensure name_map keys are strings if df_pivoted index is string
+            name_map_str_keys = {str(k): v for k, v in name_map.items()}
+            df_pivoted.insert(1, "name", df_pivoted["code"].map(lambda k: name_map_str_keys.get(k, "")))
+        
+        # Sort date columns chronologically, keeping 'code' and 'name' first
+        date_columns = [col for col in df_pivoted.columns if col not in ["code", "name"]]
+        sorted_date_columns = sorted(date_columns, key=lambda x: datetime.strptime(x, "%Y%m%d"))
+        df_result = df_pivoted[["code", "name"] + sorted_date_columns]
+
+        return df_result
 
 class VolumeAnalyzer:
     """Volume trend analyzer."""

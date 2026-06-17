@@ -48,60 +48,7 @@ def run_analyze(
     df_long_ma: pd.DataFrame,
     df_ma_crossovers: pd.DataFrame,
 ) -> None:
-    latest_date = df_close_prices.columns[-1]
-    df_close_prices_ = df_close_prices.set_index("code")
-    df_short_ma_ = df_short_ma.set_index("code")
-    df_long_ma_ = df_long_ma.set_index("code")
-    bias_analyzer = BiasAnalyzer(
-        df_close_prices_,
-        df_short_ma_,
-        df_long_ma_
-    )
-    bias_short = bias_analyzer.get_short_bias_ratio()
-    bias_long = bias_analyzer.get_long_bias_ratio()
-
-    df_bias_short = pd.DataFrame.from_dict(
-        bias_short, orient="index", columns=["Short Bias Ratio"]
-    )
-    df_bias_short.index = df_bias_short.index.astype(str)
-    df_bias_long = pd.DataFrame.from_dict(
-        bias_long, orient="index", columns=["Long Bias Ratio"]
-    )
-    df_bias_long.index = df_bias_long.index.astype(str)
-
-    ranked_codes_str = [str(x) for x in df_close_prices["code"]]
-    if not df_bias_short.empty:
-        df_bias_short = df_bias_short.reindex(ranked_codes_str)
-    if not df_bias_long.empty:
-        df_bias_long = df_bias_long.reindex(ranked_codes_str)
-
-    # Add code and stock names columns so sheets align with Fundamentals
-    if not df_bias_short.empty:
-        df_bias_short.insert(0, "code", df_bias_short.index)
-    if not df_bias_long.empty:
-        df_bias_long.insert(0, "code", df_bias_long.index)
-
-    if "name" in df_close_prices.columns:
-        name_map = {
-            str(c): n for c, n in zip(df_close_prices["code"], df_close_prices["name"]) 
-        }
-        if not df_bias_short.empty:
-            df_bias_short.insert(
-                1, "name", df_bias_short["code"].map(lambda k: name_map.get(k, ""))
-            )
-        if not df_bias_long.empty:
-            df_bias_long.insert(
-                1, "name", df_bias_long["code"].map(lambda k: name_map.get(k, ""))
-            )
-
-    filename = f"{datetime.datetime.strptime(latest_date, '%Y%m%d').strftime('%Y-%m-%d')}_analyze_report.xlsx"
-    with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-        df_fundamentals.to_excel(writer, sheet_name="Fundamentals", index=False)
-        if not df_bias_short.empty:
-            df_bias_short.to_excel(writer, sheet_name="Short Bias Ratios", index=False)
-        if not df_bias_long.empty:
-            df_bias_long.to_excel(writer, sheet_name="Long Bias Ratios", index=False)
-    logger.info(f"Saved stock kbar data to {filename}")
+    ...
 
 
 def run_get_data(
@@ -241,11 +188,29 @@ def run_calculate(
     else:
         logger.info("No technical signals found in the report.")
 
-    # Step 6: Save all reports to Excel using Builder pattern
+    # Step 4: Calculate bias ratios
+    bias_analyzer = BiasAnalyzer()
+    bias_analyzer.set_close_prices(df_close_prices)
+    df_bias_short = bias_analyzer.get_bias_ratio(df_5day_avg.set_index("code"))
+    df_bias_long = bias_analyzer.get_bias_ratio(df_30day_avg.set_index("code"))
+
+    # 根據 fundamentals 的順序對齊
+    ranked_codes = df_fundamentals["code"].astype(str).tolist()
+    name_map = dict(zip(df_fundamentals["code"].astype(str), df_fundamentals["name"]))
+
+    if not df_bias_short.empty:
+        df_bias_short = df_bias_short.set_index("code").reindex(ranked_codes).reset_index()
+        df_bias_short["name"] = df_bias_short["code"].map(name_map)
+    if not df_bias_long.empty:
+        df_bias_long = df_bias_long.set_index("code").reindex(ranked_codes).reset_index()
+        df_bias_long["name"] = df_bias_long["code"].map(name_map)
+
+    # Step 5: Save all reports to Excel using Builder pattern
     builder = TechnicalAnalysisReportBuilder()
     builder.set_fundamentals(df_fundamentals)
     builder.set_rsi_data(df_short_rsi, df_long_rsi, df_crossovers)
     builder.set_ma_data(df_5day_avg, df_30day_avg, df_ma_crossovers)
+    builder.set_bias_data(df_bias_short, df_bias_long)
     builder.build(date_obj.strftime('%Y-%m-%d'))
 
 
