@@ -617,11 +617,11 @@ class TechnicalAnalysisReportBuilder:
                 ("Short Term RSI", self.df_short_rsi),
                 ("Long Term RSI", self.df_long_rsi),
                 ("RSI Crossovers", self.df_rsi_crossovers),
-                ("Short MA", self.df_short_ma),
-                ("Long MA", self.df_long_ma),
-                ("MA Crossovers", self.df_ma_crossovers),
+                # ("Short MA", self.df_short_ma),
+                # ("Long MA", self.df_long_ma),
+                # ("MA Crossovers", self.df_ma_crossovers),
                 ("Short Bias Ratios", self.df_short_bias),
-                ("Long Bias Ratios", self.df_long_bias),
+                # ("Long Bias Ratios", self.df_long_bias),
             ]
             for sheet_name, df in sheets:
                 if df is not None:

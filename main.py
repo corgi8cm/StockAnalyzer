@@ -4,6 +4,7 @@ This module orchestrates the stock analysis workflow using cleaned architecture
 and design patterns (Strategy, Factory, Builder, etc.).
 """
 
+import os
 import argparse
 import datetime
 import json
@@ -38,17 +39,90 @@ logger = logging.getLogger(__name__)
 
 
 def run_analyze(
+    date: str,
     df_fundamentals: pd.DataFrame,
     df_close_prices: pd.DataFrame,
     df_volume: pd.DataFrame,
     df_short_rsi: pd.DataFrame,
     df_long_rsi: pd.DataFrame,
-    df_rsi_crossovers: pd.DataFrame,
     df_short_ma: pd.DataFrame,
     df_long_ma: pd.DataFrame,
-    df_ma_crossovers: pd.DataFrame,
+    df_short_bias: pd.DataFrame,
+    df_long_bias: pd.DataFrame,
 ) -> None:
-    ...
+    """Run final analysis and generate recommendations.
+    
+    Parameters
+    ----------
+    df_fundamentals : pd.DataFrame
+        Fundamentals data dataframe.
+    df_close_prices : pd.DataFrame
+        Close price data dataframe.
+    df_volume : pd.DataFrame
+        Volume data dataframe.
+    df_short_rsi : pd.DataFrame
+        Short-term RSI data dataframe.
+    df_long_rsi : pd.DataFrame
+        Long-term RSI data dataframe.
+    df_short_ma : pd.DataFrame
+        Short-term moving average data dataframe.
+    df_long_ma : pd.DataFrame
+        Long-term moving average data dataframe.
+    """
+    date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
+    series_results = []
+    for long_rsi_row, short_bias_row, cloase_prices_row in zip(
+        df_long_rsi.iterrows(), 
+        df_short_bias.iterrows(),
+        df_close_prices.iterrows(),
+    ):
+        index_long_rsi, long_rsi_data = long_rsi_row
+        index_short_bias, short_bias_data = short_bias_row
+        index_close_prices, close_prices_data = cloase_prices_row
+
+        common_index = long_rsi_data.index.intersection(short_bias_data.index)
+        
+        analyze_result = []
+        close_result = []
+        prev_short_bias = None
+        for common_i in common_index:
+            if common_i == "code" or common_i == "name":
+                analyze_result.append(long_rsi_data[common_i])
+                close_result.append(long_rsi_data[common_i])
+                continue
+            
+            if prev_short_bias is None:
+                analyze_result.append("--")
+                close_result.append("--")
+                prev_short_bias = short_bias_data[common_i]
+                continue
+            
+            short_bias_diff = short_bias_data[common_i] - prev_short_bias
+            if long_rsi_data[common_i] <= 30 and short_bias_diff > 0:
+                analyze_result.append("buy")
+                close_result.append(close_prices_data[common_i])
+                prev_short_bias = short_bias_data[common_i]
+                continue
+            
+            if long_rsi_data[common_i] >= 70 and short_bias_diff < 0:
+                analyze_result.append("sold")
+                close_result.append(close_prices_data[common_i])
+                prev_short_bias = short_bias_data[common_i]
+                continue
+
+            analyze_result.append("--")
+            close_result.append("--")
+            prev_short_bias = short_bias_data[common_i]
+
+        series_results.append(pd.Series(analyze_result, index=common_index))
+        series_results.append(pd.Series(close_result, index=common_index))
+
+    df_analyze_result = pd.DataFrame(series_results)
+    
+    filename = f"{date_obj}_analyze_result.xlsx"
+    with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+        df_analyze_result.to_excel(writer, sheet_name="Analyze Result", index=False)
+    logger.info(f"Saved technical analysis report to {filename}")
 
 
 def run_get_data(
@@ -103,24 +177,6 @@ def run_get_data(
     stock_report_builder.build(date.strftime("%Y-%m-%d"))
 
 
-def _parse_date_str(date: str | datetime.date) -> datetime.date:
-    """Parse date string to date object.
-    
-    Parameters
-    ----------
-    date : str or datetime.date
-        Date string or object.
-        
-    Returns
-    -------
-    datetime.date
-        Parsed date object.
-    """
-    if isinstance(date, datetime.date):
-        return date
-    return datetime.datetime.strptime(date, "%Y-%m-%d").date()
-
-
 def run_calculate(
     duration: int,
     date: str,
@@ -141,7 +197,7 @@ def run_calculate(
         Close price data dataframe.
     """
     # Parse and validate inputs
-    date_obj = _parse_date_str(date)
+    date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     if len(df_close_prices) == 0:
         logger.warning("No stock data to analyze. Skipping calculation.")
         return
@@ -172,16 +228,16 @@ def run_calculate(
 
     ma_report = MAReportBuilder().set_ranked_df(df_fundamentals)
     ma_report.set_close_price_map(df_close_prices)
-    df_5day_avg = ma_report.build_nday_average_sheet(window_days=5)
-    df_30day_avg = ma_report.build_nday_average_sheet(window_days=30)
-    df_ma_crossovers = ma_report.build_ma_crossovers(df_5day_avg, df_30day_avg)
+    df_5day_avg = ma_report.build_nday_average_sheet(window_days=5, history_days=duration)
+    # df_30day_avg = ma_report.build_nday_average_sheet(window_days=30, history_days=duration)
+    # df_ma_crossovers = ma_report.build_ma_crossovers(df_5day_avg, df_30day_avg)
 
     # Log signal summary
     signal_summary = []
     if not df_crossovers.empty:
         signal_summary.append(f"RSI crossovers: {len(df_crossovers)}")
-    if not df_ma_crossovers.empty:
-        signal_summary.append(f"MA crossovers: {len(df_ma_crossovers)}")
+    # if not df_ma_crossovers.empty:
+    #     signal_summary.append(f"MA crossovers: {len(df_ma_crossovers)}")
     
     if signal_summary:
         logger.info(f"Technical signals found: {', '.join(signal_summary)}")
@@ -192,7 +248,8 @@ def run_calculate(
     bias_analyzer = BiasAnalyzer()
     bias_analyzer.set_close_prices(df_close_prices)
     df_bias_short = bias_analyzer.get_bias_ratio(df_5day_avg.set_index("code"))
-    df_bias_long = bias_analyzer.get_bias_ratio(df_30day_avg.set_index("code"))
+    df_bias_long = None
+    # df_bias_long = bias_analyzer.get_bias_ratio(df_30day_avg.set_index("code"))
 
     # 根據 fundamentals 的順序對齊
     ranked_codes = df_fundamentals["code"].astype(str).tolist()
@@ -201,15 +258,15 @@ def run_calculate(
     if not df_bias_short.empty:
         df_bias_short = df_bias_short.set_index("code").reindex(ranked_codes).reset_index()
         df_bias_short["name"] = df_bias_short["code"].map(name_map)
-    if not df_bias_long.empty:
-        df_bias_long = df_bias_long.set_index("code").reindex(ranked_codes).reset_index()
-        df_bias_long["name"] = df_bias_long["code"].map(name_map)
+    # if not df_bias_long.empty:
+    #     df_bias_long = df_bias_long.set_index("code").reindex(ranked_codes).reset_index()
+    #     df_bias_long["name"] = df_bias_long["code"].map(name_map)
 
     # Step 5: Save all reports to Excel using Builder pattern
     builder = TechnicalAnalysisReportBuilder()
     builder.set_fundamentals(df_fundamentals)
     builder.set_rsi_data(df_short_rsi, df_long_rsi, df_crossovers)
-    builder.set_ma_data(df_5day_avg, df_30day_avg, df_ma_crossovers)
+    # builder.set_ma_data(df_5day_avg, df_30day_avg, df_ma_crossovers)
     builder.set_bias_data(df_bias_short, df_bias_long)
     builder.build(date_obj.strftime('%Y-%m-%d'))
 
@@ -227,7 +284,7 @@ def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
     # Remove stocks that are unprofitable and have negative cash flow
     operating_income = df_ranked["operating_income"]
     operating_cash_flow = df_ranked["operating_cash_flow"]
-    df_ranked = df_ranked[~((operating_income < 0) & (operating_cash_flow < 0))]
+    df_ranked = df_ranked[~((operating_income < 0) | (operating_cash_flow < 0))]
 
     # Filter out stocks with very low operating income
     df_ranked = df_ranked[operating_income.abs() > config.min_operating_income] 
@@ -334,12 +391,6 @@ class ArgumentManager:
             help="Path to the stock data Excel file.",
         )
         cmd.add_argument(
-            "--date",
-            type=str,
-            default=datetime.date.today().strftime("%Y-%m-%d"),
-            help="Date for data retrieval. Defaults to today.",
-        )
-        cmd.add_argument(
             "--duration",
             type=int,
             default=14,
@@ -418,6 +469,10 @@ def main() -> None:
         df_close_prices = pd.read_excel(args.stock_data, sheet_name="Close Prices")
         df_volume = pd.read_excel(args.stock_data, sheet_name="Volume")
         
+        pure_filename = os.path.basename(args.stock_data)
+
+        date_str = pure_filename.split("_")[0]
+
         # Set code as index for proper DataFrame access
         df_close_prices = df_close_prices.set_index("code")
         df_volume = df_volume.set_index("code")
@@ -425,7 +480,7 @@ def main() -> None:
         try:
             run_calculate(
                 args.duration, 
-                args.date, 
+                date_str, 
                 df_fundamentals, 
                 df_close_prices
             )
@@ -442,28 +497,37 @@ def main() -> None:
         df_long_rsi = pd.read_excel(
             args.calculate_report, sheet_name="Long Term RSI"
         )
-        df_rsi_crossovers = pd.read_excel(
-            args.calculate_report, sheet_name="RSI Crossovers"
+        df_short_ma = None
+        # df_short_ma = pd.read_excel(
+        #     args.calculate_report, sheet_name="Short MA"
+        # )
+        df_long_ma = None
+        # df_long_ma = pd.read_excel(
+        #     args.calculate_report, sheet_name="Long MA"
+        # )
+        df_short_bias = pd.read_excel(
+            args.calculate_report, sheet_name="Short Bias Ratios"
         )
-        df_short_ma = pd.read_excel(
-            args.calculate_report, sheet_name="Short MA"
-        )
-        df_long_ma = pd.read_excel(
-            args.calculate_report, sheet_name="Long MA"
-        )
-        df_ma_crossovers = pd.read_excel(
-            args.calculate_report, sheet_name="MA Crossovers"
-        )
+        df_long_bias = None
+        # df_long_bias = pd.read_excel(
+        #     args.calculate_report, sheet_name="Long Bias Ratios"
+        # )
+
+        pure_filename = os.path.basename(args.stock_data)
+
+        date_str = pure_filename.split("_")[0]
+
         run_analyze(
+            date_str,
             df_fundamentals,
             df_close_prices,
             df_volume,
             df_short_rsi,
             df_long_rsi,
-            df_rsi_crossovers,
             df_short_ma,
             df_long_ma,
-            df_ma_crossovers,
+            df_short_bias,
+            df_long_bias
         )
     elif args.command == "fundamentals":
         run_fundamentals_report(
