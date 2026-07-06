@@ -17,9 +17,9 @@ from pathlib import Path
 from tqdm import tqdm
 
 from src.models import StockCode, AnalysisConfig, FilteringConfig
-# from src.data_processor import CSVReader, DateCalculator, StockFilter
+from src.data_processor import DateCalculator
 from src.parser import RSIAnalyzer, BiasAnalyzer, VolumeAnalyzer
-from src.retriever import Retriever
+from src.retriever import Retriever, KbarsData
 from src.report_generator import (
     FundamentalsReportBuilder,
     StockDataReportBuilder,
@@ -152,12 +152,22 @@ def run_get_data(
 
     # Collect close price and volume series per stock (keyed by string stock code)
     kbars_dict = {}
+    worksdays = DateCalculator.get_workdays(date, duration)
     for c in tqdm(df_ranked["code"]):
         code_str = str(c)
         logger.debug(f"Updating {code_str} kbars stock code data...")
-        kbars = retriever.get_kbars(code_str, date, duration)
-        if kbars is None:
-            logger.warning(f"Failed to update kbars for {code_str}; skipping series.")
+        kbars = KbarsData(Close=[], Volume=[], ts=[])
+        for current_date in worksdays[::20]:
+            n = duration if duration <= 20 else 20
+            kbars_ = retriever.get_kbars(code_str, current_date, n)
+            if kbars_ is None:
+                logger.warning(f"Failed to update kbars for {code_str}; skipping series.")
+                break
+            kbars.Close = kbars_.Close + kbars.Close
+            kbars.Volume = kbars_.Volume + kbars.Volume
+            kbars.ts = kbars_.ts + kbars.ts
+        
+        if len(kbars.Close) == 0:
             continue
         kbars_dict[code_str] = kbars
 
@@ -393,8 +403,8 @@ class ArgumentManager:
         cmd.add_argument(
             "--duration",
             type=int,
-            default=14,
-            help="RSI calculation duration in days. Defaults to 14.",
+            default=30,
+            help="RSI calculation duration in days. Defaults to 30.",
         )
 
     def _add_analyze_command(self) -> None:

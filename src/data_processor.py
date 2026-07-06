@@ -115,6 +115,13 @@ class DateCalculator:
         return current
     
     @staticmethod
+    def get_workdays(start_date: date, n: int) -> List[date]:
+        days = [start_date]
+        for d in range(n):
+            days.append(DateCalculator.get_workdays_before(days[-1], 1))
+        return days
+    
+    @staticmethod
     def timestamp_to_date(timestamp: int) -> str:
         """Convert timestamp to date string.
         

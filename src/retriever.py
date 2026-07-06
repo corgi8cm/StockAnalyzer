@@ -3,7 +3,9 @@ import logging
 import datetime
 import shioaji as sj
 import pandas as pd
+import pdb
 
+from dataclasses import asdict, dataclass
 from typing import Dict, List, Optional
 from shioaji.data import Kbars
 from shioaji.contracts import Stock
@@ -11,6 +13,12 @@ from shioaji.contracts import Stock
 from src.data_processor import DateCalculator
 
 logger = logging.getLogger(__name__)
+
+@dataclass
+class KbarsData:
+    Close: List[float]
+    Volume: List[float]
+    ts: List[float]
 
 
 class Retriever:
@@ -49,7 +57,7 @@ class Retriever:
         """
         return self.stocks[code]
     
-    def get_close_series_map(self, kbars: Dict[str, Kbars]) -> Optional[Dict[str, pd.Series]]:
+    def get_close_series_map(self, kbars: Dict[str, KbarsData]) -> Optional[Dict[str, pd.Series]]:
         """Return the close price series map for all stocks."""
         close_series_map: Dict[str, pd.Series] = {}
         for code_str, kbars in kbars.items():
@@ -58,7 +66,7 @@ class Retriever:
             close_series_map[code_str] = pd.Series(data=kbars.Close, index=dates)
         return close_series_map
 
-    def get_volume_series_map(self, kbars: Dict[str, Kbars]) -> Optional[Dict[str, pd.Series]]:
+    def get_volume_series_map(self, kbars: Dict[str, KbarsData]) -> Optional[Dict[str, pd.Series]]:
         """Return the volume series map for all stocks."""
         volume_series_map: Dict[str, pd.Series] = {}
         for code_str, kbars in kbars.items():
@@ -72,7 +80,7 @@ class Retriever:
         code: str, 
         end_dt: datetime.date, 
         n: int
-    ) -> Optional[Kbars]:
+    ) -> Optional[KbarsData]:
         """Update the kbars data for a given stock code and date range.
         
         Parameters
@@ -86,7 +94,7 @@ class Retriever:
             
         Returns
         -------
-        Optional[Kbars]
+        Optional[KbarsData]
             Kbars data if update is successful, None otherwise.
         """
         start_dt = DateCalculator.get_workdays_before(end_dt, n)
@@ -102,16 +110,15 @@ class Retriever:
             )
             return None
         latest_date = datetime.datetime.fromtimestamp(kbars.ts[-1] / 1e9).strftime('%Y-%m-%d')
-        if latest_date == str(end_dt):
-            return kbars
-        logger.error(
-            f"Failed to update kbars for {code}: latest data point is {latest_date}, expected {end_dt}"
-        )
-        return None
+        if latest_date != str(end_dt):
+            logger.warning(
+                f"{code}: latest data point is {latest_date}, expected {end_dt}"
+            )
+        return kbars
 
     def retrieve_kbars(
         self, stocks: Stock, start: datetime.date, end: datetime.date
-    ) -> Kbars:
+    ) -> KbarsData:
         """Return the kbars data for a given stock code and date range.
         
         Parameters
@@ -125,7 +132,7 @@ class Retriever:
             
         Returns
         -------
-        Kbars
+        KbarsData
             Kbars data.
         """
         kbars = self.api.kbars(
@@ -134,5 +141,9 @@ class Retriever:
             end=end.strftime("%Y-%m-%d")
         )
         time.sleep(0.1)  # To avoid hitting API rate limits
-        return kbars
+        return KbarsData(
+            Close=kbars.Close, 
+            Volume=kbars.Volume,
+            ts=kbars.ts
+        )
 
