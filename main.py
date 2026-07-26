@@ -18,14 +18,15 @@ from tqdm import tqdm
 
 from src.models import StockCode, AnalysisConfig, FilteringConfig
 from src.data_processor import DateCalculator
-from src.parser import RSIAnalyzer, BiasAnalyzer, VolumeAnalyzer
+from src.parser import RSIAnalyzer, MovingAverageAnalyzer, BiasAnalyzer, VolumeAnalyzer
 from src.retriever import Retriever, KbarsData
 from src.report_generator import (
     FundamentalsReportBuilder,
     StockDataReportBuilder,
     RSIReportBuilder,
     MAReportBuilder,
-    TechnicalAnalysisReportBuilder,
+    CalculationReportBuilder,
+    BiasReportBuilder,
 )
 from src.api import ApiManager
 
@@ -71,14 +72,14 @@ def run_analyze(
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     series_results = []
-    for long_rsi_row, short_bias_row, cloase_prices_row in zip(
+    for long_rsi_row, short_bias_row, close_prices_row in zip(
         df_long_rsi.iterrows(), 
         df_short_bias.iterrows(),
         df_close_prices.iterrows(),
     ):
         index_long_rsi, long_rsi_data = long_rsi_row
         index_short_bias, short_bias_data = short_bias_row
-        index_close_prices, close_prices_data = cloase_prices_row
+        index_close_prices, close_prices_data = close_prices_row
 
         common_index = long_rsi_data.index.intersection(short_bias_data.index)
         
@@ -208,76 +209,47 @@ def run_calculate(
     """
     # Parse and validate inputs
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
-    if len(df_close_prices) == 0:
+    stock_count = len(df_close_prices["code"])
+    if stock_count == 0:
         logger.warning("No stock data to analyze. Skipping calculation.")
         return
     
     analysis_config = AnalysisConfig()
-    stock_count = len(df_close_prices)
 
-    # Step 1: Update RSI analysis
+    # Calculate RSI
     logger.info(f"Analyzing {stock_count} stock codes for RSI...")
     rsi_analyzer = RSIAnalyzer()
     rsi_analyzer.set_close_prices(df_close_prices)
-    df_rsi_history = rsi_analyzer.build(
+    df_long_rsi, df_short_rsi = rsi_analyzer.build(
         analysis_config.rsi_long_term_range,
         analysis_config.rsi_short_term_range,
         duration
     )
 
-    # Step 2: Collect RSI results
-    rsi_report = RSIReportBuilder().set_ranked_df(df_fundamentals)
-    rsi_report.set_rsi_history(df_rsi_history)
-    rsi_report.set_close_price_map(df_close_prices)
-
-    # Step 3: Build RSI reports
-    df_short_rsi = rsi_report.build_short_rsi()
-    df_long_rsi = rsi_report.build_long_rsi()
-    df_crossovers = rsi_report.build_rsi_crossovers(df_short_rsi, df_long_rsi)
-    logger.info(f"Generated {len(df_rsi_history)} RSI history records")
-
-    ma_report = MAReportBuilder().set_ranked_df(df_fundamentals)
-    ma_report.set_close_price_map(df_close_prices)
-    df_5day_avg = ma_report.build_nday_average_sheet(window_days=5, history_days=duration)
-    # df_30day_avg = ma_report.build_nday_average_sheet(window_days=30, history_days=duration)
-    # df_ma_crossovers = ma_report.build_ma_crossovers(df_5day_avg, df_30day_avg)
-
-    # Log signal summary
-    signal_summary = []
-    if not df_crossovers.empty:
-        signal_summary.append(f"RSI crossovers: {len(df_crossovers)}")
-    # if not df_ma_crossovers.empty:
-    #     signal_summary.append(f"MA crossovers: {len(df_ma_crossovers)}")
+    rsi_builder = RSIReportBuilder().set_short_rsi(df_short_rsi)
+    rsi_builder.set_long_rsi(df_long_rsi)
     
-    if signal_summary:
-        logger.info(f"Technical signals found: {', '.join(signal_summary)}")
-    else:
-        logger.info("No technical signals found in the report.")
+    # Calculate moving averages
+    ma_analyzer = MovingAverageAnalyzer()
+    ma_analyzer.set_close_prices(df_close_prices)
+    df_5day_avg = ma_analyzer.build(window_days=5, history_days=duration)
 
-    # Step 4: Calculate bias ratios
+    ma_builder = MAReportBuilder().set_5day_avg(df_5day_avg)
+    
+    # Calculate bias ratios
     bias_analyzer = BiasAnalyzer()
     bias_analyzer.set_close_prices(df_close_prices)
-    df_bias_short = bias_analyzer.get_bias_ratio(df_5day_avg.set_index("code"))
-    df_bias_long = None
-    # df_bias_long = bias_analyzer.get_bias_ratio(df_30day_avg.set_index("code"))
-
-    # 根據 fundamentals 的順序對齊
-    ranked_codes = df_fundamentals["code"].astype(str).tolist()
-    name_map = dict(zip(df_fundamentals["code"].astype(str), df_fundamentals["name"]))
-
-    if not df_bias_short.empty:
-        df_bias_short = df_bias_short.set_index("code").reindex(ranked_codes).reset_index()
-        df_bias_short["name"] = df_bias_short["code"].map(name_map)
-    # if not df_bias_long.empty:
-    #     df_bias_long = df_bias_long.set_index("code").reindex(ranked_codes).reset_index()
-    #     df_bias_long["name"] = df_bias_long["code"].map(name_map)
-
+    bias_analyzer.set_day_avg(df_5day_avg)
+    df_bias_short = bias_analyzer.build()
+    
+    bias_builder = BiasReportBuilder().set_bias_short(df_bias_short)
+    
     # Step 5: Save all reports to Excel using Builder pattern
-    builder = TechnicalAnalysisReportBuilder()
+    builder = CalculationReportBuilder()
     builder.set_fundamentals(df_fundamentals)
-    builder.set_rsi_data(df_short_rsi, df_long_rsi, df_crossovers)
-    # builder.set_ma_data(df_5day_avg, df_30day_avg, df_ma_crossovers)
-    builder.set_bias_data(df_bias_short, df_bias_long)
+    builder.set_rsi_builder(rsi_builder)
+    # builder.set_ma_builder(ma_builder)
+    builder.set_bias_builder(bias_builder)
     builder.build(date_obj.strftime('%Y-%m-%d'))
 
 
@@ -482,10 +454,6 @@ def main() -> None:
         pure_filename = os.path.basename(args.stock_data)
 
         date_str = pure_filename.split("_")[0]
-
-        # Set code as index for proper DataFrame access
-        df_close_prices = df_close_prices.set_index("code")
-        df_volume = df_volume.set_index("code")
         
         try:
             run_calculate(

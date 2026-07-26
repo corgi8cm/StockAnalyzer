@@ -231,297 +231,47 @@ class RSIReportBuilder:
     """Generates RSI analysis reports (Builder-like pattern)."""
     
     def __init__(self):
-        self.df_rsi_history: pd.DataFrame = None
-        self.df_ranked: pd.DataFrame = None
-        self.close_price_map: Dict[str, Dict[str, float]] = {}
-    
-    def set_ranked_df(self, df: pd.DataFrame) -> "RSIReportBuilder":
-        """Set the ranked dataframe."""
-        self.df_ranked = df.copy()
-        return self
-
-    def set_rsi_history(self, df: pd.DataFrame) -> "RSIReportBuilder":
-        """Set the RSI history dataframe."""
-        self.df_rsi_history = df.copy()
-        return self
-
-    def set_close_price_map(self, close_price_map: Dict[str, Dict[str, float]]) -> "RSIReportBuilder":
-        """Set the close price map for crossover price calculation."""
-        self.close_price_map = close_price_map
-        return self
-
-    def build_rsi_crossovers(
-        self, df_short: pd.DataFrame, df_long: pd.DataFrame
-    ) -> pd.DataFrame:
-        """Internal logic to calculate RSI Golden/Death crosses."""
-        if df_short.empty or df_long.empty:
-            return pd.DataFrame()
-
-        short_indexed = df_short.set_index(["code", "name"])
-        long_indexed = df_long.set_index(["code", "name"])
-        date_columns = [col for col in df_short.columns if col not in ["code", "name"]]
+        self.df_short_rsi: pd.DataFrame = None
+        self.df_long_rsi: pd.DataFrame = None
         
-        crossover_rows = []
-        for code_name, short_row in short_indexed.iterrows():
-            if code_name not in long_indexed.index:
-                continue
+    def set_short_rsi(self, df: pd.DataFrame) -> "RSIReportBuilder":
+        """Set the short-term RSI dataframe."""
+        self.df_short_rsi = df.copy()
+        return self
 
-            long_row = long_indexed.loc[code_name]
-            prev_short, prev_long, prev_crossover_close = None, None, None
+    def set_long_rsi(self, df: pd.DataFrame) -> "RSIReportBuilder":
+        """Set the long-term RSI dataframe."""
+        self.df_long_rsi = df.copy()
+        return self
 
-            for date in date_columns:
-                curr_short = short_row[date]
-                curr_long = long_row[date]
-                if pd.isna(curr_short) or pd.isna(curr_long):
-                    continue
-
-                if prev_short is not None and prev_long is not None:
-                    prev_diff = prev_short - prev_long
-                    curr_diff = curr_short - curr_long
-
-                    crossover_type = None
-                    if prev_diff < 0 and curr_diff >= 0:
-                        crossover_type = "Golden Cross"
-                    elif prev_diff > 0 and curr_diff <= 0:
-                        crossover_type = "Death Cross"
-
-                    if crossover_type:
-                        close_price = self.close_price_map.loc[int(code_name[0])].get(date)
-                        close_diff, close_pct = "--", "--"
-                        
-                        if close_price is not None and prev_crossover_close is not None:
-                            close_diff = round(close_price - prev_crossover_close, 2)
-                            if prev_crossover_close != 0:
-                                close_pct = round((close_diff / prev_crossover_close) * 100, 2)
-
-                        crossover_rows.append({
-                            "code": code_name[0],
-                            "name": code_name[1],
-                            "crossover_date": date,
-                            "crossover_type": crossover_type,
-                            "previous_short_rsi": round(prev_short, 2),
-                            "previous_long_rsi": round(prev_long, 2),
-                            "short_rsi": round(curr_short, 2),
-                            "long_rsi": round(curr_long, 2),
-                            "crossover_close_price": round(close_price, 2) if close_price else "--",
-                            "crossover_close_diff": close_diff,
-                            "crossover_close_pct_change": close_pct,
-                        })
-                        if close_price:
-                            prev_crossover_close = close_price
-
-                prev_short, prev_long = curr_short, curr_long
-
-        return pd.DataFrame(crossover_rows)
-    
     def build_short_rsi(self) -> pd.DataFrame:
-        return self._build_pivoted_rsi("short_rsi")
+        return self.df_short_rsi
     
     def build_long_rsi(self) -> pd.DataFrame:
-        return self._build_pivoted_rsi("long_rsi")
-
-    def _build_pivoted_rsi(self, value_col: str) -> pd.DataFrame:
-        """Pivots the history DataFrame for a specific RSI type."""
-        if self.df_rsi_history is None or self.df_ranked is None:
-            return pd.DataFrame()
-            
-        history = self.df_rsi_history.copy()
-        history["date"] = pd.to_datetime(history["date"], format="%Y%m%d", errors="coerce").dt.strftime("%Y%m%d")
-        
-        pivot = history.pivot_table(
-            index=["code", "name"],
-            columns="date",
-            values=value_col,
-            aggfunc="first",
-        ).reset_index()
-        
-        pivot["code"] = pivot["code"].astype(str)
-        ranked = self.df_ranked[["code", "name"]].copy()
-        ranked["code"] = ranked["code"].astype(str)
-        
-        merged = ranked.merge(pivot, on=["code", "name"], how="left")
-        numeric_cols = merged.select_dtypes(include=["float64", "float32"]).columns
-        merged[numeric_cols] = merged[numeric_cols].round(2)
-        return merged
+        return self.df_long_rsi
 
 
 class MAReportBuilder:
     """Builder for MA analysis report (Builder Pattern)."""
     
     def __init__(self):
-        self.df_ranked: Optional[pd.DataFrame] = None
-        self.close_price_map: Dict[str, Dict[str, float]] = {}
+        self.day5_avg: pd.DataFrame = None
     
-    def set_ranked_df(self, df: pd.DataFrame) -> "MAReportBuilder":
-        """Set the ranked dataframe."""
-        self.df_ranked = df.copy()
+    def set_5day_avg(self, day5_avg: pd.DataFrame) -> "MAReportBuilder":
+        """Set the 5-day moving average DataFrame."""
+        self.day5_avg = day5_avg
         return self
 
-    def set_close_price_map(self, close_price_map: Dict[str, Dict[str, float]]) -> "MAReportBuilder":
-        """Set the close price map for crossover price calculation."""
-        self.close_price_map = close_price_map
-        return self
-
-    def build_nday_average_sheet(
-        self, 
-        window_days: int,
-        history_days: int = 14,
-    ) -> pd.DataFrame:
-        """Build a n-day rolling average worksheet for ranked stocks."""
-        rows = []
-        all_dates = set()
-
-        for _, row in self.df_ranked[["code", "name"]].iterrows():
-            code = str(row["code"])
-            name = row["name"]
-            closes = self.close_price_map.loc[int(code)]
-            if len(closes) == 0:
-                rows.append({"code": code, "name": name})
-                continue
-
-            sorted_dates = sorted(closes.keys())
-            values = [closes[date] for date in sorted_dates[:-1]]
-            rolling = {}
-            for idx in range(window_days - 1, len(values)):
-                date_key = sorted_dates[idx]
-                window = values[idx - window_days + 1 : idx + 1]
-                rolling[date_key] = round(sum(window) / window_days, 2)
-
-            if rolling:
-                latest_dates = sorted(rolling.keys())[-history_days:]
-                for date_key in latest_dates:
-                    all_dates.add(date_key)
-                row_data = {"code": code, "name": name}
-                row_data.update({date_key: rolling[date_key] for date_key in latest_dates})
-            else:
-                row_data = {"code": code, "name": name}
-
-            rows.append(row_data)
-
-        date_columns = sorted(all_dates)
-        columns = ["code", "name"] + date_columns
-        date_columns = sorted(all_dates)
-        columns = ["code", "name"] + date_columns
-        df = pd.DataFrame(rows, columns=columns)
-        numeric_columns = df.select_dtypes(include=["float64", "float32"]).columns
-        df[numeric_columns] = df[numeric_columns].round(2)
-        return df
-
-    def build_ma_crossovers(self, df_short: pd.DataFrame, df_long: pd.DataFrame) -> pd.DataFrame:
-        """Internal logic to calculate MA Golden/Death crosses."""
-        """Build crossover rows between short-term and long-term moving averages."""
-        def normalize(df: pd.DataFrame) -> pd.DataFrame:
-            df = df.copy()
-            df["code"] = df["code"].astype(str)
-            df["name"] = df["name"].astype(str)
-            date_cols = [col for col in df.columns if col not in ["code", "name"]]
-            sorted_cols = sorted(date_cols, key=lambda x: str(x))
-            return df[["code", "name"] + sorted_cols]
-
-        df_short = normalize(df_short)
-        df_long = normalize(df_long)
-
-        short_indexed = df_short.set_index(["code", "name"])
-        long_indexed = df_long.set_index(["code", "name"])
-
-        date_columns = [col for col in df_short.columns if col not in ["code", "name"]]
-        if not date_columns:
-            return pd.DataFrame(
-                columns=[
-                    "code",
-                    "name",
-                    "crossover_date",
-                    "crossover_type",
-                    "previous_short_ma",
-                    "previous_long_ma",
-                    "short_ma",
-                    "long_ma",
-                    "previous_diff",
-                    "current_diff",
-                    "crossover_close_price",
-                    "previous_crossover_close_price",
-                    "crossover_close_diff",
-                    "crossover_close_pct_change",
-                ]
-            )
-
-        crossover_rows = []
-        for code_name, short_row in short_indexed.iterrows():
-            if code_name not in long_indexed.index:
-                continue
-
-            long_row = long_indexed.loc[code_name]
-            prev_short = None
-            prev_long = None
-            prev_crossover_close = None
-
-            for date in date_columns:
-                if date not in short_row.index or date not in long_row.index:
-                    continue
-
-                curr_short = short_row[date]
-                curr_long = long_row[date]
-                if pd.isna(curr_short) or pd.isna(curr_long):
-                    continue
-
-                if prev_short is not None and prev_long is not None:
-                    previous_diff = prev_short - prev_long
-                    current_diff = curr_short - curr_long
-
-                    if previous_diff < 0 and current_diff >= 0:
-                        crossover_type = "Golden Cross"
-                    elif previous_diff > 0 and current_diff <= 0:
-                        crossover_type = "Death Cross"
-                    else:
-                        crossover_type = None
-
-                    if crossover_type is not None:
-                        crossover_close_price = self.close_price_map.loc[int(code_name[0])].get(date)
-                        previous_close = prev_crossover_close
-                        close_diff = None
-                        close_pct_change = None
-                        if crossover_close_price is not None and previous_close is not None:
-                            close_diff = round(crossover_close_price - previous_close, 2)
-                            if previous_close != 0:
-                                close_pct_change = round((close_diff / previous_close) * 100, 2)
-
-                        crossover_rows.append({
-                            "code": code_name[0],
-                            "name": code_name[1],
-                            "crossover_date": date,
-                            "crossover_type": crossover_type,
-                            "previous_short_ma": round(prev_short, 2),
-                            "previous_long_ma": round(prev_long, 2),
-                            "short_ma": round(curr_short, 2),
-                            "long_ma": round(curr_long, 2),
-                            "previous_diff": round(previous_diff, 2),
-                            "current_diff": round(current_diff, 2),
-                            "crossover_close_price": round(crossover_close_price, 2)
-                            if crossover_close_price is not None
-                            else "--",
-                            "previous_crossover_close_price": round(previous_close, 2)
-                            if previous_close is not None
-                            else "--",
-                            "crossover_close_diff": close_diff if close_diff is not None else "--",
-                            "crossover_close_pct_change": close_pct_change
-                            if close_pct_change is not None
-                            else "--",
-                        })
-
-                        if crossover_close_price is not None:
-                            prev_crossover_close = crossover_close_price
-
-                prev_short = curr_short
-                prev_long = curr_long
-
-        return pd.DataFrame(crossover_rows)
+    def build_5day_avg(self) -> pd.DataFrame:
+        """Build the 5-day moving average report."""
+        return self.day5_avg
+    
 
 
 class BiasReportBuilder:
     """Builder for Bias analysis report (Builder Pattern)."""
     
     def __init__(self):
-        self.df_ranked: Optional[pd.DataFrame] = None
         self.df_bias_short: Optional[pd.DataFrame] = None
         self.df_bias_long: Optional[pd.DataFrame] = None
 
@@ -535,36 +285,13 @@ class BiasReportBuilder:
         self.df_bias_long = df.copy()
         return self
     
-    def build_bias(self, long: bool = False) -> pd.DataFrame:
-        """Build the bias report."""
-        if long:
-            df_bias = self.df_bias_long
-        else:
-            df_bias = self.df_bias_short
-
-        df_bias.index = df_bias.index.astype(str)
-
-        ranked_codes_str = [str(x) for x in self.df_ranked["code"]]
-        if not df_bias.empty:
-            df_bias = df_bias.reindex(ranked_codes_str)
-        
-        # Add code and stock names columns so sheets align with Fundamentals
-        if not df_bias.empty:
-            df_bias.insert(0, "code", df_bias.index)
-        
-        if "name" in self.df_ranked.columns:
-            name_map = {
-                str(c): n for c, n in zip(self.df_ranked["code"], self.df_ranked["name"]) 
-            }
-            if not df_bias.empty:
-                df_bias.insert(
-                    1, "name", df_bias["code"].map(lambda k: name_map.get(k, ""))
-                )
-        return df_bias
+    def build_bias_short(self) -> pd.DataFrame:
+        """Build the short-term BIAS report."""
+        return self.df_bias_short
 
 
-class TechnicalAnalysisReportBuilder:
-    """Builder for technical analysis report (Builder Pattern)."""
+class CalculationReportBuilder:
+    """Builder for calculation report (Builder Pattern)."""
     
     def __init__(self):
         self.df_fundamentals: Optional[pd.DataFrame] = None
@@ -577,34 +304,31 @@ class TechnicalAnalysisReportBuilder:
         self.df_short_bias: Optional[pd.DataFrame] = None
         self.df_long_bias: Optional[pd.DataFrame] = None
 
-    def set_fundamentals(self, df: pd.DataFrame) -> "TechnicalAnalysisReportBuilder":
+    def set_fundamentals(self, df: pd.DataFrame) -> "CalculationReportBuilder":
         """Set fundamentals dataframe."""
         self.df_fundamentals = df
         return self
 
-    def set_rsi_data(
-        self, df_short: pd.DataFrame, df_long: pd.DataFrame, df_crossovers: pd.DataFrame
-    ) -> "TechnicalAnalysisReportBuilder":
+    def set_rsi_builder(
+        self, rsi_builder: RSIReportBuilder
+    ) -> "CalculationReportBuilder":
         """Set RSI analysis dataframes."""
-        self.df_short_rsi = df_short
-        self.df_long_rsi = df_long
-        self.df_rsi_crossovers = df_crossovers
+        self.df_short_rsi = rsi_builder.build_short_rsi()
+        self.df_long_rsi = rsi_builder.build_long_rsi()
         return self
 
-    def set_ma_data(
-        self, df_short: pd.DataFrame, df_long: pd.DataFrame, df_crossovers: pd.DataFrame
-    ) -> "TechnicalAnalysisReportBuilder":
+    def set_ma_builder(
+        self, ma_builder: MAReportBuilder
+    ) -> "CalculationReportBuilder":
         """Set MA analysis dataframes."""
-        self.df_short_ma = df_short
-        self.df_long_ma = df_long
-        self.df_ma_crossovers = df_crossovers
+        self.df_short_ma = ma_builder.build_5day_avg()
+        self.df_long_ma = ma_builder.build_5day_avg()
         return self
-    
-    def set_bias_data(
-        self, df_short: pd.DataFrame, df_long: pd.DataFrame
-    ) -> "TechnicalAnalysisReportBuilder":
-        self.df_short_bias = df_short
-        self.df_long_bias = df_long
+        
+    def set_bias_builder(
+        self, bias_builder: BiasReportBuilder
+    ) -> "CalculationReportBuilder":
+        self.df_short_bias = bias_builder.build_bias_short()
         return self
 
     def build(self, date: str) -> None:
@@ -616,7 +340,7 @@ class TechnicalAnalysisReportBuilder:
                 ("Fundamentals", self.df_fundamentals),
                 ("Short Term RSI", self.df_short_rsi),
                 ("Long Term RSI", self.df_long_rsi),
-                ("RSI Crossovers", self.df_rsi_crossovers),
+                # ("RSI Crossovers", self.df_rsi_crossovers),
                 # ("Short MA", self.df_short_ma),
                 # ("Long MA", self.df_long_ma),
                 # ("MA Crossovers", self.df_ma_crossovers),
