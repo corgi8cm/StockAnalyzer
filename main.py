@@ -253,7 +253,11 @@ def run_calculate(
     builder.build(date_obj.strftime('%Y-%m-%d'))
 
 
-def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
+def handle_fundamentals(
+    fundamentals_report: Path, 
+    num: int,
+    from_list: Path | None = None
+) -> pd.DataFrame:
     """Handle fundamentals report."""
     df_ranked = pd.read_excel(fundamentals_report)
     if df_ranked is None:
@@ -266,18 +270,25 @@ def handle_fundamentals(fundamentals_report: Path, num: int) -> pd.DataFrame:
     # Remove stocks that are unprofitable and have negative cash flow
     operating_income = df_ranked["operating_income"]
     operating_cash_flow = df_ranked["operating_cash_flow"]
-    df_ranked = df_ranked[~((operating_income < 0) | (operating_cash_flow < 0))]
 
-    # Filter out stocks with very low operating income
-    df_ranked = df_ranked[operating_income.abs() > config.min_operating_income] 
+    if from_list is None:
+        df_ranked = df_ranked[~((operating_income < 0) | (operating_cash_flow < 0))]
 
-    df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
-    df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
-    df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
-    df_ranked = df_ranked.sort_values(
-        by=["ROIC (%)", "ROE (%)"], ascending=False
-    ).head(num)
-    return df_ranked
+        # Filter out stocks with very low operating income
+        df_ranked = df_ranked[operating_income.abs() > config.min_operating_income] 
+
+        df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
+        df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
+        df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
+        df_ranked = df_ranked.sort_values(
+            by=["ROIC (%)", "ROE (%)"], ascending=False
+        ).head(num)
+        return df_ranked
+    else:
+        df_list = pd.read_excel(from_list)
+        # Filter based on the provided list of stock codes
+        df_ranked = df_ranked[df_ranked["code"].isin(df_list["code"])]
+        return df_ranked
 
 
 def run_fundamentals_report(
@@ -360,6 +371,13 @@ class ArgumentManager:
             default=60,
             help="Duration for data retrieval in days. Defaults to 60.",
         )
+        cmd.add_argument(
+            "--from_list",
+            type=str,
+            required=False,
+            default=None,
+            help="List of stocks to analyze.",
+        )
         
     def _add_calculate_command(self) -> None:
         """Add 'calculate' subcommand for technical analysis."""
@@ -430,7 +448,11 @@ def main() -> None:
 
     if args.command == "get_data":
         try:
-            df_ranked = handle_fundamentals(args.fundamentals_report, args.num)
+            df_ranked = handle_fundamentals(
+                args.fundamentals_report, 
+                args.num,
+                args.from_list,
+            )
         except Exception as e:
             logger.error(
                 f"Error during fundamentals handling: {e}", exc_info=True
