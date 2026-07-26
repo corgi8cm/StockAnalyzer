@@ -336,11 +336,19 @@ class ArgumentManager:
 
     def parse_args(self) -> argparse.Namespace:
         """Parse command-line arguments."""
+        self._add_version_command()
         self._add_get_data_command()
         self._add_calculate_command()
         self._add_analyze_command()
         self._add_fundamentals_command()
         return self.parser.parse_args()
+
+    def _add_version_command(self) -> None:
+        """Add 'version' subcommand for displaying the version."""
+        self.subparsers.add_parser(
+            "version",
+            help="Display the version of the application."
+        )
 
     def _add_get_data_command(self) -> None:
         """Add 'get_data' subcommand for retrieving stock data."""
@@ -446,7 +454,9 @@ def main() -> None:
     """Main entry point for the application."""
     args = ArgumentManager().parse_args()
 
-    if args.command == "get_data":
+    if args.command == "version":
+        print("Stock Analyzer version 1.1.0")
+    elif args.command == "get_data":
         try:
             df_ranked = handle_fundamentals(
                 args.fundamentals_report, 
