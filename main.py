@@ -130,7 +130,7 @@ def run_get_data(
     api: sj.Shioaji,
     date: datetime.date | str,
     duration: int,
-    df_ranked: pd.DataFrame,
+    df_codes: pd.DataFrame,
 ) -> None:
     """Retrieve stock data from Shioaji API.
     
@@ -142,19 +142,19 @@ def run_get_data(
         Date for data retrieval.
     duration : int
         Duration for data retrieval in days.
-    df_ranked : pd.DataFrame
-        Ranked stocks dataframe.
+    df_codes : pd.DataFrame
+        DataFrame containing stock codes.
     """
     if isinstance(date, str):
         date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
 
     retriever = Retriever(api)
-    logger.info(f"Updating {len(df_ranked)} kbars stock code data for {duration} days...")
+    logger.info(f"Updating {len(df_codes)} kbars stock code data for {duration} days...")
 
     # Collect close price and volume series per stock (keyed by string stock code)
     kbars_dict = {}
     worksdays = DateCalculator.get_workdays(date, duration)
-    for c in tqdm(df_ranked["code"]):
+    for c in tqdm(df_codes["code"]):
         code_str = str(c)
         logger.debug(f"Updating {code_str} kbars stock code data...")
         kbars = KbarsData(Close=[], Volume=[], ts=[])
@@ -184,7 +184,7 @@ def run_get_data(
     stock_report_builder = StockDataReportBuilder()
     stock_report_builder.set_close_series_map(close_series_map)
     stock_report_builder.set_volume_series_map(volume_series_map)
-    stock_report_builder.set_ranked_df(df_ranked)
+    stock_report_builder.set_ranked_df(df_codes)
     stock_report_builder.build(date.strftime("%Y-%m-%d"))
 
 
@@ -256,9 +256,24 @@ def run_calculate(
 def handle_fundamentals(
     fundamentals_report: Path, 
     num: int,
-    from_list: Path | None = None
 ) -> pd.DataFrame:
-    """Handle fundamentals report."""
+    """
+    Handle fundamentals report. The returned dataframe is filtered and ranked.
+    The first and second columns are stock code and name, followed by financial 
+    metrics.
+        
+    Parameters
+    ----------
+    fundamentals_report : Path
+        Path to the fundamentals report Excel file.
+    num : int
+        Number of top stocks to include.
+
+    Returns
+    -------
+    pd.DataFrame
+        Filtered and ranked stocks dataframe.
+    """
     df_ranked = pd.read_excel(fundamentals_report)
     if df_ranked is None:
         raise ValueError(
@@ -271,25 +286,19 @@ def handle_fundamentals(
     operating_income = df_ranked["operating_income"]
     operating_cash_flow = df_ranked["operating_cash_flow"]
 
-    if from_list is None:
-        df_ranked = df_ranked[~((operating_income < 0) | (operating_cash_flow < 0))]
+    df_ranked = df_ranked[~((operating_income < 0) | (operating_cash_flow < 0))]
 
-        # Filter out stocks with very low operating income
-        df_ranked = df_ranked[operating_income.abs() > config.min_operating_income] 
+    # Filter out stocks with very low operating income
+    df_ranked = df_ranked[operating_income.abs() > config.min_operating_income] 
 
-        df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
-        df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
-        df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
-        df_ranked = df_ranked.sort_values(
-            by=["ROIC (%)", "ROE (%)"], ascending=False
-        ).head(num)
-        return df_ranked
-    else:
-        df_list = pd.read_excel(from_list)
-        # Filter based on the provided list of stock codes
-        df_ranked = df_ranked[df_ranked["code"].isin(df_list["code"])]
-        return df_ranked
-
+    df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
+    df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
+    df_ranked = df_ranked[df_ranked["ROIC (%)"] >= config.min_roic]
+    df_ranked = df_ranked.sort_values(
+        by=["ROIC (%)", "ROE (%)"], ascending=False
+    ).head(num)
+    return df_ranked
+    
 
 def run_fundamentals_report(
     file_income: str,
@@ -337,6 +346,7 @@ class ArgumentManager:
     def parse_args(self) -> argparse.Namespace:
         """Parse command-line arguments."""
         self._add_version_command()
+        self._add_get_list_from_fundamentals_command()
         self._add_get_data_command()
         self._add_calculate_command()
         self._add_analyze_command()
@@ -350,6 +360,24 @@ class ArgumentManager:
             help="Display the version of the application."
         )
 
+    def _add_get_list_from_fundamentals_command(self) -> None:
+        """Add 'get_list_from_fundamentals' subcommand for retrieving stock list from fundamentals."""
+        cmd = self.subparsers.add_parser(
+            "get_list_from_fundamentals",
+            help="Retrieve stock list from fundamentals report."
+        )
+        cmd.add_argument(
+            "--fundamentals_report",
+            required=True,
+            help="Path to the fundamentals report Excel file."
+        )
+        cmd.add_argument(
+            "--num",
+            type=int,
+            default=200,
+            help="Number of top stocks to include. Defaults to 200."
+        )
+
     def _add_get_data_command(self) -> None:
         """Add 'get_data' subcommand for retrieving stock data."""
         cmd = self.subparsers.add_parser(
@@ -357,9 +385,11 @@ class ArgumentManager:
             help="Retrieve stock data from Shioaji API."
         )
         cmd.add_argument(
-            "--fundamentals_report",
+            "--from_list",
+            type=str,
             required=True,
-            help="Path to the fundamentals report Excel file.",
+            default=None,
+            help="List of stocks to analyze.",
         )
         cmd.add_argument(
             "--date",
@@ -368,23 +398,10 @@ class ArgumentManager:
             help="Date for data retrieval. Defaults to today.",
         )
         cmd.add_argument(
-            "--num",
-            type=int,
-            default=200,
-            help="Number of top stocks to analyze. Defaults to 200.",
-        )
-        cmd.add_argument(
             "--duration",
             type=int,
             default=60,
             help="Duration for data retrieval in days. Defaults to 60.",
-        )
-        cmd.add_argument(
-            "--from_list",
-            type=str,
-            required=False,
-            default=None,
-            help="List of stocks to analyze.",
         )
         
     def _add_calculate_command(self) -> None:
@@ -397,6 +414,17 @@ class ArgumentManager:
             "--stock_data",
             required=True,
             help="Path to the stock data Excel file.",
+        )
+        # cmd.add_argument(
+        #     "--fundamentals_report",
+        #     required=True,
+        #     help="Path to the fundamentals report Excel file.",
+        # )
+        cmd.add_argument(
+            "--num",
+            type=int,
+            default=200,
+            help="Number of top stocks to analyze. Defaults to 200.",
         )
         cmd.add_argument(
             "--duration",
@@ -455,13 +483,12 @@ def main() -> None:
     args = ArgumentManager().parse_args()
 
     if args.command == "version":
-        print("Stock Analyzer version 1.1.0")
-    elif args.command == "get_data":
+        print("Stock Analyzer version 1.2.0")
+    elif args.command == "get_list_from_fundamentals":
         try:
             df_ranked = handle_fundamentals(
                 args.fundamentals_report, 
                 args.num,
-                args.from_list,
             )
         except Exception as e:
             logger.error(
@@ -469,11 +496,18 @@ def main() -> None:
             )
             return
 
+        filename = f"filtered_fundamentals.xlsx"
+        with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+            df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
+
+    elif args.command == "get_data":
+        df_codes = pd.read_excel(args.from_list)
+
         api_mgr = ApiManager()
         key_path = Path(__file__).parent.parent.joinpath("api_key.yaml")
         api_mgr.login(key_path)
         try:
-            run_get_data(api_mgr.get_api(), args.date, args.duration, df_ranked)
+            run_get_data(api_mgr.get_api(), args.date, args.duration, df_codes)
         except Exception as e:
             logger.error(f"Error during get_data: {e}", exc_info=True)
         finally:
