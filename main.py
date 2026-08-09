@@ -18,15 +18,18 @@ from tqdm import tqdm
 
 from src.models import StockCode, AnalysisConfig, FilteringConfig
 from src.data_processor import DateCalculator
-from src.parser import RSIAnalyzer, MovingAverageAnalyzer, BiasAnalyzer, VolumeAnalyzer
+from src.parser import (
+    RSIAnalyzer, 
+    MovingAverageAnalyzer, 
+    BiasAnalyzer, 
+    VolumeAnalyzer,
+    IncreaseRateAnalyzer,
+)
 from src.retriever import Retriever, KbarsData
 from src.report_generator import (
     FundamentalsReportBuilder,
     StockDataReportBuilder,
-    RSIReportBuilder,
-    MAReportBuilder,
     CalculationReportBuilder,
-    BiasReportBuilder,
 )
 from src.api import ApiManager
 
@@ -50,6 +53,7 @@ def run_analyze(
     df_long_ma: pd.DataFrame,
     df_short_bias: pd.DataFrame,
     df_long_bias: pd.DataFrame,
+    df_increase_rate: pd.DataFrame,
 ) -> None:
     """Run final analysis and generate recommendations.
     
@@ -69,60 +73,78 @@ def run_analyze(
         Short-term moving average data dataframe.
     df_long_ma : pd.DataFrame
         Long-term moving average data dataframe.
+    df_increase_rate : pd.DataFrame
+        Increase rate data dataframe.
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     series_results = []
-    for long_rsi_row, short_bias_row, close_prices_row in zip(
+    for long_rsi_row, short_bias_row, close_prices_row, increase_rate_row in zip(
         df_long_rsi.iterrows(), 
         df_short_bias.iterrows(),
         df_close_prices.iterrows(),
+        df_increase_rate.iterrows(),
     ):
         index_long_rsi, long_rsi_data = long_rsi_row
         index_short_bias, short_bias_data = short_bias_row
         index_close_prices, close_prices_data = close_prices_row
+        index_increase_rate, increase_rate_data = increase_rate_row
 
-        common_index = long_rsi_data.index.intersection(short_bias_data.index)
+        data_cols = [c for c in long_rsi_data.index if c not in ["code", "name"]]
+
+        code = long_rsi_data["code"]
+        name = long_rsi_data["name"]
+
+        analyze_dict = {}
+        close_dict = {}
+        rsi_data_dict = {}
+        bias_data_dict = {}
+        increase_rate_dict = {}
         
-        analyze_result = []
-        close_result = []
         prev_short_bias = None
-        for common_i in common_index:
-            if common_i == "code" or common_i == "name":
-                analyze_result.append(long_rsi_data[common_i])
-                close_result.append(long_rsi_data[common_i])
-                continue
-            
+        for common_i in data_cols:
             if prev_short_bias is None:
-                analyze_result.append("--")
-                close_result.append("--")
+                analyze_dict[common_i] = "--"
+                close_dict[common_i] = "--"
+                rsi_data_dict[common_i] = long_rsi_data[common_i]
+                bias_data_dict[common_i] = "--"
+                increase_rate_dict[common_i] = increase_rate_data[common_i]
                 prev_short_bias = short_bias_data[common_i]
                 continue
             
             short_bias_diff = short_bias_data[common_i] - prev_short_bias
             if long_rsi_data[common_i] <= 30 and short_bias_diff > 0:
-                analyze_result.append("buy")
-                close_result.append(close_prices_data[common_i])
-                prev_short_bias = short_bias_data[common_i]
-                continue
-            
-            if long_rsi_data[common_i] >= 70 and short_bias_diff < 0:
-                analyze_result.append("sold")
-                close_result.append(close_prices_data[common_i])
-                prev_short_bias = short_bias_data[common_i]
-                continue
-
-            analyze_result.append("--")
-            close_result.append("--")
+                analyze_dict[common_i] = "buy"
+                close_dict[common_i] = close_prices_data[common_i]
+            elif long_rsi_data[common_i] >= 70 and short_bias_diff < 0:
+                analyze_dict[common_i] = "sold"
+                close_dict[common_i] = close_prices_data[common_i]
+            else:
+                analyze_dict[common_i] = "--"
+                close_dict[common_i] = "--"
+            rsi_data_dict[common_i] = long_rsi_data[common_i]
+            bias_data_dict[common_i] = short_bias_diff
+            increase_rate_dict[common_i] = increase_rate_data[common_i]
+                
             prev_short_bias = short_bias_data[common_i]
 
-        series_results.append(pd.Series(analyze_result, index=common_index))
-        series_results.append(pd.Series(close_result, index=common_index))
+        s_analyze = pd.Series(analyze_dict, name=(code, name, "Evaluation"))
+        s_close = pd.Series(close_dict, name=(code, name, "Close"))
+        s_rsi = pd.Series(rsi_data_dict, name=(code, name, "RSI"))
+        s_bias = pd.Series(bias_data_dict, name=(code, name, "Bias variation"))
+        s_increase_rate = pd.Series(increase_rate_dict, name=(code, name, "Increase Rate"))
+        series_results.append(s_analyze)
+        series_results.append(s_close)
+        series_results.append(s_rsi)
+        series_results.append(s_bias)
+        series_results.append(s_increase_rate)
 
     df_analyze_result = pd.DataFrame(series_results)
-    
+    df_analyze_result.index.names = ["Code", "Name", "Description"]
+
     filename = f"{date_obj}_analyze_result.xlsx"
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-        df_analyze_result.to_excel(writer, sheet_name="Analyze Result", index=False)
+        df_analyze_result.to_excel(writer, sheet_name="Analyze Result", index=True)
+
     logger.info(f"Saved technical analysis report to {filename}")
 
 
@@ -225,31 +247,35 @@ def run_calculate(
         analysis_config.rsi_short_term_range,
         duration
     )
-
-    rsi_builder = RSIReportBuilder().set_short_rsi(df_short_rsi)
-    rsi_builder.set_long_rsi(df_long_rsi)
     
     # Calculate moving averages
     ma_analyzer = MovingAverageAnalyzer()
     ma_analyzer.set_close_prices(df_close_prices)
     df_5day_avg = ma_analyzer.build(window_days=5, history_days=duration)
-
-    ma_builder = MAReportBuilder().set_5day_avg(df_5day_avg)
     
     # Calculate bias ratios
     bias_analyzer = BiasAnalyzer()
     bias_analyzer.set_close_prices(df_close_prices)
     bias_analyzer.set_day_avg(df_5day_avg)
     df_bias_short = bias_analyzer.build()
-    
-    bias_builder = BiasReportBuilder().set_bias_short(df_bias_short)
+
+    # Calculate increase rate
+    increase_rate_analyzer = IncreaseRateAnalyzer()
+    increase_rate_analyzer.set_close_prices(df_close_prices)
+    df_increase_rate = increase_rate_analyzer.build(analysis_config.increase_rate_duration)
     
     # Step 5: Save all reports to Excel using Builder pattern
     builder = CalculationReportBuilder()
-    builder.set_fundamentals(df_fundamentals)
-    builder.set_rsi_builder(rsi_builder)
-    # builder.set_ma_builder(ma_builder)
-    builder.set_bias_builder(bias_builder)
+    builder.register_sheet("Fundamentals", df_fundamentals)
+    builder.register_sheet("Short Term RSI", df_short_rsi)
+    builder.register_sheet("Long Term RSI", df_long_rsi)
+    # builder.register_sheet("RSI Crossovers", df_rsi_crossovers)
+    # builder.register_sheet("Short MA", df_short_ma)
+    # builder.register_sheet("Long MA", df_long_ma)
+    # builder.register_sheet("MA Crossovers", df_ma_crossovers)
+    builder.register_sheet("Short Bias Ratios", df_bias_short)
+    # builder.register_sheet("Long Bias Ratios", df_long_bias)
+    builder.register_sheet("Increase Rate", df_increase_rate)
     builder.build(date_obj.strftime('%Y-%m-%d'))
 
 
@@ -556,6 +582,9 @@ def main() -> None:
         # df_long_bias = pd.read_excel(
         #     args.calculate_report, sheet_name="Long Bias Ratios"
         # )
+        df_increase_rate = pd.read_excel(
+            args.calculate_report, sheet_name="Increase Rate"
+        )
 
         pure_filename = os.path.basename(args.stock_data)
 
@@ -571,7 +600,8 @@ def main() -> None:
             df_short_ma,
             df_long_ma,
             df_short_bias,
-            df_long_bias
+            df_long_bias,
+            df_increase_rate,
         )
     elif args.command == "fundamentals":
         run_fundamentals_report(

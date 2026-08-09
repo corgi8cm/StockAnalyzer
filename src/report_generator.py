@@ -225,110 +225,17 @@ class StockDataReportBuilder:
             df_close.to_excel(writer, sheet_name="Close Prices", index=False)
             df_volume.to_excel(writer, sheet_name="Volume", index=False)
         logger.info(f"Saved stock kbar data to {filename}")
+
     
-
-class RSIReportBuilder:
-    """Generates RSI analysis reports (Builder-like pattern)."""
-    
-    def __init__(self):
-        self.df_short_rsi: pd.DataFrame = None
-        self.df_long_rsi: pd.DataFrame = None
-        
-    def set_short_rsi(self, df: pd.DataFrame) -> "RSIReportBuilder":
-        """Set the short-term RSI dataframe."""
-        self.df_short_rsi = df.copy()
-        return self
-
-    def set_long_rsi(self, df: pd.DataFrame) -> "RSIReportBuilder":
-        """Set the long-term RSI dataframe."""
-        self.df_long_rsi = df.copy()
-        return self
-
-    def build_short_rsi(self) -> pd.DataFrame:
-        return self.df_short_rsi
-    
-    def build_long_rsi(self) -> pd.DataFrame:
-        return self.df_long_rsi
-
-
-class MAReportBuilder:
-    """Builder for MA analysis report (Builder Pattern)."""
-    
-    def __init__(self):
-        self.day5_avg: pd.DataFrame = None
-    
-    def set_5day_avg(self, day5_avg: pd.DataFrame) -> "MAReportBuilder":
-        """Set the 5-day moving average DataFrame."""
-        self.day5_avg = day5_avg
-        return self
-
-    def build_5day_avg(self) -> pd.DataFrame:
-        """Build the 5-day moving average report."""
-        return self.day5_avg
-    
-
-
-class BiasReportBuilder:
-    """Builder for Bias analysis report (Builder Pattern)."""
-    
-    def __init__(self):
-        self.df_bias_short: Optional[pd.DataFrame] = None
-        self.df_bias_long: Optional[pd.DataFrame] = None
-
-    def set_bias_short(self, df: pd.DataFrame) -> "BiasReportBuilder":
-        """Set the short-term BIAS dataframe."""
-        self.df_bias_short = df.copy()
-        return self
-    
-    def set_bias_long(self, df: pd.DataFrame) -> "BiasReportBuilder":
-        """Set the long-term BIAS dataframe."""
-        self.df_bias_long = df.copy()
-        return self
-    
-    def build_bias_short(self) -> pd.DataFrame:
-        """Build the short-term BIAS report."""
-        return self.df_bias_short
-
-
 class CalculationReportBuilder:
     """Builder for calculation report (Builder Pattern)."""
     
     def __init__(self):
-        self.df_fundamentals: Optional[pd.DataFrame] = None
-        self.df_short_rsi: Optional[pd.DataFrame] = None
-        self.df_long_rsi: Optional[pd.DataFrame] = None
-        self.df_rsi_crossovers: Optional[pd.DataFrame] = None
-        self.df_short_ma: Optional[pd.DataFrame] = None
-        self.df_long_ma: Optional[pd.DataFrame] = None
-        self.df_ma_crossovers: Optional[pd.DataFrame] = None
-        self.df_short_bias: Optional[pd.DataFrame] = None
-        self.df_long_bias: Optional[pd.DataFrame] = None
+        self.sheets: List[Tuple[str, pd.DataFrame]] = []
 
-    def set_fundamentals(self, df: pd.DataFrame) -> "CalculationReportBuilder":
-        """Set fundamentals dataframe."""
-        self.df_fundamentals = df
-        return self
-
-    def set_rsi_builder(
-        self, rsi_builder: RSIReportBuilder
-    ) -> "CalculationReportBuilder":
-        """Set RSI analysis dataframes."""
-        self.df_short_rsi = rsi_builder.build_short_rsi()
-        self.df_long_rsi = rsi_builder.build_long_rsi()
-        return self
-
-    def set_ma_builder(
-        self, ma_builder: MAReportBuilder
-    ) -> "CalculationReportBuilder":
-        """Set MA analysis dataframes."""
-        self.df_short_ma = ma_builder.build_5day_avg()
-        self.df_long_ma = ma_builder.build_5day_avg()
-        return self
-        
-    def set_bias_builder(
-        self, bias_builder: BiasReportBuilder
-    ) -> "CalculationReportBuilder":
-        self.df_short_bias = bias_builder.build_bias_short()
+    def register_sheet(self, sheet_name: str, df: pd.DataFrame) -> "CalculationReportBuilder":
+        """Register a sheet to be included in the final report."""
+        self.sheets.append((sheet_name, df.copy()))
         return self
 
     def build(self, date: str) -> None:
@@ -336,18 +243,7 @@ class CalculationReportBuilder:
         filename = f"{date}_calculate_report.xlsx"
         logger.info(f"Saving technical analysis reports to {filename}...")
         with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-            sheets = [
-                ("Fundamentals", self.df_fundamentals),
-                ("Short Term RSI", self.df_short_rsi),
-                ("Long Term RSI", self.df_long_rsi),
-                # ("RSI Crossovers", self.df_rsi_crossovers),
-                # ("Short MA", self.df_short_ma),
-                # ("Long MA", self.df_long_ma),
-                # ("MA Crossovers", self.df_ma_crossovers),
-                ("Short Bias Ratios", self.df_short_bias),
-                # ("Long Bias Ratios", self.df_long_bias),
-            ]
-            for sheet_name, df in sheets:
+            for sheet_name, df in self.sheets:
                 if df is not None:
                     # Skip empty crossover sheets to keep the report clean
                     if "Crossovers" in sheet_name and df.empty:
