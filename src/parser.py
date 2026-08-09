@@ -345,3 +345,82 @@ class VolumeAnalyzer:
     def update(self, code: str, long_term_range: int) -> None:
         """Update volume analysis for a stock."""
         self.analyze(code, long_term_range, 1)
+
+
+class IncreaseRateAnalyzer:
+    """Increase Rate Analyzer."""
+    
+    def __init__(self):
+        """Initialize Increase Rate Analyzer."""
+        self.close_prices: pd.DataFrame = None
+
+    def set_close_prices(self, close_prices: pd.DataFrame) -> "IncreaseRateAnalyzer":
+        """Set close price data for increase rate analysis."""
+        self.close_prices = close_prices
+        return self
+
+    def build(self, duration: int) -> pd.DataFrame:
+        """Calculate increase rates for all stocks and return the history as a DataFrame.
+        
+        Parameters
+        ----------
+        duration : int
+            The number of days to calculate the increase rate over.
+            
+        Returns
+        -------
+        pd.DataFrame
+            DataFrame of increase rates, indexed by stock code, with dates as columns.
+        """
+        if self.close_prices is None:
+            raise ValueError("Close prices must be set before building increase rates.")
+        
+        increase_rate_data: List[pd.Series] = []
+        header = self.close_prices.columns.tolist()
+        for close_prices in self.close_prices.values:
+            increase_rate_series = self.calculate_increase_rate(close_prices, header, duration)
+            increase_rate_data.append(increase_rate_series)
+        
+        df_increase_rate = pd.DataFrame(increase_rate_data, index=self.close_prices.index)
+        return df_increase_rate
+
+    def calculate_increase_rate(
+        self,
+        close_prices: List[float],
+        header: List[str],
+        duration: int
+    ) -> pd.Series:
+        """Calculate increase rate for a single stock.
+        
+        Parameters
+        ----------
+        close_prices : List[float]
+            List of closing prices.
+        header : List[str]
+            Column names for the DataFrame.
+        duration : int
+            The number of days to calculate the increase rate over.
+
+        Returns
+        -------
+        pd.Series
+            Series of increase rates, indexed by date.
+        """
+        increase_rate_dict = {}
+        increase_rate_dict["code"] = str(close_prices[0])  # Assuming the first header is the stock code
+        increase_rate_dict["name"] = str(close_prices[1])  # Assuming the first header is the stock name
+
+        prices_list = list(close_prices[2:])
+        for j, prices in enumerate([prices_list[i:i + duration] for i in range(len(prices_list) - duration + 1)]):
+            if len(prices) < duration:
+                continue
+            counter = 0
+            for i, p in enumerate(prices):
+                if i == 0:
+                    continue
+                if p > prices[i - 1]:
+                    counter += 1
+            increase_rate = round(counter / duration * 100, 2) if duration > 1 else 0
+            date_str = header[2 + duration + j - 1]  # Corresponding date for the increase rate value
+            increase_rate_dict[date_str] = increase_rate
+        return pd.Series(increase_rate_dict)

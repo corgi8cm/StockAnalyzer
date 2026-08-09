@@ -24,6 +24,7 @@ class AnalysisConfig:
     ma_short_term_range: int = 5
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
+    increase_rate_duration: int = 30
 
     def get_max_value(self) -> float:
         """Get the maximum value among all numeric configuration parameters."""
