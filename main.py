@@ -131,7 +131,7 @@ def run_analyze(
         s_close = pd.Series(close_dict, name=(code, name, "Close"))
         s_rsi = pd.Series(rsi_data_dict, name=(code, name, "RSI"))
         s_bias = pd.Series(bias_data_dict, name=(code, name, "Bias variation"))
-        s_increase_rate = pd.Series(increase_rate_dict, name=(code, name, "Increase Rate"))
+        s_increase_rate = pd.Series(increase_rate_dict, name=(code, name, "Up day Ratio"))
         series_results.append(s_analyze)
         series_results.append(s_close)
         series_results.append(s_rsi)
