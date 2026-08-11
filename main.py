@@ -532,7 +532,7 @@ def main() -> None:
     args = ArgumentManager().parse_args()
 
     if args.command == "version":
-        print("Stock Analyzer version 1.3.1")
+        print("Stock Analyzer version 2.0.0")
     elif args.command == "get_list_from_fundamentals":
         try:
             df_ranked = handle_fundamentals(
