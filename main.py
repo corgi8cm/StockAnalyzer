@@ -96,46 +96,69 @@ def run_analyze(
 
         analyze_dict = {}
         close_dict = {}
+        close_diff_dict = {}
         rsi_data_dict = {}
+        rsi_diff_dict = {}
         bias_data_dict = {}
+        bias_diff_dict = {}
         increase_rate_dict = {}
         
+        prev_close = None
+        prev_rsi = None
         prev_short_bias = None
         for common_i in data_cols:
             if prev_short_bias is None:
                 analyze_dict[common_i] = "--"
                 close_dict[common_i] = "--"
+                close_diff_dict[common_i] = "--"
+                prev_close = close_prices_data[common_i]
                 rsi_data_dict[common_i] = long_rsi_data[common_i]
-                bias_data_dict[common_i] = "--"
-                increase_rate_dict[common_i] = increase_rate_data[common_i]
+                rsi_diff_dict[common_i] = "--"
+                prev_rsi = long_rsi_data[common_i]
+                bias_data_dict[common_i] = short_bias_data[common_i]
+                bias_diff_dict[common_i] = "--"
                 prev_short_bias = short_bias_data[common_i]
+                increase_rate_dict[common_i] = increase_rate_data[common_i]
                 continue
             
+            close_diff = close_prices_data[common_i] - prev_close
+            rsi_diff = long_rsi_data[common_i] - prev_rsi
             short_bias_diff = short_bias_data[common_i] - prev_short_bias
-            if long_rsi_data[common_i] <= 30 and short_bias_diff > 0:
+            if long_rsi_data[common_i] <= 30 and short_bias_diff > 0 and close_diff > 0 and rsi_diff > -10:
                 analyze_dict[common_i] = "buy"
                 close_dict[common_i] = close_prices_data[common_i]
             elif long_rsi_data[common_i] >= 70 and short_bias_diff < 0:
-                analyze_dict[common_i] = "sold"
+                analyze_dict[common_i] = "sell"
                 close_dict[common_i] = close_prices_data[common_i]
             else:
                 analyze_dict[common_i] = "--"
                 close_dict[common_i] = "--"
+            close_diff_dict[common_i] = close_diff
             rsi_data_dict[common_i] = long_rsi_data[common_i]
-            bias_data_dict[common_i] = short_bias_diff
+            rsi_diff_dict[common_i] = rsi_diff
+            bias_data_dict[common_i] = short_bias_data[common_i]
+            bias_diff_dict[common_i] = short_bias_diff
             increase_rate_dict[common_i] = increase_rate_data[common_i]
                 
+            prev_close = close_prices_data[common_i]
+            prev_rsi = long_rsi_data[common_i]
             prev_short_bias = short_bias_data[common_i]
 
         s_analyze = pd.Series(analyze_dict, name=(code, name, "Evaluation"))
         s_close = pd.Series(close_dict, name=(code, name, "Close"))
+        s_close_diff = pd.Series(close_diff_dict, name=(code, name, "Close diff"))
         s_rsi = pd.Series(rsi_data_dict, name=(code, name, "RSI"))
-        s_bias = pd.Series(bias_data_dict, name=(code, name, "Bias variation"))
+        s_rsi_diff = pd.Series(rsi_diff_dict, name=(code, name, "RSI diff"))
+        s_bias = pd.Series(bias_data_dict, name=(code, name, "Bias"))
+        s_bias_diff = pd.Series(bias_diff_dict, name=(code, name, "Bias diff"))
         s_increase_rate = pd.Series(increase_rate_dict, name=(code, name, "Up day Ratio"))
         series_results.append(s_analyze)
         series_results.append(s_close)
+        series_results.append(s_close_diff)
         series_results.append(s_rsi)
+        series_results.append(s_rsi_diff)
         series_results.append(s_bias)
+        series_results.append(s_bias_diff)
         series_results.append(s_increase_rate)
 
     df_analyze_result = pd.DataFrame(series_results)
