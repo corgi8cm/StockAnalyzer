@@ -32,6 +32,13 @@ from src.report_generator import (
     CalculationReportBuilder,
 )
 from src.api import ApiManager
+from src.tracker import (
+    EvaluationVote,
+    DrawdownRefill,
+    BottomRebound,
+    TopPullback,
+    Vote,
+)
 
 # Setup logging
 logging_config_path = Path(__file__).parent.joinpath("logging_config.json")
@@ -40,6 +47,68 @@ with logging_config_path.open("r", encoding="utf-8") as file:
 
 logging.config.dictConfig(logging_config)
 logger = logging.getLogger(__name__)
+
+
+def _build_stock_analysis_series(
+    long_rsi_data: pd.Series,
+    short_bias_data: pd.Series,
+    close_prices_data: pd.Series,
+    is_vip: bool = False,
+) -> list[pd.Series]:
+    """Build the analysis rows for one stock."""
+    data_cols = [
+        column
+        for column in long_rsi_data.index
+        if column not in ["code", "name"]
+    ]
+    code = long_rsi_data["code"]
+    name = long_rsi_data["name"]
+
+    drawdown_refill_tracker = DrawdownRefill()
+    bottom_rebound_tracker = BottomRebound()
+    bottom_rebound_tracker.set_vip(is_vip)
+    top_pullback_tracker = TopPullback()
+    evaluation_vote = EvaluationVote().register([
+        drawdown_refill_tracker,
+        bottom_rebound_tracker,
+        top_pullback_tracker,
+    ])
+
+    result_dicts = {
+        "Evaluation": {},
+        "Close": {},
+        bottom_rebound_tracker.NAME: {},
+        drawdown_refill_tracker.NAME: {},
+        top_pullback_tracker.NAME: {},
+    }
+
+    for column in data_cols:
+        drawdown_refill_tracker.close_prices_data = close_prices_data[column]
+        bottom_rebound_tracker.update(
+            long_rsi_data[column],
+            short_bias_data[column],
+            close_prices_data[column],
+            long_rsi_data[column],
+        )
+        top_pullback_tracker.update(
+            long_rsi_data[column],
+            short_bias_data[column]
+        )
+
+        result_dicts["Evaluation"][column] = evaluation_vote.evaluate().value
+        result_dicts["Close"][column] = close_prices_data[column]
+        result_dicts[drawdown_refill_tracker.NAME][column] = drawdown_refill_tracker.evaluate().value
+        result_dicts[bottom_rebound_tracker.NAME][column] = bottom_rebound_tracker.evaluate().value
+        result_dicts[top_pullback_tracker.NAME][column] = top_pullback_tracker.evaluate().value
+
+        if evaluation_vote.evaluate() == Vote.BUY:
+            drawdown_refill_tracker.previous_buy_prices = close_prices_data[column]
+        evaluation_vote.erase()
+
+    return [
+        pd.Series(values, name=(code, name, description))
+        for description, values in result_dicts.items()
+    ]
 
 
 def run_analyze(
@@ -54,6 +123,7 @@ def run_analyze(
     df_short_bias: pd.DataFrame,
     df_long_bias: pd.DataFrame,
     df_increase_rate: pd.DataFrame,
+    df_vip: pd.DataFrame | None = None,
 ) -> None:
     """Run final analysis and generate recommendations.
     
@@ -75,110 +145,32 @@ def run_analyze(
         Long-term moving average data dataframe.
     df_increase_rate : pd.DataFrame
         Increase rate data dataframe.
+    df_vip : pd.DataFrame, optional
+        VIP stock list dataframe. If provided, stocks in this list will have 
+        less restrictive purchasing requirements
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     series_results = []
+
     for long_rsi_row, short_bias_row, close_prices_row, increase_rate_row in zip(
         df_long_rsi.iterrows(), 
         df_short_bias.iterrows(),
         df_close_prices.iterrows(),
         df_increase_rate.iterrows(),
     ):
-        index_long_rsi, long_rsi_data = long_rsi_row
-        index_short_bias, short_bias_data = short_bias_row
-        index_close_prices, close_prices_data = close_prices_row
-        index_increase_rate, increase_rate_data = increase_rate_row
-
-        data_cols = [c for c in long_rsi_data.index if c not in ["code", "name"]]
-
-        code = long_rsi_data["code"]
-        name = long_rsi_data["name"]
-
-        analyze_dict = {}
-        close_dict = {}
-        close_diff_dict = {}
-        prev_buy_diff_ratio_dict = {}
-        rsi_data_dict = {}
-        rsi_diff_dict = {}
-        bias_data_dict = {}
-        bias_diff_dict = {}
-        increase_rate_dict = {}
-        
-        prev_close = None
-        prev_rsi = None
-        prev_short_bias = None
-        prev_buy_close = None
-        for common_i in data_cols:
-            if prev_short_bias is None:
-                analyze_dict[common_i] = "--"
-                close_dict[common_i] = "--"
-                close_diff_dict[common_i] = "--"
-                if prev_buy_close is not None:
-                    prev_buy_diff_ratio_dict[common_i] = round((close_prices_data[common_i] - prev_buy_close) / prev_buy_close, 2)
-                else:
-                    prev_buy_diff_ratio_dict[common_i] = "--"
-                prev_close = close_prices_data[common_i]
-                rsi_data_dict[common_i] = long_rsi_data[common_i]
-                rsi_diff_dict[common_i] = "--"
-                prev_rsi = long_rsi_data[common_i]
-                bias_data_dict[common_i] = short_bias_data[common_i]
-                bias_diff_dict[common_i] = "--"
-                prev_short_bias = short_bias_data[common_i]
-                prev_buy_close = None
-                increase_rate_dict[common_i] = increase_rate_data[common_i]
-                continue
-            
-            close_diff = close_prices_data[common_i] - prev_close
-            rsi_diff = long_rsi_data[common_i] - prev_rsi
-            short_bias_diff = short_bias_data[common_i] - prev_short_bias
-            if prev_buy_close is not None:
-                prev_buy_diff_ratio_dict[common_i] = round((close_prices_data[common_i] - prev_buy_close) / prev_buy_close, 2)
-            else:
-                prev_buy_diff_ratio_dict[common_i] = "--"
-            if long_rsi_data[common_i] <= 30 and short_bias_diff > 0 and close_diff > 0 and rsi_diff > -10:
-                analyze_dict[common_i] = "buy"
-                prev_buy_close = close_prices_data[common_i]
-                close_dict[common_i] = close_prices_data[common_i]
-            elif prev_buy_close is not None and close_prices_data[common_i] < prev_buy_close * 0.9:
-                analyze_dict[common_i] = "buy"
-                prev_buy_close = close_prices_data[common_i]
-                close_dict[common_i] = close_prices_data[common_i]
-            elif long_rsi_data[common_i] >= 70 and short_bias_diff < 0:
-                analyze_dict[common_i] = "sell"
-                prev_buy_close = None
-                close_dict[common_i] = close_prices_data[common_i]
-            else:
-                analyze_dict[common_i] = "--"
-                close_dict[common_i] = "--"
-            close_diff_dict[common_i] = close_diff
-            rsi_data_dict[common_i] = long_rsi_data[common_i]
-            rsi_diff_dict[common_i] = rsi_diff
-            bias_data_dict[common_i] = short_bias_data[common_i]
-            bias_diff_dict[common_i] = short_bias_diff
-            increase_rate_dict[common_i] = increase_rate_data[common_i]
-                
-            prev_close = close_prices_data[common_i]
-            prev_rsi = long_rsi_data[common_i]
-            prev_short_bias = short_bias_data[common_i]
-
-        s_analyze = pd.Series(analyze_dict, name=(code, name, "Evaluation"))
-        s_close = pd.Series(close_dict, name=(code, name, "Close"))
-        s_close_diff = pd.Series(close_diff_dict, name=(code, name, "Close diff"))
-        s_prev_buy_diff_ratio = pd.Series(prev_buy_diff_ratio_dict, name=(code, name, "Previous Buy Diff Ratio"))
-        s_rsi = pd.Series(rsi_data_dict, name=(code, name, "RSI"))
-        s_rsi_diff = pd.Series(rsi_diff_dict, name=(code, name, "RSI diff"))
-        s_bias = pd.Series(bias_data_dict, name=(code, name, "Bias"))
-        s_bias_diff = pd.Series(bias_diff_dict, name=(code, name, "Bias diff"))
-        s_increase_rate = pd.Series(increase_rate_dict, name=(code, name, "Up day Ratio"))
-        series_results.append(s_analyze)
-        series_results.append(s_close)
-        series_results.append(s_close_diff)
-        series_results.append(s_prev_buy_diff_ratio)
-        series_results.append(s_rsi)
-        series_results.append(s_rsi_diff)
-        series_results.append(s_bias)
-        series_results.append(s_bias_diff)
-        series_results.append(s_increase_rate)
+        is_vip = long_rsi_row[1]["code"] in df_vip["code"].values if df_vip is not None else False
+        _, long_rsi_data = long_rsi_row
+        _, short_bias_data = short_bias_row
+        _, close_prices_data = close_prices_row
+        _, increase_rate_data = increase_rate_row
+        series_results.extend(
+            _build_stock_analysis_series(
+                long_rsi_data,
+                short_bias_data,
+                close_prices_data,
+                is_vip=is_vip,
+            )
+        )
 
     df_analyze_result = pd.DataFrame(series_results)
     df_analyze_result.index.names = ["Code", "Name", "Description"]
@@ -517,6 +509,13 @@ class ArgumentManager:
             required=True,
             help="Path to the stock data Excel file.",
         )
+        cmd.add_argument(
+            "--vip",
+            required=False,
+            help="Path to the VIP stock list Excel file. The stocks in the list " \
+            "has less restrictive purchasing requirements. If not provided, " \
+            "all stocks will be treated equally.",
+        )
 
     def _add_fundamentals_command(self) -> None:
         """Add 'fundamentals' subcommand for generating fundamentals report."""
@@ -599,6 +598,9 @@ def main() -> None:
         except Exception as e:
             logger.error(f"Error during calculate: {e}", exc_info=True)
     elif args.command == "analyze":
+        df_vip = None
+        if args.vip is not None:
+            df_vip = pd.read_excel(args.vip, sheet_name="Fundamentals")
         df_fundamentals = pd.read_excel(args.stock_data, sheet_name="Fundamentals")
         df_close_prices = pd.read_excel(args.stock_data, sheet_name="Close Prices")
         df_volume = pd.read_excel(args.stock_data, sheet_name="Volume")
@@ -644,6 +646,7 @@ def main() -> None:
             df_short_bias,
             df_long_bias,
             df_increase_rate,
+            df_vip,
         )
     elif args.command == "fundamentals":
         run_fundamentals_report(
