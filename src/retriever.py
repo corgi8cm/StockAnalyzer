@@ -63,7 +63,9 @@ class Retriever:
         for code_str, kbars in kbars.items():
             # Convert nanosecond timestamps to date strings
             dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
-            close_series_map[code_str] = pd.Series(data=kbars.Close, index=dates)
+            close_series_map[code_str] = pd.Series(
+                data=kbars.Close, index=dates
+            ).sort_index()
         return close_series_map
 
     def get_volume_series_map(self, kbars: Dict[str, KbarsData]) -> Optional[Dict[str, pd.Series]]:
@@ -72,7 +74,9 @@ class Retriever:
         for code_str, kbars in kbars.items():
             # Convert nanosecond timestamps to date strings
             dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
-            volume_series_map[code_str] = pd.Series(data=kbars.Volume, index=dates)
+            volume_series_map[code_str] = pd.Series(
+                data=kbars.Volume, index=dates
+            ).sort_index()
         return volume_series_map
 
     def get_kbars(
@@ -146,4 +150,3 @@ class Retriever:
             Volume=kbars.Volume,
             ts=kbars.ts
         )
-
