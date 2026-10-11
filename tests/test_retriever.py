@@ -1,6 +1,6 @@
 import datetime
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pandas as pd
 import pytest
@@ -86,6 +86,79 @@ def test_get_kbars_returns_none_for_empty_response(
 
     assert retriever.get_kbars("2330", datetime.date(2024, 1, 8), 1) is None
     assert "No kbar data found for 2330" in caplog.text
+
+
+def test_get_kbars_chunks_requests_over_20_workdays_and_combines_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retriever = make_retriever()
+    end_date = datetime.date(2024, 1, 8)
+    chunks = [
+        KbarsData(
+            Close=[30],
+            Volume=[300],
+            ts=[pd.Timestamp("2024-01-08").value],
+        ),
+        KbarsData(
+            Close=[20],
+            Volume=[200],
+            ts=[pd.Timestamp("2023-12-08").value],
+        ),
+        KbarsData(
+            Close=[10],
+            Volume=[100],
+            ts=[pd.Timestamp("2023-11-09").value],
+        ),
+    ]
+    retrieve = Mock(side_effect=chunks)
+    monkeypatch.setattr(retriever, "retrieve_kbars", retrieve)
+
+    result = retriever.get_kbars("2330", end_date, 55)
+
+    assert result == KbarsData(
+        Close=[10, 20, 30],
+        Volume=[100, 200, 300],
+        ts=[
+            pd.Timestamp("2023-11-09").value,
+            pd.Timestamp("2023-12-08").value,
+            pd.Timestamp("2024-01-08").value,
+        ],
+    )
+    assert retrieve.call_args_list == [
+        call("stock", datetime.date(2023, 12, 11), datetime.date(2024, 1, 8)),
+        call("stock", datetime.date(2023, 11, 10), datetime.date(2023, 12, 8)),
+        call("stock", datetime.date(2023, 10, 19), datetime.date(2023, 11, 9)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "failed_chunk",
+    [None, KbarsData(Close=[], Volume=[], ts=[])],
+    ids=["missing", "empty"],
+)
+def test_get_kbars_returns_none_when_a_chunk_is_missing_or_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failed_chunk: KbarsData | None,
+) -> None:
+    retriever = make_retriever()
+    retrieve = Mock(
+        side_effect=[
+            KbarsData(
+                Close=[30],
+                Volume=[300],
+                ts=[pd.Timestamp("2024-01-08").value],
+            ),
+            failed_chunk,
+        ]
+    )
+    monkeypatch.setattr(retriever, "retrieve_kbars", retrieve)
+
+    result = retriever.get_kbars("2330", datetime.date(2024, 1, 8), 55)
+
+    assert result is None
+    assert retrieve.call_count == 2
+    assert "Failed to retrieve kbars chunk for 2330" in caplog.text
 
 
 def test_retrieve_kbars_calls_api_and_converts_response(

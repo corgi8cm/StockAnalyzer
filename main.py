@@ -17,7 +17,6 @@ from pathlib import Path
 from tqdm import tqdm
 
 from src.models import StockCode, AnalysisConfig, FilteringConfig
-from src.data_processor import DateCalculator
 from src.parser import (
     RSIAnalyzer, 
     MovingAverageAnalyzer, 
@@ -25,7 +24,7 @@ from src.parser import (
     VolumeAnalyzer,
     IncreaseRateAnalyzer,
 )
-from src.retriever import Retriever, KbarsData
+from src.retriever import Retriever
 from src.report_generator import (
     FundamentalsReportBuilder,
     StockDataReportBuilder,
@@ -209,22 +208,12 @@ def run_get_data(
 
     # Collect close price and volume series per stock (keyed by string stock code)
     kbars_dict = {}
-    worksdays = DateCalculator.get_workdays(date, duration)
     for c in tqdm(df_codes["code"]):
         code_str = str(c)
         logger.debug(f"Updating {code_str} kbars stock code data...")
-        kbars = KbarsData(Close=[], Volume=[], ts=[])
-        for current_date in worksdays[::20]:
-            n = duration if duration <= 20 else 20
-            kbars_ = retriever.get_kbars(code_str, current_date, n)
-            if kbars_ is None:
-                logger.warning(f"Failed to update kbars for {code_str}; skipping series.")
-                break
-            kbars.Close = kbars_.Close + kbars.Close
-            kbars.Volume = kbars_.Volume + kbars.Volume
-            kbars.ts = kbars_.ts + kbars.ts
-        
-        if len(kbars.Close) == 0:
+        kbars = retriever.get_kbars(code_str, date, duration)
+        if kbars is None:
+            logger.warning(f"Failed to update kbars for {code_str}; skipping series.")
             continue
         kbars_dict[code_str] = kbars
 

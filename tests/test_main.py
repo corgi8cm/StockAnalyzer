@@ -1,10 +1,13 @@
 import sys
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pandas as pd
 import pytest
+from unittest.mock import Mock, call
 
 import main
+from src.retriever import KbarsData
 
 
 @pytest.fixture
@@ -111,6 +114,43 @@ def test_handle_fundamentals_rejects_unreadable_report(
 
     with pytest.raises(ValueError, match="Failed to read fundamentals report"):
         main.handle_fundamentals(Path("missing.xlsx"), num=10)
+
+
+def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    date = pd.Timestamp("2024-01-08").date()
+    kbars = KbarsData(
+        Close=[100],
+        Volume=[20],
+        ts=[pd.Timestamp("2024-01-08").value],
+    )
+    retriever = Mock()
+    retriever.get_kbars.side_effect = [kbars, None]
+    close_series_map = {"2330": pd.Series([100])}
+    volume_series_map = {"2330": pd.Series([20])}
+    retriever.get_close_series_map.return_value = close_series_map
+    retriever.get_volume_series_map.return_value = volume_series_map
+    monkeypatch.setattr(main, "Retriever", lambda _: retriever)
+
+    report_builder = Mock()
+    monkeypatch.setattr(
+        main, "StockDataReportBuilder", lambda: report_builder
+    )
+
+    df_codes = pd.DataFrame({"code": ["2330", "2317"]})
+    main.run_get_data(Mock(), date, 55, df_codes)
+
+    assert retriever.get_kbars.call_args_list == [
+        call("2330", date, 55),
+        call("2317", date, 55),
+    ]
+    retriever.get_close_series_map.assert_called_once_with({"2330": kbars})
+    retriever.get_volume_series_map.assert_called_once_with({"2330": kbars})
+    report_builder.set_close_series_map.assert_called_once_with(close_series_map)
+    report_builder.set_volume_series_map.assert_called_once_with(volume_series_map)
+    report_builder.set_ranked_df.assert_called_once_with(df_codes)
+    report_builder.build.assert_called_once_with("2024-01-08")
 
 
 def test_build_stock_analysis_series_applies_vip_thresholds() -> None:

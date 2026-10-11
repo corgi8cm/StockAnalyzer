@@ -23,6 +23,9 @@ class KbarsData:
 
 class Retriever:
     """A class to retrieve stock data using Shioaji API (Facade Pattern)."""
+
+    KBAR_DAYS_LIMIT = 20  # Maximum number of workdays per API call
+
     def __init__(self, api: sj.Shioaji):
         """Initialize Retriever with Shioaji API.
         
@@ -101,23 +104,56 @@ class Retriever:
         Optional[KbarsData]
             Kbars data if update is successful, None otherwise.
         """
-        start_dt = DateCalculator.get_workdays_before(end_dt, n)
         stocks = self.get_stock(code)
         if stocks is None:
             logger.error(f"Stock contract for {code} not found")
             return None
 
-        kbars = self.retrieve_kbars(stocks, start_dt, end_dt)
-        if len(kbars.Close) == 0:
-            logger.error(
-                f"No kbar data found for {code} from {start_dt} to {end_dt}"
+        kbars_list = []
+        
+        if n > self.KBAR_DAYS_LIMIT:
+            logger.warning(
+                f"Requested {n} workdays, which exceeds the limit of {self.KBAR_DAYS_LIMIT}. "
+                f"Retrieving data in chunks."
             )
+            current_end = end_dt
+            remaining_days = n
+
+            while remaining_days > 0:
+                chunk_size = min(remaining_days, self.KBAR_DAYS_LIMIT)
+                current_start = DateCalculator.get_workdays_before(current_end, chunk_size)
+                
+                kbars_chunk = self.retrieve_kbars(stocks, current_start, current_end)
+                if kbars_chunk is None or len(kbars_chunk.Close) == 0:
+                    logger.warning(f"Failed to retrieve kbars chunk for {code} from {current_start} to {current_end}")
+                    return None
+                    
+                kbars_list.append(kbars_chunk)
+                remaining_days -= chunk_size
+                current_end = DateCalculator.get_workdays_before(current_start, 1)
+
+            kbars_list = kbars_list[::-1]
+            
+            combined_kbars = KbarsData(
+                Close=[item for chunk in kbars_list for item in chunk.Close],
+                Volume=[item for chunk in kbars_list for item in chunk.Volume],
+                ts=[item for chunk in kbars_list for item in chunk.ts]
+            )
+            kbars = combined_kbars
+        else:
+            start_dt = DateCalculator.get_workdays_before(end_dt, n)
+            kbars = self.retrieve_kbars(stocks, start_dt, end_dt)
+
+        if kbars is None or len(kbars.Close) == 0:
+            logger.error(f"No kbar data found for {code} up to {end_dt} (requested {n} days)")
             return None
+
         latest_date = datetime.datetime.fromtimestamp(kbars.ts[-1] / 1e9).strftime('%Y-%m-%d')
         if latest_date != str(end_dt):
             logger.warning(
                 f"{code}: latest data point is {latest_date}, expected {end_dt}"
             )
+            
         return kbars
 
     def retrieve_kbars(
