@@ -48,6 +48,14 @@
 python main.py
 ```
 
+### 執行測試
+
+安裝開發依賴並執行 pytest：
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
 ### 程式流程
 
 1. **登入** - 使用 API 認證登入 Shioaji

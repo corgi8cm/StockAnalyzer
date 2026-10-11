@@ -349,7 +349,9 @@ def handle_fundamentals(
     df_ranked = df_ranked[~((operating_income < 0) | (operating_cash_flow < 0))]
 
     # Filter out stocks with very low operating income
-    df_ranked = df_ranked[operating_income.abs() > config.min_operating_income] 
+    df_ranked = df_ranked[
+        df_ranked["operating_income"] > config.min_operating_income
+    ]
 
     df_ranked = df_ranked[df_ranked["eps"] >= config.min_eps]
     df_ranked = df_ranked[df_ranked["ROE (%)"] >= config.min_roe]
@@ -550,7 +552,7 @@ def main() -> None:
     args = ArgumentManager().parse_args()
 
     if args.command == "version":
-        print("Stock Analyzer version 3.0.1")
+        print("Stock Analyzer version 3.0.2")
     elif args.command == "get_list_from_fundamentals":
         try:
             df_ranked = handle_fundamentals(

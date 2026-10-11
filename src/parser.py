@@ -7,6 +7,7 @@ import pandas as pd
 from abc import ABC, abstractmethod
 from typing import List, Dict, Optional, Tuple
 from datetime import datetime
+import datetime as dt
 
 from shioaji.data import Kbars
 from src.retriever import Retriever
@@ -308,10 +309,16 @@ class VolumeAnalyzer:
     
     def __init__(self, retriever: Retriever):
         """Initialize Volume Analyzer."""
-        super().__init__(retriever)
+        self.retriever = retriever
         self.volume_ratios: Dict[str, float] = {}
 
-    def analyze(self, code: str, long_term_range: int, short_term_range: int) -> Optional[float]:
+    def analyze(
+        self,
+        code: str,
+        long_term_range: int,
+        short_term_range: int,
+        end_date: dt.date | None = None,
+    ) -> Optional[float]:
         """Analyze volume trend.
         
         Parameters
@@ -322,13 +329,16 @@ class VolumeAnalyzer:
             Long-term range in days.
         short_term_range : int
             Short-term range in days.
+        end_date : datetime.date, optional
+            End date for retrieving volume history. Defaults to today.
             
         Returns
         -------
         Optional[float]
             Volume ratio or None if not available.
         """
-        kbar = self.retriever.get_kbars(code)
+        end_date = end_date or dt.date.today()
+        kbar = self.retriever.get_kbars(code, end_date, long_term_range)
         if kbar is None or len(kbar.Volume) < long_term_range:
             return None
         
