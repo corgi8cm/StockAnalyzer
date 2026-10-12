@@ -99,7 +99,7 @@ def test_fundamentals_metrics_handle_zero_equity_and_nonpositive_capital() -> No
     assert np.isnan(result.loc[1, "ROIC (%)"])
 
 
-def test_stock_data_report_builder_writes_ranked_rows_and_series(
+def test_stock_data_report_builder_writes_registered_sheets_in_code_order(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -116,9 +116,12 @@ def test_stock_data_report_builder_writes_ranked_rows_and_series(
         "2330": pd.Series({"2024-01-01": 50}),
     }
     builder = StockDataReportBuilder()
-    assert builder.set_close_series_map(close_map) is builder
-    assert builder.set_volume_series_map(volume_map) is builder
-    assert builder.set_ranked_df(ranked) is builder
+    assert builder.set_code_name_map(
+        {"2330": "TSMC", "2317": "Hon Hai"}
+    ) is builder
+    assert builder.register_sheet("Fundamentals", ranked) is builder
+    assert builder.register_sheet("Close Prices", close_map) is builder
+    assert builder.register_sheet("Volume", volume_map) is builder
     ranked.loc[0, "name"] = "changed after setter"
 
     builder.build("2024-01-02")

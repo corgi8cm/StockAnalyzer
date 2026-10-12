@@ -138,7 +138,9 @@ def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
         main, "StockDataReportBuilder", lambda: report_builder
     )
 
-    df_codes = pd.DataFrame({"code": ["2330", "2317"]})
+    df_codes = pd.DataFrame(
+        {"code": ["2330", "2317"], "name": ["TSMC", "Hon Hai"]}
+    )
     main.run_get_data(Mock(), date, 55, df_codes)
 
     assert retriever.get_kbars.call_args_list == [
@@ -147,9 +149,14 @@ def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
     ]
     retriever.get_close_series_map.assert_called_once_with({"2330": kbars})
     retriever.get_volume_series_map.assert_called_once_with({"2330": kbars})
-    report_builder.set_close_series_map.assert_called_once_with(close_series_map)
-    report_builder.set_volume_series_map.assert_called_once_with(volume_series_map)
-    report_builder.set_ranked_df.assert_called_once_with(df_codes)
+    report_builder.set_code_name_map.assert_called_once_with(
+        {"2330": "TSMC", "2317": "Hon Hai"}
+    )
+    assert report_builder.register_sheet.call_args_list == [
+        call("Fundamentals", df_codes),
+        call("Close Prices", close_series_map),
+        call("Volume", volume_series_map),
+    ]
     report_builder.build.assert_called_once_with("2024-01-08")
 
 

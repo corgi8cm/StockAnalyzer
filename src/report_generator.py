@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pdb
 from pathlib import Path
-from typing import Optional, List, Dict, Tuple
+from typing import Optional, List, Dict, Tuple, Union
 
 from src.models import AnalysisConfig
 from src.data_processor import CSVReader, NumericConverter, DateCalculator
@@ -162,68 +162,50 @@ class StockDataReportBuilder:
     """Builder for stock data report (Builder Pattern)."""
     
     def __init__(self):
-        self.close_series_map: Dict[str, pd.Series] = None
-        self.volume_series_map: Dict[str, pd.Series] = None
-        self.df_ranked: pd.DataFrame = None
-    
-    def set_close_series_map(self, close_series_map: Dict[str, pd.Series]) -> "StockDataReportBuilder":
-        """Set the close price series map."""
-        self.close_series_map = close_series_map
+        self.code_name_map: Optional[Dict[str, str]] = None
+        self.registered_sheets: Dict[
+            str, Union[pd.DataFrame, Dict[str, pd.Series]]
+        ] = {}
+
+    def set_code_name_map(self, code_name_map: Dict[str, str]) -> "StockDataReportBuilder":
+        """Set the mapping of stock codes to names."""
+        self.code_name_map = code_name_map.copy()
         return self
     
-    def set_volume_series_map(self, volume_series_map: Dict[str, pd.Series]) -> "StockDataReportBuilder":
-        """Set the volume series map."""
-        self.volume_series_map = volume_series_map
-        return self
-    
-    def set_ranked_df(self, df: pd.DataFrame) -> "StockDataReportBuilder":
-        """Set the ranked dataframe."""
-        self.df_ranked = df.copy()
+    def register_sheet(
+        self,
+        sheet_name: str,
+        data: Union[pd.DataFrame, Dict[str, pd.Series]],
+    ) -> "StockDataReportBuilder":
+        """Register a sheet to be included in the final report."""
+        if isinstance(data, pd.DataFrame):
+            self.registered_sheets[sheet_name] = data.copy()
+            return self
+
+        for code, series in data.items():
+            if not isinstance(series, pd.Series):
+                raise ValueError(
+                    f"Expected a pandas Series for {code}, got {type(series)}"
+                )
+        self.registered_sheets[sheet_name] = data.copy()
         return self
     
     def build(self, date: str):
         """Build the stock data report."""
-        if not self.close_series_map or not self.volume_series_map or self.df_ranked is None:
-            logger.warning("Close series, volume series, and ranked dataframe must be set")
+        if self.code_name_map is None:
+            raise ValueError("Code-name mapping must be set before building the report")
         
-        df_close = pd.DataFrame.from_dict(
-            self.close_series_map, orient="index"
-        ) if len(self.close_series_map) else pd.DataFrame()
-        df_volume = pd.DataFrame.from_dict(
-            self.volume_series_map, orient="index"
-        ) if len(self.volume_series_map) else pd.DataFrame()
-
-        # Ensure row order aligns with df_ranked
-        ranked_codes_str = [str(x) for x in self.df_ranked["code"]]
-        if not df_close.empty:
-            df_close = df_close.reindex(ranked_codes_str)
-        if not df_volume.empty:
-            df_volume = df_volume.reindex(ranked_codes_str)
-
-        # Add code and stock names columns so sheets align with Fundamentals
-        if not df_close.empty:
-            df_close.insert(0, "code", df_close.index)
-        if not df_volume.empty:
-            df_volume.insert(0, "code", df_volume.index)
-
-        name_map = {
-            str(c): n for c, n in zip(self.df_ranked["code"], self.df_ranked["name"]) 
-        }
-        if not df_close.empty:
-            df_close.insert(
-                1, "name", df_close["code"].map(lambda k: name_map.get(k, ""))
-            )
-        if not df_volume.empty:
-            df_volume.insert(
-                1, "name", df_volume["code"].map(lambda k: name_map.get(k, ""))
-            )
-
-        # Save to Excel named as requested
         filename = f"{date}_stock_data.xlsx"
         with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-            self.df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
-            df_close.to_excel(writer, sheet_name="Close Prices", index=False)
-            df_volume.to_excel(writer, sheet_name="Volume", index=False)
+            for sheet_name, data in self.registered_sheets.items():
+                if isinstance(data, pd.DataFrame):
+                    df = data.copy()
+                else:
+                    df = pd.DataFrame.from_dict(data, orient="index")
+                    df = df.reindex(self.code_name_map.keys())
+                    df.insert(0, "code", df.index)
+                    df.insert(1, "name", df["code"].map(self.code_name_map))
+                df.to_excel(writer, sheet_name=sheet_name, index=False)
         logger.info(f"Saved stock kbar data to {filename}")
 
     

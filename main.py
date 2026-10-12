@@ -227,9 +227,13 @@ def run_get_data(
         return
 
     stock_report_builder = StockDataReportBuilder()
-    stock_report_builder.set_close_series_map(close_series_map)
-    stock_report_builder.set_volume_series_map(volume_series_map)
-    stock_report_builder.set_ranked_df(df_codes)
+    code_name_map = {
+        str(row["code"]): row["name"] for _, row in df_codes.iterrows()
+    }
+    stock_report_builder.set_code_name_map(code_name_map)
+    stock_report_builder.register_sheet("Fundamentals", df_codes)
+    stock_report_builder.register_sheet("Close Prices", close_series_map)
+    stock_report_builder.register_sheet("Volume", volume_series_map)
     stock_report_builder.build(date.strftime("%Y-%m-%d"))
 
 
