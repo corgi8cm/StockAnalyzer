@@ -1,4 +1,5 @@
 import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -8,11 +9,14 @@ import pytest
 from src.retriever import KbarsData, Retriever
 
 
-def make_retriever(stocks: dict[str, object] | None = None) -> Retriever:
+def make_retriever(
+    stocks: dict[str, object] | None = None,
+    price_cache_path: Path | None = None,
+) -> Retriever:
     api = SimpleNamespace(
         Contracts=SimpleNamespace(Stocks=stocks if stocks is not None else {"2330": "stock"})
     )
-    return Retriever(api)
+    return Retriever(api, price_cache_path=price_cache_path)
 
 
 def test_retriever_requires_stock_contracts() -> None:
@@ -54,8 +58,9 @@ def test_series_maps_sort_dates_and_keep_values_aligned() -> None:
 def test_get_kbars_computes_range_and_warns_on_stale_data(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
 ) -> None:
-    retriever = make_retriever()
+    retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
     kbars = KbarsData(
         Close=[100],
         Volume=[20],
@@ -66,7 +71,7 @@ def test_get_kbars_computes_range_and_warns_on_stale_data(
 
     result = retriever.get_kbars("2330", datetime.date(2024, 1, 8), 1)
 
-    assert result is kbars
+    assert result == kbars
     retrieve.assert_called_once_with(
         "stock", datetime.date(2024, 1, 5), datetime.date(2024, 1, 8)
     )
@@ -90,8 +95,9 @@ def test_get_kbars_returns_none_for_empty_response(
 
 def test_get_kbars_chunks_requests_over_20_workdays_and_combines_results(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
-    retriever = make_retriever()
+    retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
     end_date = datetime.date(2024, 1, 8)
     chunks = [
         KbarsData(
@@ -140,8 +146,9 @@ def test_get_kbars_returns_none_when_a_chunk_is_missing_or_empty(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     failed_chunk: KbarsData | None,
+    tmp_path: Path,
 ) -> None:
-    retriever = make_retriever()
+    retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
     retrieve = Mock(
         side_effect=[
             KbarsData(
@@ -159,6 +166,58 @@ def test_get_kbars_returns_none_when_a_chunk_is_missing_or_empty(
     assert result is None
     assert retrieve.call_count == 2
     assert "Failed to retrieve kbars chunk for 2330" in caplog.text
+
+
+def test_get_kbars_keeps_first_seen_close_when_api_changes_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
+    ts = pd.Timestamp("2024-01-05").value
+    retrieve = Mock(
+        side_effect=[
+            KbarsData(Close=[100], Volume=[20], ts=[ts]),
+            KbarsData(Close=[98], Volume=[25], ts=[ts]),
+        ]
+    )
+    monkeypatch.setattr(retriever, "retrieve_kbars", retrieve)
+
+    first_result = retriever.get_kbars(
+        "2330", datetime.date(2024, 1, 8), 1
+    )
+    later_result = retriever.get_kbars(
+        "2330", datetime.date(2024, 1, 8), 1
+    )
+
+    assert first_result is not None
+    assert later_result is not None
+    assert first_result.Close == [100]
+    assert later_result.Close == [100]
+    assert later_result.Volume == [25]
+
+
+def test_get_kbars_seeds_cache_from_existing_stock_data_reports(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    pd.DataFrame(
+        {"code": [2330], "name": ["TSMC"], "20240105": [100]}
+    ).to_excel(tmp_path / "2024-01-08_stock_data.xlsx", sheet_name="Close Prices", index=False)
+    retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
+    monkeypatch.setattr(
+        retriever,
+        "retrieve_kbars",
+        lambda *_: KbarsData(
+            Close=[98],
+            Volume=[25],
+            ts=[pd.Timestamp("2024-01-05").value],
+        ),
+    )
+
+    result = retriever.get_kbars("2330", datetime.date(2024, 1, 8), 1)
+
+    assert result is not None
+    assert result.Close == [100]
 
 
 def test_retrieve_kbars_calls_api_and_converts_response(

@@ -1,11 +1,15 @@
 import time
 import logging
 import datetime
+import re
+import sqlite3
 import shioaji as sj
 import pandas as pd
 import pdb
 
+from contextlib import closing
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Dict, List, Optional
 from shioaji.data import Kbars
 from shioaji.contracts import Stock
@@ -25,14 +29,21 @@ class Retriever:
     """A class to retrieve stock data using Shioaji API (Facade Pattern)."""
 
     KBAR_DAYS_LIMIT = 20  # Maximum number of workdays per API call
+    CLOSE_CACHE_FILENAME = ".stock_close_cache.sqlite3"
 
-    def __init__(self, api: sj.Shioaji):
+    def __init__(
+        self,
+        api: sj.Shioaji,
+        price_cache_path: Optional[Path] = None,
+    ):
         """Initialize Retriever with Shioaji API.
         
         Parameters
         ----------
         api : sj.Shioaji
             Shioaji API instance.
+        price_cache_path : Optional[Path]
+            Location for the persistent cache of first-seen daily close prices.
             
         Raises
         ------
@@ -44,6 +55,9 @@ class Retriever:
         if self.stocks is None:
             raise ValueError(f"Stock contract not found")
         self.kbars: Dict[str, Kbars] = {}
+        self.price_cache_path = price_cache_path or (
+            Path(__file__).resolve().parent.parent / self.CLOSE_CACHE_FILENAME
+        )
         
     def get_stock(self, code: str) -> Stock:
         """Return the stock contract for a given stock code.
@@ -154,7 +168,133 @@ class Retriever:
                 f"{code}: latest data point is {latest_date}, expected {end_dt}"
             )
             
-        return kbars
+        return self._preserve_first_seen_closes(code, kbars)
+
+    @staticmethod
+    def _normalize_stock_code(value: object) -> Optional[str]:
+        if pd.isna(value):
+            return None
+        code = str(value).strip()
+        if code.endswith(".0") and code[:-2].isdigit():
+            code = code[:-2]
+        return code.zfill(4) if code.isdigit() and len(code) < 4 else code
+
+    def _seed_close_cache_from_reports(
+        self, connection: sqlite3.Connection
+    ) -> None:
+        seeded = connection.execute(
+            "SELECT 1 FROM cache_metadata WHERE key = ?",
+            ("legacy_reports_seeded",),
+        ).fetchone()
+        if seeded:
+            return
+
+        report_pattern = re.compile(r"\d{4}-\d{2}-\d{2}_stock_data\.xlsx")
+        report_paths = sorted(
+            path
+            for path in self.price_cache_path.parent.glob("*_stock_data.xlsx")
+            if report_pattern.fullmatch(path.name)
+        )
+        for report_path in report_paths:
+            report = pd.read_excel(report_path, sheet_name="Close Prices")
+            date_columns = [
+                (column, str(column))
+                for column in report.columns
+                if re.fullmatch(r"\d{8}", str(column))
+            ]
+            if "code" not in report.columns or not date_columns:
+                logger.warning(
+                    "Skipping legacy close-price report with unexpected columns: %s",
+                    report_path,
+                )
+                continue
+
+            rows = []
+            for _, row in report.iterrows():
+                code = self._normalize_stock_code(row["code"])
+                if code is None:
+                    continue
+                for column, trade_date in date_columns:
+                    value = row[column]
+                    if not pd.isna(value):
+                        rows.append((code, trade_date, float(value)))
+            connection.executemany(
+                """
+                INSERT OR IGNORE INTO close_prices (code, trade_date, close)
+                VALUES (?, ?, ?)
+                """,
+                rows,
+            )
+
+        connection.execute(
+            "INSERT INTO cache_metadata (key, value) VALUES (?, ?)",
+            ("legacy_reports_seeded", "1"),
+        )
+
+    def _preserve_first_seen_closes(
+        self, code: str, kbars: KbarsData
+    ) -> KbarsData:
+        if len(kbars.Close) != len(kbars.ts):
+            raise ValueError(
+                f"Close and timestamp counts do not match for {code}: "
+                f"{len(kbars.Close)} closes, {len(kbars.ts)} timestamps"
+            )
+
+        dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
+        latest_close_by_date = {
+            trade_date: float(close)
+            for trade_date, close in zip(dates, kbars.Close)
+        }
+        self.price_cache_path.parent.mkdir(parents=True, exist_ok=True)
+
+        with closing(sqlite3.connect(self.price_cache_path)) as connection:
+            with connection:
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS close_prices (
+                        code TEXT NOT NULL,
+                        trade_date TEXT NOT NULL,
+                        close REAL NOT NULL,
+                        PRIMARY KEY (code, trade_date)
+                    )
+                    """
+                )
+                connection.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS cache_metadata (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    )
+                    """
+                )
+                self._seed_close_cache_from_reports(connection)
+                connection.executemany(
+                    """
+                    INSERT OR IGNORE INTO close_prices (code, trade_date, close)
+                    VALUES (?, ?, ?)
+                    """,
+                    [
+                        (code, trade_date, close)
+                        for trade_date, close in latest_close_by_date.items()
+                    ],
+                )
+                cached_rows = connection.execute(
+                    """
+                    SELECT trade_date, close
+                    FROM close_prices
+                    WHERE code = ? AND trade_date BETWEEN ? AND ?
+                    """,
+                    (code, min(dates), max(dates)),
+                ).fetchall()
+
+        cached_close_by_date = {
+            trade_date: close for trade_date, close in cached_rows
+        }
+        return KbarsData(
+            Close=[cached_close_by_date[trade_date] for trade_date in dates],
+            Volume=kbars.Volume,
+            ts=kbars.ts,
+        )
 
     def retrieve_kbars(
         self, stocks: Stock, start: datetime.date, end: datetime.date

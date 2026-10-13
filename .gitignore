@@ -7,3 +7,4 @@ config.yaml
 .vscode
 *.xlsx
 *.log
+.stock_close_cache.sqlite3
