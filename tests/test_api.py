@@ -64,19 +64,23 @@ def test_api_manager_login_logout_and_repeated_login(
     monkeypatch.setattr(
         manager.config_loader,
         "get_api_key",
-        lambda _: {"api_key": "key", "secret_key": "secret"},
+        lambda _, key_name="SecondKey": {
+            "api_key": key_name,
+            "secret_key": "secret",
+        },
     )
     constructor = Mock(return_value=api)
     monkeypatch.setattr("src.api.sj.Shioaji", constructor)
 
-    manager.login(Path("api.yaml"))
+    manager.login(Path("api.yaml"), "ThirdKey")
     assert manager.get_api() is api
     assert manager.is_logged_in
     assert manager.accounts == ["account"]
+    assert api.login.call_args.args == ("ThirdKey", "secret")
 
     manager.login(Path("ignored.yaml"))
     constructor.assert_called_once_with()
-    api.login.assert_called_once_with("key", "secret")
+    api.login.assert_called_once_with("ThirdKey", "secret")
 
     manager.logout()
     api.logout.assert_called_once_with()

@@ -141,7 +141,7 @@ def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
     df_codes = pd.DataFrame(
         {"code": ["2330", "2317"], "name": ["TSMC", "Hon Hai"]}
     )
-    main.run_get_data(Mock(), date, 55, df_codes)
+    assert main.run_get_data(Mock(), date, 55, df_codes) is True
 
     assert retriever.get_kbars.call_args_list == [
         call("2330", date, 55),
@@ -158,6 +158,20 @@ def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
         call("Volume", volume_series_map),
     ]
     report_builder.build.assert_called_once_with("2024-01-08")
+
+
+def test_run_get_data_reports_empty_result(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    retriever = Mock()
+    retriever.get_close_series_map.return_value = {}
+    retriever.get_volume_series_map.return_value = {}
+    monkeypatch.setattr(main, "Retriever", lambda _: retriever)
+    empty_codes = pd.DataFrame({"code": [], "name": []})
+
+    assert main.run_get_data(
+        Mock(), pd.Timestamp("2024-01-08").date(), 60, empty_codes
+    ) is False
 
 
 def test_build_stock_analysis_series_applies_vip_thresholds() -> None:

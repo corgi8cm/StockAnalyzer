@@ -5,6 +5,7 @@ and design patterns (Strategy, Factory, Builder, etc.).
 """
 
 import os
+import sys
 import argparse
 import datetime
 import json
@@ -186,7 +187,7 @@ def run_get_data(
     date: datetime.date | str,
     duration: int,
     df_codes: pd.DataFrame,
-) -> None:
+) -> bool:
     """Retrieve stock data from Shioaji API.
     
     Parameters
@@ -199,6 +200,11 @@ def run_get_data(
         Duration for data retrieval in days.
     df_codes : pd.DataFrame
         DataFrame containing stock codes.
+
+    Returns
+    -------
+    bool
+        Whether a stock data report was generated.
     """
     if isinstance(date, str):
         date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
@@ -224,7 +230,7 @@ def run_get_data(
     # Build DataFrames with stocks as rows (aligned to df_ranked) and dates as columns
     if len(close_series_map) == 0 or len(volume_series_map) == 0:
         logger.error("Empty close or volume series map; no data to build DataFrames.")
-        return
+        return False
 
     stock_report_builder = StockDataReportBuilder()
     code_name_map = {
@@ -235,6 +241,7 @@ def run_get_data(
     stock_report_builder.register_sheet("Close Prices", close_series_map)
     stock_report_builder.register_sheet("Volume", volume_series_map)
     stock_report_builder.build(date.strftime("%Y-%m-%d"))
+    return True
 
 
 def run_calculate(
@@ -540,12 +547,97 @@ class ArgumentManager:
         )
 
 
+def _launch_gui() -> None:
+    """Launch the desktop interface with handlers for each workflow."""
+    from src.gui import launch_gui
+
+    def generate_fundamentals(
+        income: str, balance: str, cash: str, output: str
+    ) -> None:
+        run_fundamentals_report(income, balance, cash, output)
+
+    def filter_stock_list(
+        fundamentals_report: str, num: int, output: str
+    ) -> None:
+        ranked = handle_fundamentals(Path(fundamentals_report), num)
+        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+            ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
+        logger.info("Saved %s filtered stocks to %s", len(ranked), output)
+
+    def get_stock_data(
+        from_list: str,
+        date: str,
+        duration: int,
+        api_key: str,
+        api_key_name: str,
+    ) -> None:
+        codes = pd.read_excel(from_list)
+        api_manager = ApiManager()
+        api_manager.login(Path(api_key), api_key_name)
+        try:
+            if not run_get_data(api_manager.get_api(), date, duration, codes):
+                raise RuntimeError("沒有取得任何股票資料，因此未產生報表。")
+        finally:
+            api_manager.logout()
+
+    def calculate_report(stock_data: str, duration: int) -> None:
+        fundamentals = pd.read_excel(stock_data, sheet_name="Fundamentals")
+        close_prices = pd.read_excel(stock_data, sheet_name="Close Prices")
+        if close_prices.empty:
+            raise ValueError("股票資料沒有任何股票，無法計算技術指標。")
+        date_str = os.path.basename(stock_data).split("_")[0]
+        run_calculate(duration, date_str, fundamentals, close_prices)
+
+    def analyze_stocks(
+        calculate_report: str, stock_data: str, vip: str | None
+    ) -> None:
+        vip_data = (
+            pd.read_excel(vip, sheet_name="Fundamentals") if vip else None
+        )
+        fundamentals = pd.read_excel(stock_data, sheet_name="Fundamentals")
+        close_prices = pd.read_excel(stock_data, sheet_name="Close Prices")
+        volume = pd.read_excel(stock_data, sheet_name="Volume")
+        short_rsi = pd.read_excel(calculate_report, sheet_name="Short Term RSI")
+        long_rsi = pd.read_excel(calculate_report, sheet_name="Long Term RSI")
+        short_bias = pd.read_excel(
+            calculate_report, sheet_name="Short Bias Ratios"
+        )
+        increase_rate = pd.read_excel(
+            calculate_report, sheet_name="Increase Rate"
+        )
+        date_str = os.path.basename(stock_data).split("_")[0]
+        run_analyze(
+            date_str,
+            fundamentals,
+            close_prices,
+            volume,
+            short_rsi,
+            long_rsi,
+            None,
+            None,
+            short_bias,
+            None,
+            increase_rate,
+            vip_data,
+        )
+
+    launch_gui(
+        {
+            "fundamentals": generate_fundamentals,
+            "filter": filter_stock_list,
+            "get_data": get_stock_data,
+            "calculate": calculate_report,
+            "analyze": analyze_stocks,
+        }
+    )
+
+
 def main() -> None:
     """Main entry point for the application."""
     args = ArgumentManager().parse_args()
 
     if args.command == "version":
-        print("Stock Analyzer version 3.0.2")
+        print("Stock Analyzer version 3.1.2")
     elif args.command == "get_list_from_fundamentals":
         try:
             df_ranked = handle_fundamentals(
@@ -653,4 +745,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 1:
+        _launch_gui()
+    else:
+        main()

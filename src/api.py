@@ -61,13 +61,13 @@ class ApiManager:
         self.usage = None
         self.is_logged_in = False
 
-    def login(self, key_path: Path) -> None:
+    def login(self, key_path: Path, key_name: str = "SecondKey") -> None:
         """Login to Shioaji API using credentials from config file."""
         if self.is_logged_in:
             logger.debug("Already logged in to Shioaji API.")
             return self.api
         # Get API credentials
-        key = self.config_loader.get_api_key(key_path)
+        key = self.config_loader.get_api_key(key_path, key_name)
 
         self.api = sj.Shioaji()
         self.accounts = self.api.login(
