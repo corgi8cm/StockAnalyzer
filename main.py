@@ -182,6 +182,98 @@ def run_analyze(
     logger.info(f"Saved technical analysis report to {filename}")
 
 
+def summarize_analyze_report(
+    analyze_data_file: str | Path,
+) -> list[tuple[str, str, str, str, str]]:
+    """Return the latest uninterrupted same-direction signal streak per stock."""
+    report = pd.read_excel(analyze_data_file, sheet_name="Analyze Result")
+    required_columns = {"Code", "Name", "Description"}
+    missing_columns = required_columns.difference(report.columns)
+    if missing_columns:
+        raise ValueError(
+            "分析報表缺少必要欄位：" + "、".join(sorted(missing_columns))
+        )
+
+    date_columns: list[tuple[datetime.date, str]] = []
+    for column in report.columns:
+        if column in required_columns:
+            continue
+        column_text = str(column).strip()
+        for date_format in ("%Y%m%d", "%Y-%m-%d"):
+            try:
+                parsed_date = datetime.datetime.strptime(
+                    column_text, date_format
+                ).date()
+            except ValueError:
+                continue
+            date_columns.append((parsed_date, column))
+            break
+    if not date_columns:
+        raise ValueError("分析報表中找不到有效的日期欄位。")
+    date_columns.sort(key=lambda item: item[0])
+
+    report = report.copy()
+    report[["Code", "Name"]] = report[["Code", "Name"]].ffill()
+    report = report.dropna(subset=["Code", "Name", "Description"])
+    summaries: list[tuple[str, str, str, str, str]] = []
+
+    for (code, name), stock_rows in report.groupby(
+        ["Code", "Name"], sort=False, dropna=True
+    ):
+        evaluations = stock_rows.loc[
+            stock_rows["Description"].eq("Evaluation")
+        ]
+        closes = stock_rows.loc[stock_rows["Description"].eq("Close")]
+        if evaluations.empty or closes.empty:
+            raise ValueError(f"股票 {code} 缺少 Evaluation 或 Close 資料列。")
+
+        events: list[tuple[datetime.date, str, str]] = []
+        evaluation = evaluations.iloc[0]
+        for event_date, column in date_columns:
+            signal = str(evaluation[column]).strip().lower()
+            if signal in {"buy", "sell"}:
+                events.append((event_date, signal, column))
+
+        if not events:
+            continue
+
+        latest_signal = events[-1][1]
+        latest_streak: list[tuple[datetime.date, str, str]] = []
+        for event in reversed(events):
+            if event[1] != latest_signal:
+                break
+            latest_streak.append(event)
+
+        action = "買入" if latest_signal == "buy" else "賣出"
+        for event in reversed(latest_streak):
+            event_date, column = event[0], event[2]
+            close_price = closes.iloc[0][column]
+            if pd.isna(close_price):
+                formatted_close = "—"
+            elif isinstance(close_price, (int, float)):
+                formatted_close = format(close_price, ",.10g")
+            else:
+                formatted_close = str(close_price)
+            summaries.append(
+                (
+                    _format_stock_code(code),
+                    str(name),
+                    action,
+                    event_date.isoformat(),
+                    formatted_close,
+                )
+            )
+
+    return summaries
+
+
+def _format_stock_code(code: object) -> str:
+    """Avoid displaying Excel numeric stock codes with a trailing .0."""
+    if isinstance(code, (int, float)) and float(code).is_integer():
+        return str(int(code))
+    return str(code)
+
+
 def run_get_data(
     api: sj.Shioaji,
     date: datetime.date | str,
@@ -646,6 +738,7 @@ def _launch_gui() -> None:
             "fundamentals": generate_fundamentals,
             "filter": filter_stock_list,
             "full_analysis": run_full_analysis,
+            "trade_history": summarize_analyze_report,
         }
     )
 
@@ -655,7 +748,7 @@ def main() -> None:
     args = ArgumentManager().parse_args()
 
     if args.command == "version":
-        print("Stock Analyzer version 3.2.2")
+        print("Stock Analyzer version 3.3.2")
     elif args.command == "get_list_from_fundamentals":
         try:
             df_ranked = handle_fundamentals(

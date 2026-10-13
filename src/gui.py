@@ -107,18 +107,22 @@ class _QueueLogHandler(logging.Handler):
 class StockAnalyzerGUI:
     """Desktop interface that runs application workflows off the UI thread."""
 
-    def __init__(self, handlers: dict[str, Callable[..., None]]) -> None:
+    def __init__(self, handlers: dict[str, Callable[..., object]]) -> None:
         self.handlers = handlers
         self.root = tk.Tk()
         self.root.title("Stock Analyzer｜台股分析工具")
-        self.root.geometry("1020x760")
-        self.root.minsize(860, 640)
+        self.root.geometry("1280x900")
+        self.root.minsize(1080, 760)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
-        self.messages: queue.Queue[tuple[str, str]] = queue.Queue()
+        self.messages: queue.Queue[tuple[str, object]] = queue.Queue()
         self.fields: dict[str, dict[str, tuple[Field, tk.StringVar]]] = {}
         self.run_buttons: list[ttk.Button] = []
         self.running = False
+        self.history_file_var = tk.StringVar()
+        self.history_canvas: tk.Canvas
+        self.history_content: ttk.Frame
+        self.history_button: ttk.Button
 
         self.log_widget: scrolledtext.ScrolledText
         self.status_var = tk.StringVar(value="就緒")
@@ -138,6 +142,20 @@ class StockAnalyzerGUI:
         style = ttk.Style(self.root)
         if "vista" not in style.theme_names() and "clam" in style.theme_names():
             style.theme_use("clam")
+        style.configure(
+            "History.Treeview",
+            font=("Segoe UI", 12),
+            rowheight=34,
+        )
+        style.configure(
+            "History.Treeview.Heading",
+            font=("Segoe UI", 12, "bold"),
+            padding=(10, 8),
+        )
+        style.configure(
+            "History.TLabelframe.Label",
+            font=("Segoe UI", 13, "bold"),
+        )
 
         container = ttk.Frame(self.root, padding=(20, 16))
         container.pack(fill=tk.BOTH, expand=True)
@@ -156,6 +174,7 @@ class StockAnalyzerGUI:
         self.notebook.pack(fill=tk.BOTH, expand=True)
         for form in FORMS:
             self._add_form(form)
+        self._add_history_tab()
 
         footer = ttk.Frame(container)
         footer.pack(fill=tk.X, pady=(12, 5))
@@ -214,6 +233,125 @@ class StockAnalyzerGUI:
         )
         button.pack(anchor=tk.E, pady=(20, 0))
         self.run_buttons.append(button)
+
+    def _add_history_tab(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=(22, 20))
+        self.notebook.add(tab, text="買賣紀錄查詢")
+        ttk.Label(
+            tab,
+            text=(
+                "選擇 analyze 產生的分析結果活頁簿，每支股票各自以一個表格顯示"
+                "最近一段連續買入或賣出訊號及當日收盤價；無訊號日期不會中斷連續段。"
+            ),
+            wraplength=850,
+            foreground="#586174",
+        ).pack(anchor=tk.W, pady=(0, 14))
+
+        file_row = ttk.Frame(tab)
+        file_row.pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(file_row, text="分析結果檔案").pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Entry(file_row, textvariable=self.history_file_var).pack(
+            side=tk.LEFT, fill=tk.X, expand=True
+        )
+        ttk.Button(
+            file_row,
+            text="瀏覽…",
+            command=self._browse_history_file,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+        self.history_button = ttk.Button(
+            file_row,
+            text="載入並整理",
+            command=self._load_history,
+        )
+        self.history_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.run_buttons.append(self.history_button)
+
+        results_frame = ttk.Frame(tab)
+        results_frame.pack(fill=tk.BOTH, expand=True)
+        self.history_canvas = tk.Canvas(
+            results_frame, highlightthickness=0, borderwidth=0
+        )
+        vertical_scroll = ttk.Scrollbar(
+            results_frame, orient=tk.VERTICAL, command=self.history_canvas.yview
+        )
+        self.history_canvas.configure(yscrollcommand=vertical_scroll.set)
+        self.history_content = ttk.Frame(self.history_canvas)
+        self.history_canvas_window = self.history_canvas.create_window(
+            (0, 0), window=self.history_content, anchor=tk.NW
+        )
+        self.history_content.bind(
+            "<Configure>",
+            lambda event: self.history_canvas.configure(
+                scrollregion=(0, 0, event.width, event.height)
+            ),
+        )
+        self.history_canvas.bind(
+            "<Configure>",
+            lambda event: self.history_canvas.itemconfigure(
+                self.history_canvas_window, width=event.width
+            ),
+        )
+        self.history_canvas.grid(row=0, column=0, sticky=tk.NSEW)
+        vertical_scroll.grid(row=0, column=1, sticky=tk.NS)
+        results_frame.rowconfigure(0, weight=1)
+        results_frame.columnconfigure(0, weight=1)
+
+    def _browse_history_file(self) -> None:
+        path = filedialog.askopenfilename(
+            title="選擇分析結果檔案",
+            filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
+        )
+        if path:
+            self.history_file_var.set(path)
+
+    def _load_history(self) -> None:
+        if self.running:
+            return
+        path = self.history_file_var.get().strip()
+        if not path:
+            messagebox.showerror(
+                "資料不完整", "請選擇分析結果檔案。", parent=self.root
+            )
+            return
+        if not Path(path).is_file():
+            messagebox.showerror(
+                "找不到檔案",
+                f"分析結果檔案不存在：\n{path}",
+                parent=self.root,
+            )
+            return
+        handler = self.handlers.get("trade_history")
+        if handler is None:
+            messagebox.showerror(
+                "設定錯誤", "未設定買賣紀錄整理功能。", parent=self.root
+            )
+            return
+
+        self.running = True
+        self.status_var.set("讀取分析結果…")
+        for button in self.run_buttons:
+            button.configure(state=tk.DISABLED)
+        for child in self.history_content.winfo_children():
+            child.destroy()
+        self.messages.put(("log", f"讀取分析結果：{path}"))
+        threading.Thread(
+            target=self._run_history,
+            args=(handler, path),
+            daemon=True,
+        ).start()
+
+    def _run_history(
+        self, handler: Callable[..., object], path: str
+    ) -> None:
+        try:
+            rows = handler(path)
+        except Exception as error:
+            logging.getLogger(__name__).exception(
+                "Failed to summarize analyze report: %s", path
+            )
+            self.messages.put(("error", str(error)))
+        else:
+            self.messages.put(("history_success", rows))
 
     def _browse(self, field: Field, variable: tk.StringVar) -> None:
         if field.kind == "save":
@@ -315,15 +453,40 @@ class StockAnalyzerGUI:
             except queue.Empty:
                 break
             if kind == "log":
-                self._append_log(message)
+                self._append_log(str(message))
             elif kind == "error":
                 self._append_log(f"錯誤：{message}")
                 self._finish("執行失敗")
                 messagebox.showerror("執行失敗", message, parent=self.root)
             elif kind == "success":
-                self._append_log(message)
+                self._append_log(str(message))
                 self._finish("完成")
                 messagebox.showinfo("完成", message, parent=self.root)
+            elif kind == "history_success":
+                if not isinstance(message, list):
+                    self._append_log("錯誤：分析結果整理器回傳格式不正確。")
+                    self._finish("執行失敗")
+                    continue
+                stock_rows: dict[str, list[tuple[str, str, str, str, str]]] = {}
+                for row in message:
+                    if not isinstance(row, tuple) or len(row) != 5:
+                        continue
+                    stock_rows.setdefault(row[0], []).append(row)
+                for row_index, (code, rows) in enumerate(stock_rows.items()):
+                    self._add_stock_history_table(row_index, code, rows)
+                if message:
+                    status = f"載入完成，共 {len(message)} 筆訊號"
+                    notification = f"已顯示最近連續訊號，共 {len(message)} 筆。"
+                else:
+                    status = "查無買賣訊號"
+                    notification = "此分析結果沒有買入或賣出訊號。"
+                self._finish(status)
+                self._append_log(notification)
+                messagebox.showinfo(
+                    "整理完成",
+                    notification,
+                    parent=self.root,
+                )
         self.root.after(100, self._drain_messages)
 
     def _append_log(self, message: str) -> None:
@@ -331,6 +494,60 @@ class StockAnalyzerGUI:
         self.log_widget.insert(tk.END, f"{message}\n")
         self.log_widget.see(tk.END)
         self.log_widget.configure(state=tk.DISABLED)
+
+    def _add_stock_history_table(
+        self,
+        row_index: int,
+        code: str,
+        rows: list[tuple[str, str, str, str, str]],
+    ) -> None:
+        name = rows[0][1]
+        action = rows[0][2]
+        table = ttk.LabelFrame(
+            self.history_content,
+            text=f"{code}｜{name}　{action}訊號（{len(rows)} 筆）",
+            padding=(10, 8),
+            style="History.TLabelframe",
+        )
+        table.grid(
+            row=row_index,
+            column=0,
+            sticky=tk.EW,
+            padx=4,
+            pady=5,
+        )
+        table.columnconfigure(0, weight=1)
+        history = ttk.Treeview(
+            table,
+            columns=("date", "action", "close"),
+            show="headings",
+            height=min(len(rows), 8),
+            style="History.Treeview",
+        )
+        for column, heading, width in (
+            ("date", "訊號日期", 240),
+            ("action", "買賣訊號", 220),
+            ("close", "當日收盤價", 240),
+        ):
+            history.heading(column, text=heading)
+            history.column(
+                column,
+                width=width,
+                minwidth=width,
+                anchor=tk.CENTER,
+                stretch=True,
+            )
+        history.tag_configure("buy", foreground="#b42318")
+        history.tag_configure("sell", foreground="#137333")
+        for row in rows:
+            tag = "buy" if row[2] == "買入" else "sell"
+            history.insert(
+                "",
+                tk.END,
+                values=(row[3], row[2], row[4]),
+                tags=(tag,),
+            )
+        history.grid(row=0, column=0, sticky=tk.EW)
 
     def _finish(self, status: str) -> None:
         self.running = False
@@ -350,5 +567,5 @@ class StockAnalyzerGUI:
         self.root.destroy()
 
 
-def launch_gui(handlers: dict[str, Callable[..., None]]) -> None:
+def launch_gui(handlers: dict[str, Callable[..., object]]) -> None:
     StockAnalyzerGUI(handlers).run()

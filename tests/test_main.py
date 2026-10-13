@@ -263,6 +263,78 @@ def test_gui_full_analysis_runs_commands_in_order(
     assert isinstance(analyze_event[2], pd.DataFrame)
 
 
+def test_summarize_analyze_report_finds_latest_action_and_close(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "analyze_result.xlsx"
+    report = pd.DataFrame(
+        [
+            [2330, "TSMC", "Evaluation", "buy", "buy", "--", "buy", "sell", "--"],
+            [None, None, "Close", 131, 130, 130.5, 129.5, 128, 127],
+            [None, None, "Bottom Rebound", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Drawdown Refill", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Top Pullback", "--", "--", "--", "--", "sell", "--"],
+            [2317, "Hon Hai", "Evaluation", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Close", 200, 199, 201, 200, 198, 197],
+            [None, None, "Bottom Rebound", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Drawdown Refill", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Top Pullback", "--", "--", "--", "--", "--", "--"],
+        ],
+        columns=[
+            "Code",
+            "Name",
+            "Description",
+            "20261013",
+            "20261010",
+            "20261011",
+            "20261008",
+            "20261006",
+            "20261005",
+        ],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    assert main.summarize_analyze_report(report_path) == [
+        ("2330", "TSMC", "買入", "2026-10-08", "129.5"),
+        ("2330", "TSMC", "買入", "2026-10-10", "130"),
+        ("2330", "TSMC", "買入", "2026-10-13", "131"),
+    ]
+
+
+def test_summarize_analyze_report_returns_empty_when_no_signals(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "no_signal_analyze_result.xlsx"
+    report = pd.DataFrame(
+        [
+            [2317, "Hon Hai", "Evaluation", "--"],
+            [None, None, "Close", 200],
+            [None, None, "Bottom Rebound", "--"],
+            [None, None, "Drawdown Refill", "--"],
+            [None, None, "Top Pullback", "--"],
+        ],
+        columns=["Code", "Name", "Description", "20261013"],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    assert main.summarize_analyze_report(report_path) == []
+
+
+def test_summarize_analyze_report_rejects_unexpected_format(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "invalid_analyze_result.xlsx"
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        pd.DataFrame({"Wrong": [1]}).to_excel(
+            writer, sheet_name="Analyze Result", index=False
+        )
+
+    with pytest.raises(ValueError, match="缺少必要欄位"):
+        main.summarize_analyze_report(report_path)
+
+
 def test_build_stock_analysis_series_applies_vip_thresholds() -> None:
     long_rsi = pd.Series(
         {"code": "2330", "name": "台積電", "2026-10-06": 35, "2026-10-07": 35}
