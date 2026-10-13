@@ -621,13 +621,31 @@ def _launch_gui() -> None:
             vip_data,
         )
 
+    def run_full_analysis(
+        from_list: str,
+        date: str,
+        data_duration: int,
+        calculate_duration: int,
+        vip: str | None,
+        api_key: str,
+        api_key_name: str,
+    ) -> None:
+        stock_data = f"{date}_stock_data.xlsx"
+        calculation_report = f"{date}_calculate_report.xlsx"
+        logger.info("Step 1/3: downloading stock data...")
+        get_stock_data(
+            from_list, date, data_duration, api_key, api_key_name
+        )
+        logger.info("Step 2/3: calculating technical indicators...")
+        calculate_report(stock_data, calculate_duration)
+        logger.info("Step 3/3: analyzing buy/sell signals...")
+        analyze_stocks(calculation_report, stock_data, vip)
+
     launch_gui(
         {
             "fundamentals": generate_fundamentals,
             "filter": filter_stock_list,
-            "get_data": get_stock_data,
-            "calculate": calculate_report,
-            "analyze": analyze_stocks,
+            "full_analysis": run_full_analysis,
         }
     )
 
@@ -637,7 +655,7 @@ def main() -> None:
     args = ArgumentManager().parse_args()
 
     if args.command == "version":
-        print("Stock Analyzer version 3.1.2")
+        print("Stock Analyzer version 3.2.2")
     elif args.command == "get_list_from_fundamentals":
         try:
             df_ranked = handle_fundamentals(

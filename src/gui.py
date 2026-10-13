@@ -61,10 +61,13 @@ FORMS = (
         ),
     ),
     Form(
-        title="下載股票資料",
-        action="get_data",
-        description="透過 Shioaji 更新指定股票清單的 K 線資料；需先設定 API 憑證。",
-        button="登入並下載",
+        title="完整分析流程",
+        action="full_analysis",
+        description=(
+            "依序執行 get_data → calculate → analyze。股票資料、技術計算及分析報表"
+            "會以指定日期命名，儲存在程式目前工作資料夾；VIP 清單可選填。"
+        ),
+        button="下載 → 計算 → 分析",
         fields=(
             Field(
                 "from_list",
@@ -72,7 +75,14 @@ FORMS = (
                 filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
             ),
             Field("date", "資料日期 (YYYY-MM-DD)", "date", default=date.today().isoformat()),
-            Field("duration", "回溯天數", "number", default="60"),
+            Field("data_duration", "K 線回溯天數", "number", default="60"),
+            Field("calculate_duration", "技術指標回溯天數", "number", default="30"),
+            Field(
+                "vip",
+                "VIP 股票清單 (選填)",
+                required=False,
+                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
+            ),
             Field(
                 "api_key",
                 "API 憑證 YAML",
@@ -80,44 +90,6 @@ FORMS = (
                 default=str(Path(__file__).resolve().parent.parent / "api_key.yaml"),
             ),
             Field("api_key_name", "憑證區段名稱", "text", default="SecondKey"),
-        ),
-    ),
-    Form(
-        title="計算技術指標",
-        action="calculate",
-        description="讀取股票資料活頁簿，計算 RSI、乖離率與漲幅並輸出報表。",
-        button="開始計算",
-        fields=(
-            Field(
-                "stock_data",
-                "股票資料",
-                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
-            ),
-            Field("duration", "指標回溯天數", "number", default="30"),
-        ),
-    ),
-    Form(
-        title="分析買賣訊號",
-        action="analyze",
-        description="使用計算報表與股票資料產生最終分析；VIP 清單為選填。",
-        button="開始分析",
-        fields=(
-            Field(
-                "calculate_report",
-                "技術計算報表",
-                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
-            ),
-            Field(
-                "stock_data",
-                "股票資料",
-                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
-            ),
-            Field(
-                "vip",
-                "VIP 股票清單 (選填)",
-                required=False,
-                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
-            ),
         ),
     ),
 )

@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+from typing import Callable
 from unittest.mock import Mock, call
 
 import pandas as pd
@@ -172,6 +173,94 @@ def test_run_get_data_reports_empty_result(
     assert main.run_get_data(
         Mock(), pd.Timestamp("2024-01-08").date(), 60, empty_codes
     ) is False
+
+
+def test_gui_full_analysis_runs_commands_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import gui
+
+    handlers: dict[str, Callable[..., None]] = {}
+    monkeypatch.setattr(
+        gui, "launch_gui", lambda received: handlers.update(received)
+    )
+    main._launch_gui()
+    events: list[tuple[object, ...]] = []
+
+    class FakeApiManager:
+        def login(self, path: Path, key_name: str) -> None:
+            events.append(("login", path, key_name))
+
+        def get_api(self) -> str:
+            return "api"
+
+        def logout(self) -> None:
+            events.append(("logout",))
+
+    monkeypatch.setattr(main, "ApiManager", FakeApiManager)
+    monkeypatch.setattr(
+        main,
+        "run_get_data",
+        lambda api, data_date, duration, codes: (
+            events.append(("get_data", api, data_date, duration)),
+            True,
+        )[1],
+    )
+    monkeypatch.setattr(
+        main.pd,
+        "read_excel",
+        lambda path, sheet_name=None: (
+            events.append(("read_excel", Path(path).name, sheet_name))
+            or pd.DataFrame({"code": ["2330"]})
+        ),
+    )
+    monkeypatch.setattr(
+        main,
+        "run_calculate",
+        lambda duration, data_date, fundamentals, close_prices: events.append(
+            ("calculate", duration, data_date)
+        ),
+    )
+    monkeypatch.setattr(
+        main,
+        "run_analyze",
+        lambda *args: events.append(("analyze", args[0], args[-1])),
+    )
+
+    full_analysis = handlers["full_analysis"]
+    full_analysis(
+        from_list="etf_200.xlsx",
+        date="2026-10-13",
+        data_duration=60,
+        calculate_duration=30,
+        vip="filtered_fundamentals.xlsx",
+        api_key="api_key.yaml",
+        api_key_name="SecondKey",
+    )
+
+    assert [
+        event[0]
+        for event in events
+        if event[0] in {"get_data", "calculate", "analyze"}
+    ] == ["get_data", "calculate", "analyze"]
+    assert ("calculate", 30, "2026-10-13") in events
+    assert next(
+        event
+        for event in events
+        if event[0] == "read_excel"
+        and event[1] == "2026-10-13_stock_data.xlsx"
+    ) == (
+        "read_excel",
+        "2026-10-13_stock_data.xlsx",
+        "Fundamentals",
+    )
+    assert any(
+        event == ("read_excel", "2026-10-13_calculate_report.xlsx", "Increase Rate")
+        for event in events
+    )
+    analyze_event = next(event for event in events if event[0] == "analyze")
+    assert analyze_event[1] == "2026-10-13"
+    assert isinstance(analyze_event[2], pd.DataFrame)
 
 
 def test_build_stock_analysis_series_applies_vip_thresholds() -> None:
