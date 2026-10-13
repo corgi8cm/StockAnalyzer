@@ -107,8 +107,13 @@ class _QueueLogHandler(logging.Handler):
 class StockAnalyzerGUI:
     """Desktop interface that runs application workflows off the UI thread."""
 
-    def __init__(self, handlers: dict[str, Callable[..., object]]) -> None:
+    def __init__(
+        self,
+        handlers: dict[str, Callable[..., object]],
+        app_version: str,
+    ) -> None:
         self.handlers = handlers
+        self.app_version = app_version
         self.root = tk.Tk()
         self.root.title("Stock Analyzer｜台股分析工具")
         self.root.geometry("1280x900")
@@ -164,6 +169,11 @@ class StockAnalyzerGUI:
             text="Stock Analyzer",
             font=("Segoe UI", 22, "bold"),
         ).pack(anchor=tk.W)
+        ttk.Label(
+            container,
+            text=f"Version {self.app_version}",
+            foreground="#586174",
+        ).pack(anchor=tk.W, pady=(0, 4))
         ttk.Label(
             container,
             text="選擇工作流程、指定檔案後執行。處理期間仍可查看即時紀錄。",
@@ -567,5 +577,8 @@ class StockAnalyzerGUI:
         self.root.destroy()
 
 
-def launch_gui(handlers: dict[str, Callable[..., object]]) -> None:
-    StockAnalyzerGUI(handlers).run()
+def launch_gui(
+    handlers: dict[str, Callable[..., object]],
+    app_version: str,
+) -> None:
+    StockAnalyzerGUI(handlers, app_version).run()

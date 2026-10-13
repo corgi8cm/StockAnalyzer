@@ -5,8 +5,6 @@ and design patterns (Strategy, Factory, Builder, etc.).
 """
 
 import os
-import sys
-import argparse
 import datetime
 import json
 import logging
@@ -39,6 +37,8 @@ from src.tracker import (
     TopPullback,
     Vote,
 )
+
+APP_VERSION = "3.3.2"
 
 # Setup logging
 logging_config_path = Path(__file__).parent.joinpath("logging_config.json")
@@ -488,157 +488,6 @@ def run_fundamentals_report(
     print(f"共產生 {len(output_df)} 筆股票資料。")
 
 
-class ArgumentManager:
-    """Manages command-line arguments (Command Pattern)."""
-    
-    def __init__(self) -> None:
-        self.parser = argparse.ArgumentParser(
-            description="Stock analyzer CLI: Analyze stocks using technical and fundamental analysis."
-        )
-        self.subparsers = self.parser.add_subparsers(dest="command", required=True)
-
-    def parse_args(self) -> argparse.Namespace:
-        """Parse command-line arguments."""
-        self._add_version_command()
-        self._add_get_list_from_fundamentals_command()
-        self._add_get_data_command()
-        self._add_calculate_command()
-        self._add_analyze_command()
-        self._add_fundamentals_command()
-        return self.parser.parse_args()
-
-    def _add_version_command(self) -> None:
-        """Add 'version' subcommand for displaying the version."""
-        self.subparsers.add_parser(
-            "version",
-            help="Display the version of the application."
-        )
-
-    def _add_get_list_from_fundamentals_command(self) -> None:
-        """Add 'get_list_from_fundamentals' subcommand for retrieving stock list from fundamentals."""
-        cmd = self.subparsers.add_parser(
-            "get_list_from_fundamentals",
-            help="Retrieve stock list from fundamentals report."
-        )
-        cmd.add_argument(
-            "--fundamentals_report",
-            required=True,
-            help="Path to the fundamentals report Excel file."
-        )
-        cmd.add_argument(
-            "--num",
-            type=int,
-            default=200,
-            help="Number of top stocks to include. Defaults to 200."
-        )
-
-    def _add_get_data_command(self) -> None:
-        """Add 'get_data' subcommand for retrieving stock data."""
-        cmd = self.subparsers.add_parser(
-            "get_data",
-            help="Retrieve stock data from Shioaji API."
-        )
-        cmd.add_argument(
-            "--from_list",
-            type=str,
-            required=True,
-            default=None,
-            help="List of stocks to analyze.",
-        )
-        cmd.add_argument(
-            "--date",
-            type=str,
-            default=datetime.date.today().strftime("%Y-%m-%d"),
-            help="Date for data retrieval. Defaults to today.",
-        )
-        cmd.add_argument(
-            "--duration",
-            type=int,
-            default=60,
-            help="Duration for data retrieval in days. Defaults to 60.",
-        )
-        
-    def _add_calculate_command(self) -> None:
-        """Add 'calculate' subcommand for technical analysis."""
-        cmd = self.subparsers.add_parser(
-            "calculate",
-            help="Run calculation and generate report."
-        )
-        cmd.add_argument(
-            "--stock_data",
-            required=True,
-            help="Path to the stock data Excel file.",
-        )
-        # cmd.add_argument(
-        #     "--fundamentals_report",
-        #     required=True,
-        #     help="Path to the fundamentals report Excel file.",
-        # )
-        cmd.add_argument(
-            "--num",
-            type=int,
-            default=200,
-            help="Number of top stocks to analyze. Defaults to 200.",
-        )
-        cmd.add_argument(
-            "--duration",
-            type=int,
-            default=30,
-            help="RSI calculation duration in days. Defaults to 30.",
-        )
-
-    def _add_analyze_command(self) -> None:
-        """Add 'analyze' subcommand for final analysis."""
-        cmd = self.subparsers.add_parser(
-            "analyze",
-            help="Filter and analyze stocks for final recommendations."
-        )
-        cmd.add_argument(
-            "--calculate_report",
-            required=True,
-            help="Path to the calculate report Excel file.",
-        )
-        cmd.add_argument(
-            "--stock_data",
-            required=True,
-            help="Path to the stock data Excel file.",
-        )
-        cmd.add_argument(
-            "--vip",
-            required=False,
-            help="Path to the VIP stock list Excel file. The stocks in the list " \
-            "has less restrictive purchasing requirements. If not provided, " \
-            "all stocks will be treated equally.",
-        )
-
-    def _add_fundamentals_command(self) -> None:
-        """Add 'fundamentals' subcommand for generating fundamentals report."""
-        cmd = self.subparsers.add_parser(
-            "fundamentals",
-            help="Generate fundamentals report from CSV files."
-        )
-        cmd.add_argument(
-            "--income",
-            required=True,
-            help="Path to income statement CSV."
-        )
-        cmd.add_argument(
-            "--balance",
-            required=True,
-            help="Path to balance sheet CSV."
-        )
-        cmd.add_argument(
-            "--cash",
-            required=True,
-            help="Path to cash flow statement CSV."
-        )
-        cmd.add_argument(
-            "--output",
-            default="fundamentals_report.xlsx",
-            help="Output filename for the fundamentals report.",
-        )
-
-
 def _launch_gui() -> None:
     """Launch the desktop interface with handlers for each workflow."""
     from src.gui import launch_gui
@@ -739,124 +588,15 @@ def _launch_gui() -> None:
             "filter": filter_stock_list,
             "full_analysis": run_full_analysis,
             "trade_history": summarize_analyze_report,
-        }
+        },
+        APP_VERSION,
     )
 
 
 def main() -> None:
-    """Main entry point for the application."""
-    args = ArgumentManager().parse_args()
-
-    if args.command == "version":
-        print("Stock Analyzer version 3.3.2")
-    elif args.command == "get_list_from_fundamentals":
-        try:
-            df_ranked = handle_fundamentals(
-                args.fundamentals_report, 
-                args.num,
-            )
-        except Exception as e:
-            logger.error(
-                f"Error during fundamentals handling: {e}", exc_info=True
-            )
-            return
-
-        filename = f"filtered_fundamentals.xlsx"
-        with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-            df_ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
-
-    elif args.command == "get_data":
-        df_codes = pd.read_excel(args.from_list)
-
-        api_mgr = ApiManager()
-        key_path = Path(__file__).parent.parent.joinpath("api_key.yaml")
-        api_mgr.login(key_path)
-        try:
-            run_get_data(api_mgr.get_api(), args.date, args.duration, df_codes)
-        except Exception as e:
-            logger.error(f"Error during get_data: {e}", exc_info=True)
-        finally:
-            api_mgr.logout()
-    elif args.command == "calculate":
-        df_fundamentals = pd.read_excel(args.stock_data, sheet_name="Fundamentals")
-        df_close_prices = pd.read_excel(args.stock_data, sheet_name="Close Prices")
-        df_volume = pd.read_excel(args.stock_data, sheet_name="Volume")
-        
-        pure_filename = os.path.basename(args.stock_data)
-
-        date_str = pure_filename.split("_")[0]
-        
-        try:
-            run_calculate(
-                args.duration, 
-                date_str, 
-                df_fundamentals, 
-                df_close_prices
-            )
-        except Exception as e:
-            logger.error(f"Error during calculate: {e}", exc_info=True)
-    elif args.command == "analyze":
-        df_vip = None
-        if args.vip is not None:
-            df_vip = pd.read_excel(args.vip, sheet_name="Fundamentals")
-        df_fundamentals = pd.read_excel(args.stock_data, sheet_name="Fundamentals")
-        df_close_prices = pd.read_excel(args.stock_data, sheet_name="Close Prices")
-        df_volume = pd.read_excel(args.stock_data, sheet_name="Volume")
-
-        df_short_rsi = pd.read_excel(
-            args.calculate_report, sheet_name="Short Term RSI"
-        )
-        df_long_rsi = pd.read_excel(
-            args.calculate_report, sheet_name="Long Term RSI"
-        )
-        df_short_ma = None
-        # df_short_ma = pd.read_excel(
-        #     args.calculate_report, sheet_name="Short MA"
-        # )
-        df_long_ma = None
-        # df_long_ma = pd.read_excel(
-        #     args.calculate_report, sheet_name="Long MA"
-        # )
-        df_short_bias = pd.read_excel(
-            args.calculate_report, sheet_name="Short Bias Ratios"
-        )
-        df_long_bias = None
-        # df_long_bias = pd.read_excel(
-        #     args.calculate_report, sheet_name="Long Bias Ratios"
-        # )
-        df_increase_rate = pd.read_excel(
-            args.calculate_report, sheet_name="Increase Rate"
-        )
-
-        pure_filename = os.path.basename(args.stock_data)
-
-        date_str = pure_filename.split("_")[0]
-
-        run_analyze(
-            date_str,
-            df_fundamentals,
-            df_close_prices,
-            df_volume,
-            df_short_rsi,
-            df_long_rsi,
-            df_short_ma,
-            df_long_ma,
-            df_short_bias,
-            df_long_bias,
-            df_increase_rate,
-            df_vip,
-        )
-    elif args.command == "fundamentals":
-        run_fundamentals_report(
-            args.income,
-            args.balance,
-            args.cash,
-            args.output,
-        )
+    """Open the desktop GUI."""
+    _launch_gui()
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 1:
-        _launch_gui()
-    else:
-        main()
+    main()

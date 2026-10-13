@@ -1,4 +1,3 @@
-import sys
 from pathlib import Path
 from typing import Callable
 from unittest.mock import Mock, call
@@ -181,10 +180,17 @@ def test_gui_full_analysis_runs_commands_in_order(
     from src import gui
 
     handlers: dict[str, Callable[..., None]] = {}
+    launched_versions: list[str] = []
     monkeypatch.setattr(
-        gui, "launch_gui", lambda received: handlers.update(received)
+        gui,
+        "launch_gui",
+        lambda received, version: (
+            handlers.update(received),
+            launched_versions.append(version),
+        ),
     )
     main._launch_gui()
+    assert launched_versions == [main.APP_VERSION]
     events: list[tuple[object, ...]] = []
 
     class FakeApiManager:
@@ -463,18 +469,12 @@ def test_run_calculate_skips_empty_stock_data(
     assert "No stock data to analyze" in caplog.text
 
 
-def test_argument_manager_parses_calculate_defaults(
+def test_main_always_opens_gui(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["main.py", "calculate", "--stock_data", "2026-10-07_stock_data.xlsx"],
-    )
+    launched: list[bool] = []
+    monkeypatch.setattr(main, "_launch_gui", lambda: launched.append(True))
 
-    args = main.ArgumentManager().parse_args()
+    main.main()
 
-    assert args.command == "calculate"
-    assert args.stock_data == "2026-10-07_stock_data.xlsx"
-    assert args.num == 200
-    assert args.duration == 30
+    assert launched == [True]
