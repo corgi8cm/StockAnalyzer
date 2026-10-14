@@ -432,6 +432,10 @@ def handle_fundamentals(
             f"Failed to read fundamentals report from {fundamentals_report}"
         )
 
+    return _filter_fundamentals(df_ranked, num)
+
+
+def _filter_fundamentals(df_ranked: pd.DataFrame, num: int) -> pd.DataFrame:
     # Apply filtering criteria
     config = FilteringConfig()
     # Remove stocks that are unprofitable and have negative cash flow
@@ -459,7 +463,7 @@ def run_fundamentals_report(
     file_balance: str,
     file_cash: str,
     output_filename: str,
-) -> None:
+) -> pd.DataFrame:
     """Generate fundamentals report from income and balance sheets.
     
     Parameters
@@ -472,6 +476,11 @@ def run_fundamentals_report(
         Path to cash flow statement CSV.
     output_filename : str
         Output Excel filename.
+
+    Returns
+    -------
+    pd.DataFrame
+        Generated fundamentals data.
     """
     logger.info("Starting fundamentals report generation...")
     
@@ -486,24 +495,34 @@ def run_fundamentals_report(
     logger.info(f"Generated {len(output_df)} stock records")
     print(f"\n🎉 基本面報表已匯出：{output_filename}")
     print(f"共產生 {len(output_df)} 筆股票資料。")
+    return output_df
 
 
 def _launch_gui() -> None:
     """Launch the desktop interface with handlers for each workflow."""
     from src.gui import launch_gui
 
-    def generate_fundamentals(
-        income: str, balance: str, cash: str, output: str
+    def generate_fundamentals_and_filter(
+        income: str,
+        balance: str,
+        cash: str,
+        num: int,
+        fundamentals_output: str,
+        stock_list_output: str,
     ) -> None:
-        run_fundamentals_report(income, balance, cash, output)
-
-    def filter_stock_list(
-        fundamentals_report: str, num: int, output: str
-    ) -> None:
-        ranked = handle_fundamentals(Path(fundamentals_report), num)
-        with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        fundamentals_path = Path(fundamentals_output)
+        stock_list_path = Path(stock_list_output)
+        if fundamentals_path.resolve() == stock_list_path.resolve():
+            raise ValueError("基本面報表與篩選清單必須使用不同的輸出檔案。")
+        fundamentals = run_fundamentals_report(
+            income, balance, cash, str(fundamentals_path)
+        )
+        ranked = _filter_fundamentals(fundamentals, num)
+        with pd.ExcelWriter(stock_list_path, engine="openpyxl") as writer:
             ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
-        logger.info("Saved %s filtered stocks to %s", len(ranked), output)
+        logger.info(
+            "Saved %s filtered stocks to %s", len(ranked), stock_list_path
+        )
 
     def get_stock_data(
         from_list: str,
@@ -584,8 +603,7 @@ def _launch_gui() -> None:
 
     launch_gui(
         {
-            "fundamentals": generate_fundamentals,
-            "filter": filter_stock_list,
+            "fundamentals": generate_fundamentals_and_filter,
             "full_analysis": run_full_analysis,
             "trade_history": summarize_analyze_report,
         },

@@ -116,6 +116,44 @@ def test_handle_fundamentals_rejects_unreadable_report(
         main.handle_fundamentals(Path("missing.xlsx"), num=10)
 
 
+def test_gui_fundamentals_workflow_generates_report_and_filtered_list(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    fundamentals_data: pd.DataFrame,
+) -> None:
+    from src import gui
+
+    handlers: dict[str, Callable[..., None]] = {}
+    monkeypatch.setattr(
+        gui,
+        "launch_gui",
+        lambda received, version: handlers.update(received),
+    )
+    generate_report = Mock(return_value=fundamentals_data.copy())
+    monkeypatch.setattr(main, "run_fundamentals_report", generate_report)
+    main._launch_gui()
+
+    fundamentals_output = tmp_path / "fundamentals_report.xlsx"
+    stock_list_output = tmp_path / "filtered_fundamentals.xlsx"
+    handlers["fundamentals"](
+        income="income.csv",
+        balance="balance.csv",
+        cash="cash.csv",
+        num=2,
+        fundamentals_output=str(fundamentals_output),
+        stock_list_output=str(stock_list_output),
+    )
+
+    generate_report.assert_called_once_with(
+        "income.csv",
+        "balance.csv",
+        "cash.csv",
+        str(fundamentals_output),
+    )
+    assert pd.read_excel(stock_list_output)["code"].tolist() == ["B", "A"]
+    assert "filter" not in handlers
+
+
 def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

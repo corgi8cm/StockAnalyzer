@@ -34,30 +34,29 @@ class Form:
 
 FORMS = (
     Form(
-        title="基本面報表",
+        title="基本面報表與股票清單",
         action="fundamentals",
-        description="選取三份財報 CSV，合併產生基本面 Excel 報表。",
-        button="產生基本面報表",
+        description=(
+            "選取三份財報 CSV，一次產生完整基本面報表及依條件篩選後的股票清單。"
+        ),
+        button="產生報表並篩選",
         fields=(
             Field("income", "損益表 CSV"),
             Field("balance", "資產負債表 CSV"),
             Field("cash", "現金流量表 CSV"),
-            Field("output", "輸出報表", "save", default="fundamentals_report.xlsx"),
-        ),
-    ),
-    Form(
-        title="篩選股票清單",
-        action="filter",
-        description="依基本面條件篩選並排序，輸出可供後續下載的股票清單。",
-        button="篩選並匯出",
-        fields=(
+            Field("num", "最多保留股票數", "number", default="200"),
             Field(
-                "fundamentals_report",
-                "基本面報表",
-                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
+                "fundamentals_output",
+                "基本面報表輸出",
+                "save",
+                default="fundamentals_report.xlsx",
             ),
-            Field("num", "最多保留檔數", "number", default="200"),
-            Field("output", "輸出清單", "save", default="filtered_fundamentals.xlsx"),
+            Field(
+                "stock_list_output",
+                "篩選清單輸出",
+                "save",
+                default="filtered_fundamentals.xlsx",
+            ),
         ),
     ),
     Form(
