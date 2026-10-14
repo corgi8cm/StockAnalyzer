@@ -125,8 +125,8 @@ class StockAnalyzerGUI:
         self.run_buttons: list[ttk.Button] = []
         self.running = False
         self.history_file_var = tk.StringVar()
-        self.history_canvas: tk.Canvas
-        self.history_content: ttk.Frame
+        self.buy_history: ttk.Frame
+        self.sell_history: ttk.Frame
         self.history_button: ttk.Button
 
         self.log_widget: scrolledtext.ScrolledText
@@ -278,33 +278,15 @@ class StockAnalyzerGUI:
 
         results_frame = ttk.Frame(tab)
         results_frame.pack(fill=tk.BOTH, expand=True)
-        self.history_canvas = tk.Canvas(
-            results_frame, highlightthickness=0, borderwidth=0
-        )
-        vertical_scroll = ttk.Scrollbar(
-            results_frame, orient=tk.VERTICAL, command=self.history_canvas.yview
-        )
-        self.history_canvas.configure(yscrollcommand=vertical_scroll.set)
-        self.history_content = ttk.Frame(self.history_canvas)
-        self.history_canvas_window = self.history_canvas.create_window(
-            (0, 0), window=self.history_content, anchor=tk.NW
-        )
-        self.history_content.bind(
-            "<Configure>",
-            lambda event: self.history_canvas.configure(
-                scrollregion=(0, 0, event.width, event.height)
-            ),
-        )
-        self.history_canvas.bind(
-            "<Configure>",
-            lambda event: self.history_canvas.itemconfigure(
-                self.history_canvas_window, width=event.width
-            ),
-        )
-        self.history_canvas.grid(row=0, column=0, sticky=tk.NSEW)
-        vertical_scroll.grid(row=0, column=1, sticky=tk.NS)
         results_frame.rowconfigure(0, weight=1)
         results_frame.columnconfigure(0, weight=1)
+        results_frame.columnconfigure(1, weight=1)
+        self.buy_history = self._create_history_panel(
+            results_frame, "買入紀錄", "buy"
+        )
+        self.sell_history = self._create_history_panel(
+            results_frame, "賣出紀錄", "sell"
+        )
 
     def _browse_history_file(self) -> None:
         path = filedialog.askopenfilename(
@@ -341,8 +323,9 @@ class StockAnalyzerGUI:
         self.status_var.set("讀取分析結果…")
         for button in self.run_buttons:
             button.configure(state=tk.DISABLED)
-        for child in self.history_content.winfo_children():
-            child.destroy()
+        for history in (self.buy_history, self.sell_history):
+            for child in history.winfo_children():
+                child.destroy()
         self.messages.put(("log", f"讀取分析結果：{path}"))
         threading.Thread(
             target=self._run_history,
@@ -477,13 +460,24 @@ class StockAnalyzerGUI:
                     self._append_log("錯誤：分析結果整理器回傳格式不正確。")
                     self._finish("執行失敗")
                     continue
-                stock_rows: dict[str, list[tuple[str, str, str, str, str]]] = {}
+                stock_rows: dict[
+                    str, dict[tuple[str, str], list[tuple[str, str, str, str, str]]]
+                ] = {"買入": {}, "賣出": {}}
                 for row in message:
                     if not isinstance(row, tuple) or len(row) != 5:
                         continue
-                    stock_rows.setdefault(row[0], []).append(row)
-                for row_index, (code, rows) in enumerate(stock_rows.items()):
-                    self._add_stock_history_table(row_index, code, rows)
+                    if row[2] not in stock_rows:
+                        continue
+                    stock_key = (row[0], row[1])
+                    stock_rows[row[2]].setdefault(stock_key, []).append(row)
+                for action, panel in (
+                    ("買入", self.buy_history),
+                    ("賣出", self.sell_history),
+                ):
+                    for (code, name), rows in stock_rows[action].items():
+                        self._add_stock_history_table(
+                            panel, code, name, action, rows
+                        )
                 if message:
                     status = f"載入完成，共 {len(message)} 筆訊號"
                     notification = f"已顯示最近連續訊號，共 {len(message)} 筆。"
@@ -505,59 +499,97 @@ class StockAnalyzerGUI:
         self.log_widget.see(tk.END)
         self.log_widget.configure(state=tk.DISABLED)
 
-    def _add_stock_history_table(
+    def _create_history_panel(
         self,
-        row_index: int,
-        code: str,
-        rows: list[tuple[str, str, str, str, str]],
-    ) -> None:
-        name = rows[0][1]
-        action = rows[0][2]
+        parent: ttk.Frame,
+        title: str,
+        action: str,
+    ) -> ttk.Frame:
         table = ttk.LabelFrame(
-            self.history_content,
-            text=f"{code}｜{name}　{action}訊號（{len(rows)} 筆）",
+            parent,
+            text=title,
             padding=(10, 8),
             style="History.TLabelframe",
         )
-        table.grid(
-            row=row_index,
-            column=0,
-            sticky=tk.EW,
-            padx=4,
-            pady=5,
+        column = 0 if action == "buy" else 1
+        table.grid(row=0, column=column, sticky=tk.NSEW, padx=4, pady=5)
+        table.rowconfigure(0, weight=1)
+        table.columnconfigure(0, weight=1)
+        canvas = tk.Canvas(table, highlightthickness=0, borderwidth=0)
+        vertical_scroll = ttk.Scrollbar(
+            table, orient=tk.VERTICAL, command=canvas.yview
         )
+        canvas.configure(yscrollcommand=vertical_scroll.set)
+        content = ttk.Frame(canvas)
+        canvas_window = canvas.create_window(
+            (0, 0), window=content, anchor=tk.NW
+        )
+        content.bind(
+            "<Configure>",
+            lambda event: canvas.configure(
+                scrollregion=(0, 0, event.width, event.height)
+            ),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfigure(canvas_window, width=event.width),
+        )
+        canvas.grid(row=0, column=0, sticky=tk.NSEW)
+        vertical_scroll.grid(row=0, column=1, sticky=tk.NS)
+        return content
+
+    def _add_stock_history_table(
+        self,
+        parent: ttk.Frame,
+        code: str,
+        name: str,
+        action: str,
+        rows: list[tuple[str, str, str, str, str]],
+    ) -> None:
+        tag = "buy" if action == "買入" else "sell"
+        table = ttk.LabelFrame(
+            parent,
+            text=f"{code}｜{name}（{len(rows)} 筆）",
+            padding=(8, 6),
+            style="History.TLabelframe",
+        )
+        table.pack(fill=tk.X, padx=4, pady=5)
         table.columnconfigure(0, weight=1)
         history = ttk.Treeview(
             table,
-            columns=("date", "action", "close"),
+            columns=("date", "close"),
             show="headings",
             height=min(len(rows), 8),
             style="History.Treeview",
         )
-        for column, heading, width in (
-            ("date", "訊號日期", 240),
-            ("action", "買賣訊號", 220),
-            ("close", "當日收盤價", 240),
+        for column_name, heading, width in (
+            ("date", "訊號日期", 120),
+            ("close", "當日收盤價", 120),
         ):
-            history.heading(column, text=heading)
+            history.heading(column_name, text=heading)
             history.column(
-                column,
+                column_name,
                 width=width,
-                minwidth=width,
+                minwidth=70,
                 anchor=tk.CENTER,
                 stretch=True,
             )
-        history.tag_configure("buy", foreground="#b42318")
-        history.tag_configure("sell", foreground="#137333")
+        history.tag_configure(
+            tag, foreground="#b42318" if tag == "buy" else "#137333"
+        )
         for row in rows:
-            tag = "buy" if row[2] == "買入" else "sell"
             history.insert(
                 "",
                 tk.END,
-                values=(row[3], row[2], row[4]),
+                values=(row[3], row[4]),
                 tags=(tag,),
             )
-        history.grid(row=0, column=0, sticky=tk.EW)
+        vertical_scroll = ttk.Scrollbar(
+            table, orient=tk.VERTICAL, command=history.yview
+        )
+        history.configure(yscrollcommand=vertical_scroll.set)
+        history.grid(row=0, column=0, sticky=tk.NSEW)
+        vertical_scroll.grid(row=0, column=1, sticky=tk.NS)
 
     def _finish(self, status: str) -> None:
         self.running = False
