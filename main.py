@@ -38,7 +38,7 @@ from src.tracker import (
     Vote,
 )
 
-APP_VERSION = "3.3.2"
+APP_VERSION = "3.4.2"
 
 # Setup logging
 logging_config_path = Path(__file__).parent.joinpath("logging_config.json")
@@ -151,6 +151,11 @@ def run_analyze(
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     series_results = []
+    logger.info(
+        "開始逐日評估 %s 檔股票的買賣訊號；VIP 條件=%s",
+        len(df_long_rsi),
+        "套用於清單內股票" if df_vip is not None else "未使用",
+    )
 
     for long_rsi_row, short_bias_row, close_prices_row, increase_rate_row in zip(
         df_long_rsi.iterrows(), 
@@ -364,8 +369,13 @@ def run_calculate(
     
     analysis_config = AnalysisConfig()
 
-    # Calculate RSI
-    logger.info(f"Analyzing {stock_count} stock codes for RSI...")
+    logger.info(
+        "計算 RSI：股票 %s 檔；短期=%s 日、長期=%s 日、歷史=%s 日",
+        stock_count,
+        analysis_config.rsi_short_term_range,
+        analysis_config.rsi_long_term_range,
+        duration,
+    )
     rsi_analyzer = RSIAnalyzer()
     rsi_analyzer.set_close_prices(df_close_prices)
     df_long_rsi, df_short_rsi = rsi_analyzer.build(
@@ -374,23 +384,33 @@ def run_calculate(
         duration
     )
     
-    # Calculate moving averages
+    logger.info(
+        "計算 %s 日移動平均；歷史=%s 日",
+        analysis_config.ma_short_term_range,
+        duration,
+    )
     ma_analyzer = MovingAverageAnalyzer()
     ma_analyzer.set_close_prices(df_close_prices)
-    df_5day_avg = ma_analyzer.build(window_days=5, history_days=duration)
+    df_5day_avg = ma_analyzer.build(
+        window_days=analysis_config.ma_short_term_range,
+        history_days=duration,
+    )
     
-    # Calculate bias ratios
+    logger.info("計算 BIAS（收盤價相對移動平均的偏離率）")
     bias_analyzer = BiasAnalyzer()
     bias_analyzer.set_close_prices(df_close_prices)
     bias_analyzer.set_day_avg(df_5day_avg)
     df_bias_short = bias_analyzer.build()
 
-    # Calculate increase rate
+    logger.info(
+        "計算 %s 日漲勢比率",
+        analysis_config.increase_rate_duration,
+    )
     increase_rate_analyzer = IncreaseRateAnalyzer()
     increase_rate_analyzer.set_close_prices(df_close_prices)
     df_increase_rate = increase_rate_analyzer.build(analysis_config.increase_rate_duration)
     
-    # Step 5: Save all reports to Excel using Builder pattern
+    logger.info("匯出技術指標計算報表")
     builder = CalculationReportBuilder()
     builder.register_sheet("Fundamentals", df_fundamentals)
     builder.register_sheet("Short Term RSI", df_short_rsi)
@@ -592,14 +612,26 @@ def _launch_gui() -> None:
     ) -> None:
         stock_data = f"{date}_stock_data.xlsx"
         calculation_report = f"{date}_calculate_report.xlsx"
-        logger.info("Step 1/3: downloading stock data...")
+        logger.info(
+            "步驟 1/3：下載日 K 線；股票清單=%s、日期=%s、回溯=%s 日",
+            from_list,
+            date,
+            data_duration,
+        )
         get_stock_data(
             from_list, date, data_duration, api_key, api_key_name
         )
-        logger.info("Step 2/3: calculating technical indicators...")
+        logger.info(
+            "步驟 2/3：計算技術指標；歷史=%s 日",
+            calculate_duration,
+        )
         calculate_report(stock_data, calculate_duration)
-        logger.info("Step 3/3: analyzing buy/sell signals...")
+        logger.info(
+            "步驟 3/3：分析買賣訊號；VIP 清單=%s",
+            "已啟用" if vip else "未使用",
+        )
         analyze_stocks(calculation_report, stock_data, vip)
+        logger.info("%s 完整分析流程完成", date)
 
     launch_gui(
         {

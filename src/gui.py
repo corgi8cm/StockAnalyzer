@@ -12,6 +12,9 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 import tkinter as tk
 from typing import Callable
 
+from src.models import AnalysisConfig
+from src.tracker import BottomRebound, DrawdownRefill, TopPullback
+
 
 @dataclass(frozen=True)
 class Field:
@@ -235,6 +238,9 @@ class StockAnalyzerGUI:
             fields_frame.columnconfigure(1, weight=1)
         self.fields[action] = form_fields
 
+        if action == "full_analysis":
+            self._add_analysis_guide(tab)
+
         button = ttk.Button(
             tab,
             text=form.button,
@@ -242,6 +248,45 @@ class StockAnalyzerGUI:
         )
         button.pack(anchor=tk.E, pady=(20, 0))
         self.run_buttons.append(button)
+
+    def _add_analysis_guide(self, parent: ttk.Frame) -> None:
+        config = AnalysisConfig()
+        drawdown = DrawdownRefill()
+        rebound = BottomRebound()
+        vip_rebound = BottomRebound()
+        vip_rebound.set_vip(True)
+        pullback = TopPullback()
+        guide = (
+            "計算步驟\n"
+            f"1. 依指定日期下載股票清單中的日 K 線；下載回溯天數使用上方「K 線回溯天數」。\n"
+            f"2. 計算短期 RSI（{config.rsi_short_term_range} 日）與長期 RSI "
+            f"（{config.rsi_long_term_range} 日），計算歷史天數使用上方「技術指標回溯天數」。\n"
+            f"3. 計算 {config.ma_short_term_range} 日移動平均，並計算 BIAS："
+            "(收盤價 − 移動平均) ÷ 移動平均 × 100%。\n"
+            f"4. 計算近 {config.increase_rate_duration} 日漲勢比率，"
+            "以期間內上漲日數比例表示；此欄位寫入計算報表，但不參與買賣投票。\n"
+            "5. 匯出 Fundamentals、短期／長期 RSI、BIAS、漲勢比率至計算報表；"
+            "短期 RSI 與漲勢比率僅列入報表，不參與買賣投票。\n\n"
+            "買賣條件（比較每個交易日的指標變化）\n"
+            f"• 買入策略：收盤價低於前次買入價的 {drawdown.diff_ratio:.0%}；"
+            f"或符合底部反彈條件：長期 RSI ≤ "
+            f"{rebound.long_rsi_restriction:g}（VIP ≤ "
+            f"{vip_rebound.long_rsi_restriction:g}）、BIAS 上升、收盤價上升，"
+            f"且 RSI 變化 > {rebound.rsi_diff_restriction:g}。\n"
+            f"• 賣出策略：長期 RSI ≥ {pullback.long_rsi_restriction:g} 且 BIAS 下降。\n"
+            "• 最終訊號：買入策略與賣出策略分別投票；買入票數較多為買入，"
+            "賣出票數較多為賣出；"
+            "票數相同或皆無訊號時為觀望（--）。VIP 清單只放寬底部反彈的長期 RSI 門檻。"
+        )
+        details = ttk.LabelFrame(parent, text="計算與分析說明", padding=(10, 8))
+        details.pack(fill=tk.X, pady=(14, 0))
+        ttk.Label(
+            details,
+            text=guide,
+            justify=tk.LEFT,
+            wraplength=1000,
+            foreground="#303846",
+        ).pack(anchor=tk.W, fill=tk.X)
 
     def _add_history_tab(self) -> None:
         tab = ttk.Frame(self.notebook, padding=(22, 20))

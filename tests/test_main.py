@@ -412,6 +412,7 @@ def test_build_stock_analysis_series_applies_vip_thresholds() -> None:
 
 def test_run_calculate_wires_analyzers_and_report_builder(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     close_prices = pd.DataFrame({"code": ["2330"], "2026-10-06": [100]})
     fundamentals = pd.DataFrame({"code": ["2330"]})
@@ -485,6 +486,9 @@ def test_run_calculate_wires_analyzers_and_report_builder(
         "Increase Rate": increase_rate,
     }
     assert builder.date == "2026-10-07"
+    assert "短期=6 日、長期=14 日、歷史=30 日" in caplog.text
+    assert "計算 5 日移動平均；歷史=30 日" in caplog.text
+    assert "計算 30 日漲勢比率" in caplog.text
 
 
 def test_run_calculate_skips_empty_stock_data(

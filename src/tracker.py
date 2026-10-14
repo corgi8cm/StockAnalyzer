@@ -169,6 +169,7 @@ class TopPullback(Tracker):
 
     def __init__(self):
         self.long_rsi_data: float = None
+        self.long_rsi_restriction: float = 70.0
 
         self.current_bias: float = None
         self.previous_bias: float = None
@@ -190,6 +191,9 @@ class TopPullback(Tracker):
         if self.long_rsi_data is None or self.bias_diff is None:
             return Vote.HOLD
         # Check for a simple top pullback pattern
-        if self.long_rsi_data >= 70 and self.bias_diff < 0:
+        if (
+            self.long_rsi_data >= self.long_rsi_restriction
+            and self.bias_diff < 0
+        ):
             return Vote.SELL
         return Vote.HOLD
