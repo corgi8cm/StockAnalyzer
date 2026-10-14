@@ -6,16 +6,24 @@ and design patterns (Strategy, Factory, Builder, etc.).
 
 import os
 import datetime
+import html
 import json
 import logging
 import logging.config
+import math
 import pandas as pd
 import shioaji as sj
 import pdb
 from pathlib import Path
 from tqdm import tqdm
 
-from src.models import StockCode, AnalysisConfig, FilteringConfig
+from src.models import (
+    AnalysisConfig,
+    FilteringConfig,
+    StockCode,
+    TradeSignal,
+    TradeSummary,
+)
 from src.parser import (
     RSIAnalyzer, 
     MovingAverageAnalyzer, 
@@ -38,7 +46,7 @@ from src.tracker import (
     Vote,
 )
 
-APP_VERSION = "3.4.2"
+APP_VERSION = "3.5.0"
 
 # Setup logging
 logging_config_path = Path(__file__).parent.joinpath("logging_config.json")
@@ -49,13 +57,43 @@ logging.config.dictConfig(logging_config)
 logger = logging.getLogger(__name__)
 
 
+def _validate_analysis_config(config: AnalysisConfig) -> None:
+    tracker_thresholds = (
+        config.bottom_rebound_rsi_limit,
+        config.bottom_rebound_vip_rsi_limit,
+        config.bottom_rebound_bias_change_min,
+        config.bottom_rebound_price_change_min,
+        config.bottom_rebound_rsi_change_min,
+        config.top_pullback_rsi_limit,
+    )
+    if (
+        config.rsi_short_term_range <= 0
+        or config.rsi_long_term_range <= 0
+        or config.ma_short_term_range <= 0
+        or not math.isfinite(config.drawdown_refill_trigger_ratio)
+        or not 0 < config.drawdown_refill_trigger_ratio <= 1
+        or not all(math.isfinite(value) for value in tracker_thresholds)
+        or not 0 <= config.bottom_rebound_rsi_limit <= 100
+        or not 0 <= config.bottom_rebound_vip_rsi_limit <= 100
+        or not 0 <= config.top_pullback_rsi_limit <= 100
+    ):
+        raise ValueError(
+            "技術指標週期須為正整數；拉回比例須介於 0（不含）與 1；"
+            "RSI 門檻須介於 0 與 100；策略變化門檻須為有限數值。"
+        )
+
+
 def _build_stock_analysis_series(
     long_rsi_data: pd.Series,
     short_bias_data: pd.Series,
     close_prices_data: pd.Series,
     is_vip: bool = False,
+    config: AnalysisConfig | None = None,
+    enabled_trackers: list[str] | None = None,
 ) -> list[pd.Series]:
     """Build the analysis rows for one stock."""
+    config = config or AnalysisConfig()
+    _validate_analysis_config(config)
     data_cols = [
         column
         for column in long_rsi_data.index
@@ -67,41 +105,93 @@ def _build_stock_analysis_series(
     drawdown_refill_tracker = DrawdownRefill()
     bottom_rebound_tracker = BottomRebound()
     bottom_rebound_tracker.set_vip(is_vip)
+    bottom_rebound_tracker.long_rsi_restriction = (
+        config.bottom_rebound_vip_rsi_limit
+        if is_vip
+        else config.bottom_rebound_rsi_limit
+    )
+    bottom_rebound_tracker.bias_diff_restriction = (
+        config.bottom_rebound_bias_change_min
+    )
+    bottom_rebound_tracker.close_diff_restriction = (
+        config.bottom_rebound_price_change_min
+    )
+    bottom_rebound_tracker.rsi_diff_restriction = (
+        config.bottom_rebound_rsi_change_min
+    )
     top_pullback_tracker = TopPullback()
-    evaluation_vote = EvaluationVote().register([
-        drawdown_refill_tracker,
-        bottom_rebound_tracker,
-        top_pullback_tracker,
-    ])
+    top_pullback_tracker.long_rsi_restriction = config.top_pullback_rsi_limit
+    trackers_by_name = {
+        tracker.NAME: tracker
+        for tracker in (
+            drawdown_refill_tracker,
+            bottom_rebound_tracker,
+            top_pullback_tracker,
+        )
+    }
+    selected_names = (
+        list(trackers_by_name)
+        if enabled_trackers is None
+        else enabled_trackers
+    )
+    unknown_trackers = set(selected_names).difference(trackers_by_name)
+    if unknown_trackers:
+        raise ValueError(
+            "未知的買賣策略：" + "、".join(sorted(unknown_trackers))
+        )
+    if len(selected_names) != len(set(selected_names)):
+        raise ValueError("買賣策略清單不可包含重複項目。")
+    active_trackers = [trackers_by_name[name] for name in selected_names]
+    has_drawdown_refill = drawdown_refill_tracker.NAME in selected_names
+    has_bottom_rebound = bottom_rebound_tracker.NAME in selected_names
+    drawdown_refill_tracker.diff_ratio = config.drawdown_refill_trigger_ratio
+    evaluation_vote = EvaluationVote().register(active_trackers)
 
     result_dicts = {
         "Evaluation": {},
         "Close": {},
-        bottom_rebound_tracker.NAME: {},
-        drawdown_refill_tracker.NAME: {},
-        top_pullback_tracker.NAME: {},
+        **{
+            name: {}
+            for name in (
+                bottom_rebound_tracker.NAME,
+                drawdown_refill_tracker.NAME,
+                top_pullback_tracker.NAME,
+            )
+            if name in selected_names
+        },
     }
 
     for column in data_cols:
-        drawdown_refill_tracker.close_prices_data = close_prices_data[column]
-        bottom_rebound_tracker.update(
-            long_rsi_data[column],
-            short_bias_data[column],
-            close_prices_data[column],
-            long_rsi_data[column],
-        )
-        top_pullback_tracker.update(
-            long_rsi_data[column],
-            short_bias_data[column]
-        )
+        for tracker in active_trackers:
+            if tracker is drawdown_refill_tracker:
+                drawdown_refill_tracker.close_prices_data = close_prices_data[column]
+                if (
+                    not has_bottom_rebound
+                    and drawdown_refill_tracker.previous_buy_prices is None
+                ):
+                    drawdown_refill_tracker.previous_buy_prices = close_prices_data[
+                        column
+                    ]
+            elif tracker is bottom_rebound_tracker:
+                bottom_rebound_tracker.update(
+                    long_rsi_data[column],
+                    short_bias_data[column],
+                    close_prices_data[column],
+                    long_rsi_data[column],
+                )
+            elif tracker is top_pullback_tracker:
+                top_pullback_tracker.update(
+                    long_rsi_data[column],
+                    short_bias_data[column],
+                )
 
-        result_dicts["Evaluation"][column] = evaluation_vote.evaluate().value
+        evaluation = evaluation_vote.evaluate()
+        result_dicts["Evaluation"][column] = evaluation.value
         result_dicts["Close"][column] = close_prices_data[column]
-        result_dicts[drawdown_refill_tracker.NAME][column] = drawdown_refill_tracker.evaluate().value
-        result_dicts[bottom_rebound_tracker.NAME][column] = bottom_rebound_tracker.evaluate().value
-        result_dicts[top_pullback_tracker.NAME][column] = top_pullback_tracker.evaluate().value
+        for tracker in active_trackers:
+            result_dicts[tracker.NAME][column] = tracker.evaluate().value
 
-        if evaluation_vote.evaluate() == Vote.BUY:
+        if has_drawdown_refill and evaluation == Vote.BUY:
             drawdown_refill_tracker.previous_buy_prices = close_prices_data[column]
         evaluation_vote.erase()
 
@@ -124,6 +214,8 @@ def run_analyze(
     df_long_bias: pd.DataFrame,
     df_increase_rate: pd.DataFrame,
     df_vip: pd.DataFrame | None = None,
+    config: AnalysisConfig | None = None,
+    enabled_trackers: list[str] | None = None,
 ) -> None:
     """Run final analysis and generate recommendations.
     
@@ -148,8 +240,14 @@ def run_analyze(
     df_vip : pd.DataFrame, optional
         VIP stock list dataframe. If provided, stocks in this list will have 
         less restrictive purchasing requirements
+    config : AnalysisConfig, optional
+        Custom indicator and drawdown settings. Defaults to AnalysisConfig values.
+    enabled_trackers : list[str], optional
+        Tracker names to include in voting. None enables all available trackers.
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
+    config = config or AnalysisConfig()
+    _validate_analysis_config(config)
     series_results = []
     logger.info(
         "開始逐日評估 %s 檔股票的買賣訊號；VIP 條件=%s",
@@ -174,6 +272,8 @@ def run_analyze(
                 short_bias_data,
                 close_prices_data,
                 is_vip=is_vip,
+                config=config,
+                enabled_trackers=enabled_trackers,
             )
         )
 
@@ -185,12 +285,140 @@ def run_analyze(
         df_analyze_result.to_excel(writer, sheet_name="Analyze Result", index=True)
 
     logger.info(f"Saved technical analysis report to {filename}")
+    chart_filename = f"{date_obj}_signal_charts.html"
+    generate_signal_html_report(df_analyze_result, chart_filename)
+    logger.info("Saved buy/sell signal charts to %s", chart_filename)
+
+
+def generate_signal_html_report(
+    analyze_results: pd.DataFrame,
+    output_file: str | Path,
+) -> Path:
+    """Write a dependency-free HTML report with close-price signal markers."""
+    required_index_names = {"Code", "Name", "Description"}
+    if not required_index_names.issubset(analyze_results.index.names):
+        raise ValueError("分析結果索引必須包含 Code、Name 與 Description。")
+
+    date_columns: list[tuple[datetime.date, str]] = []
+    for column in analyze_results.columns:
+        for date_format in ("%Y%m%d", "%Y-%m-%d"):
+            try:
+                parsed_date = datetime.datetime.strptime(
+                    str(column).strip(), date_format
+                ).date()
+            except ValueError:
+                continue
+            date_columns.append((parsed_date, column))
+            break
+    date_columns.sort(key=lambda item: item[0])
+    if not date_columns:
+        raise ValueError("分析結果中找不到有效的日期欄位。")
+
+    report = analyze_results.reset_index()
+    pages: list[str] = []
+    stock_groups = report.groupby(["Code", "Name"], sort=False, dropna=True)
+    for (code, name), stock_rows in stock_groups:
+        evaluations = stock_rows.loc[
+            stock_rows["Description"].eq("Evaluation")
+        ]
+        closes = stock_rows.loc[stock_rows["Description"].eq("Close")]
+        if evaluations.empty or closes.empty:
+            raise ValueError(f"股票 {code} 缺少 Evaluation 或 Close 資料列。")
+        evaluation = evaluations.iloc[0]
+        close = closes.iloc[0]
+        prices: list[tuple[datetime.date, float]] = []
+        markers: list[tuple[datetime.date, float, str]] = []
+        for event_date, column in date_columns:
+            price = pd.to_numeric(close[column], errors="coerce")
+            if pd.notna(price) and math.isfinite(float(price)):
+                prices.append((event_date, float(price)))
+                signal = str(evaluation[column]).strip().lower()
+                if signal in {"buy", "sell"}:
+                    markers.append((event_date, float(price), signal))
+        if not markers:
+            continue
+        if not prices:
+            raise ValueError(f"股票 {code} 有買賣訊號，但沒有可繪製的收盤價。")
+
+        left, right, top, bottom = 64, 736, 24, 260
+        price_values = [price for _, price in prices]
+        low, high = min(price_values), max(price_values)
+        span = high - low or max(abs(high) * 0.05, 1)
+        low -= span * 0.08
+        high += span * 0.08
+        last_index = max(len(date_columns) - 1, 1)
+
+        def point(index: int, price: float) -> tuple[float, float]:
+            x = left + (right - left) * index / last_index
+            y = bottom - (bottom - top) * (price - low) / (high - low)
+            return x, y
+
+        date_positions = {
+            event_date: index
+            for index, (event_date, _) in enumerate(date_columns)
+        }
+        polyline = " ".join(
+            f"{point(date_positions[event_date], price)[0]:.1f},"
+            f"{point(date_positions[event_date], price)[1]:.1f}"
+            for event_date, price in prices
+        )
+        signal_markers = []
+        for event_date, price, signal in markers:
+            x, y = point(date_positions[event_date], price)
+            color = "#16803c" if signal == "buy" else "#c0392b"
+            label = "BUY" if signal == "buy" else "SELL"
+            signal_markers.append(
+                f'<circle cx="{x:.1f}" cy="{y:.1f}" r="6" '
+                f'fill="{color}" stroke="white" stroke-width="2"/>'
+                f'<text x="{x:.1f}" y="{y - 12:.1f}" text-anchor="middle" '
+                f'fill="{color}" font-size="11" font-weight="bold">{label}</text>'
+            )
+        title = html.escape(
+            f"{_format_stock_code(code)} | {name}", quote=True
+        )
+        first_label = date_columns[0][0].isoformat()
+        last_label = date_columns[-1][0].isoformat()
+        pages.append(
+            f"<section><h2>{title}</h2>"
+            f'<svg viewBox="0 0 800 300" role="img" '
+            f'aria-label="{title} 收盤價及買賣訊號">'
+            '<line x1="64" y1="260" x2="736" y2="260" stroke="#ccd2da"/>'
+            f'<polyline points="{polyline}" fill="none" stroke="#496a9c" '
+            'stroke-width="2.5" stroke-linejoin="round"/>'
+            f'{"".join(signal_markers)}'
+            f'<text x="64" y="286" fill="#586174" font-size="11">'
+            f"{first_label}</text>"
+            f'<text x="736" y="286" text-anchor="end" fill="#586174" '
+            f'font-size="11">{last_label}</text></svg></section>'
+        )
+
+    content = "".join(pages) or "<p>此分析結果沒有買入或賣出訊號。</p>"
+    document = (
+        "<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>買賣訊號圖表</title><style>"
+        "body{font:15px system-ui,sans-serif;color:#202733;max-width:1000px;"
+        "margin:24px auto;padding:0 16px;background:#f5f7fa}"
+        "section{background:#fff;border:1px solid #dce1e8;border-radius:8px;"
+        "margin:16px 0;padding:12px 18px}h1{font-size:24px}h2{font-size:18px}"
+        "svg{display:block;width:100%;height:auto}"
+        "</style></head><body><h1>買賣訊號圖表</h1>"
+        "<p>綠色 BUY 與紅色 SELL 標記代表訊號發生日收盤價。</p>"
+        f"{content}</body></html>"
+    )
+    path = Path(output_file)
+    path.write_text(document, encoding="utf-8")
+    return path
 
 
 def summarize_analyze_report(
     analyze_data_file: str | Path,
-) -> list[tuple[str, str, str, str, str]]:
-    """Return the latest uninterrupted same-direction signal streak per stock."""
+) -> list[TradeSummary]:
+    """Pair BUY entries with SELL exits and mark any open long at latest close.
+
+    Holding sessions count valid close-price observations inclusively from entry
+    through exit or mark date. Returns are gross and exclude fees and taxes.
+    """
     report = pd.read_excel(analyze_data_file, sheet_name="Analyze Result")
     required_columns = {"Code", "Name", "Description"}
     missing_columns = required_columns.difference(report.columns)
@@ -216,11 +444,13 @@ def summarize_analyze_report(
     if not date_columns:
         raise ValueError("分析報表中找不到有效的日期欄位。")
     date_columns.sort(key=lambda item: item[0])
+    if len({event_date for event_date, _ in date_columns}) != len(date_columns):
+        raise ValueError("分析報表包含重複的日期欄位，無法配對交易。")
 
     report = report.copy()
     report[["Code", "Name"]] = report[["Code", "Name"]].ffill()
     report = report.dropna(subset=["Code", "Name", "Description"])
-    summaries: list[tuple[str, str, str, str, str]] = []
+    summaries: list[TradeSummary] = []
 
     for (code, name), stock_rows in report.groupby(
         ["Code", "Name"], sort=False, dropna=True
@@ -232,44 +462,224 @@ def summarize_analyze_report(
         if evaluations.empty or closes.empty:
             raise ValueError(f"股票 {code} 缺少 Evaluation 或 Close 資料列。")
 
-        events: list[tuple[datetime.date, str, str]] = []
         evaluation = evaluations.iloc[0]
-        for event_date, column in date_columns:
-            signal = str(evaluation[column]).strip().lower()
-            if signal in {"buy", "sell"}:
-                events.append((event_date, signal, column))
+        close = closes.iloc[0]
+        prices_by_column: dict[str, float] = {}
+        for _, column in date_columns:
+            value = pd.to_numeric(close[column], errors="coerce")
+            if (
+                pd.notna(value)
+                and math.isfinite(float(value))
+                and float(value) > 0
+            ):
+                prices_by_column[column] = float(value)
 
-        if not events:
+        trading_dates = [
+            (event_date, column)
+            for event_date, column in date_columns
+            if event_date.weekday() < 5 and column in prices_by_column
+        ]
+        latest_observation = next(
+            (
+                (event_date, column, prices_by_column[column])
+                for event_date, column in reversed(trading_dates)
+            ),
+            None,
+        )
+        if latest_observation is None:
+            has_signals = any(
+                str(evaluation[column]).strip().lower() in {"buy", "sell"}
+                for _, column in date_columns
+            )
+            if has_signals:
+                raise ValueError(
+                    f"股票 {code} 有買賣訊號，但沒有有效收盤價可計算績效。"
+                )
             continue
 
-        latest_signal = events[-1][1]
-        latest_streak: list[tuple[datetime.date, str, str]] = []
-        for event in reversed(events):
-            if event[1] != latest_signal:
-                break
-            latest_streak.append(event)
-
-        action = "買入" if latest_signal == "buy" else "賣出"
-        for event in reversed(latest_streak):
-            event_date, column = event[0], event[2]
-            close_price = closes.iloc[0][column]
-            if pd.isna(close_price):
-                formatted_close = "—"
-            elif isinstance(close_price, (int, float)):
-                formatted_close = format(close_price, ",.10g")
-            else:
-                formatted_close = str(close_price)
+        def add_trade(
+            entry_date: datetime.date,
+            entry_price: float,
+            end_date: datetime.date,
+            end_price: float,
+            status: str,
+        ) -> None:
+            sessions = sum(
+                1
+                for session_date, _ in trading_dates
+                if entry_date <= session_date <= end_date
+            )
+            if sessions == 0:
+                raise ValueError(
+                    f"股票 {code} 的交易區間沒有有效收盤價資料。"
+                )
             summaries.append(
-                (
-                    _format_stock_code(code),
-                    str(name),
-                    action,
-                    event_date.isoformat(),
-                    formatted_close,
+                TradeSummary(
+                    code=_format_stock_code(code),
+                    name=str(name),
+                    status=status,
+                    entry_date=entry_date.isoformat(),
+                    entry_price=entry_price,
+                    end_date=end_date.isoformat(),
+                    end_price=end_price,
+                    return_percent=(end_price / entry_price - 1) * 100,
+                    holding_sessions=sessions,
                 )
             )
 
+        open_position: tuple[datetime.date, float] | None = None
+        for event_date, column in date_columns:
+            signal = str(evaluation[column]).strip().lower()
+            if signal not in {"buy", "sell"}:
+                continue
+            if event_date.weekday() >= 5 or column not in prices_by_column:
+                raise ValueError(
+                    f"股票 {code} 在 {event_date.isoformat()} 有"
+                    f"{'買入' if signal == 'buy' else '賣出'}訊號，"
+                    "但沒有有效收盤價。"
+                )
+            price = prices_by_column[column]
+            if signal == "buy":
+                if open_position is None:
+                    open_position = (event_date, price)
+                continue
+            if open_position is None:
+                logger.warning(
+                    "Ignoring unmatched SELL signal for stock %s on %s",
+                    code,
+                    event_date,
+                )
+                continue
+
+            entry_date, entry_price = open_position
+            add_trade(
+                entry_date,
+                entry_price,
+                event_date,
+                price,
+                "已平倉",
+            )
+            open_position = None
+
+        if open_position is not None:
+            entry_date, entry_price = open_position
+            end_date, _, end_price = latest_observation
+            if end_date < entry_date:
+                raise ValueError(
+                    f"股票 {code} 的最新收盤價早於買入日期。"
+                )
+            add_trade(
+                entry_date,
+                entry_price,
+                end_date,
+                end_price,
+                "持倉中",
+            )
+
     return summaries
+
+
+def summarize_analyze_signals(
+    analyze_data_file: str | Path,
+) -> list[TradeSignal]:
+    """Return every BUY and SELL signal with its stock's close price."""
+    report = pd.read_excel(analyze_data_file, sheet_name="Analyze Result")
+    required_columns = {"Code", "Name", "Description"}
+    missing_columns = required_columns.difference(report.columns)
+    if missing_columns:
+        raise ValueError(
+            "分析報表缺少必要欄位：" + "、".join(sorted(missing_columns))
+        )
+
+    date_columns: list[tuple[datetime.date, str]] = []
+    for column in report.columns:
+        if column in required_columns:
+            continue
+        column_text = str(column).strip()
+        for date_format in ("%Y%m%d", "%Y-%m-%d"):
+            try:
+                parsed_date = datetime.datetime.strptime(
+                    column_text, date_format
+                ).date()
+            except ValueError:
+                continue
+            date_columns.append((parsed_date, column))
+            break
+    if not date_columns:
+        raise ValueError("分析報表中找不到有效的日期欄位。")
+    date_columns.sort(key=lambda item: item[0])
+    if len({event_date for event_date, _ in date_columns}) != len(date_columns):
+        raise ValueError("分析報表包含重複的日期欄位，無法整理訊號。")
+
+    report = report.copy()
+    report[["Code", "Name"]] = report[["Code", "Name"]].ffill()
+    report = report.dropna(subset=["Code", "Name", "Description"])
+    signals: list[TradeSignal] = []
+
+    for (code, name), stock_rows in report.groupby(
+        ["Code", "Name"], sort=False, dropna=True
+    ):
+        evaluations = stock_rows.loc[
+            stock_rows["Description"].eq("Evaluation")
+        ]
+        closes = stock_rows.loc[stock_rows["Description"].eq("Close")]
+        if evaluations.empty or closes.empty:
+            raise ValueError(f"股票 {code} 缺少 Evaluation 或 Close 資料列。")
+
+        evaluation = evaluations.iloc[0]
+        close = closes.iloc[0]
+        prices_by_column: dict[str, float] = {}
+        for event_date, column in date_columns:
+            price = pd.to_numeric(close[column], errors="coerce")
+            if (
+                event_date.weekday() < 5
+                and pd.notna(price)
+                and math.isfinite(float(price))
+                and float(price) > 0
+            ):
+                prices_by_column[column] = float(price)
+        latest_close = next(
+            (
+                prices_by_column[column]
+                for event_date, column in reversed(date_columns)
+                if event_date.weekday() < 5 and column in prices_by_column
+            ),
+            None,
+        )
+        if latest_close is None:
+            has_signals = any(
+                str(evaluation[column]).strip().upper() in {"BUY", "SELL"}
+                for _, column in date_columns
+            )
+            if has_signals:
+                raise ValueError(
+                    f"股票 {code} 有買賣訊號，但沒有有效收盤價可計算漲跌幅。"
+                )
+            continue
+
+        for event_date, column in date_columns:
+            signal = str(evaluation[column]).strip().upper()
+            if signal not in {"BUY", "SELL"}:
+                continue
+            price = prices_by_column.get(column)
+            if event_date.weekday() >= 5 or price is None:
+                raise ValueError(
+                    f"股票 {code} 在 {event_date.isoformat()} 有"
+                    f"{'買入' if signal == 'BUY' else '賣出'}訊號，"
+                    "但沒有有效收盤價。"
+                )
+            signals.append(
+                TradeSignal(
+                    code=_format_stock_code(code),
+                    name=str(name),
+                    signal=signal,
+                    signal_date=event_date.isoformat(),
+                    close_price=price,
+                    change_percent=(latest_close - price) / latest_close * 100,
+                )
+            )
+
+    return signals
 
 
 def _format_stock_code(code: object) -> str:
@@ -346,6 +756,7 @@ def run_calculate(
     date: str,
     df_fundamentals: pd.DataFrame,
     df_close_prices: pd.DataFrame,
+    config: AnalysisConfig | None = None,
 ) -> None:
     """Run technical analysis and generate report.
     
@@ -359,6 +770,8 @@ def run_calculate(
         Fundamentals data dataframe.
     df_close_prices : pd.DataFrame
         Close price data dataframe.
+    config : AnalysisConfig, optional
+        Indicator period settings. Defaults to AnalysisConfig values.
     """
     # Parse and validate inputs
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
@@ -367,7 +780,8 @@ def run_calculate(
         logger.warning("No stock data to analyze. Skipping calculation.")
         return
     
-    analysis_config = AnalysisConfig()
+    analysis_config = config or AnalysisConfig()
+    _validate_analysis_config(analysis_config)
 
     logger.info(
         "計算 RSI：股票 %s 檔；短期=%s 日、長期=%s 日、歷史=%s 日",
@@ -560,16 +974,24 @@ def _launch_gui() -> None:
         finally:
             api_manager.logout()
 
-    def calculate_report(stock_data: str, duration: int) -> None:
+    def calculate_report(
+        stock_data: str, duration: int, config: AnalysisConfig
+    ) -> None:
         fundamentals = pd.read_excel(stock_data, sheet_name="Fundamentals")
         close_prices = pd.read_excel(stock_data, sheet_name="Close Prices")
         if close_prices.empty:
             raise ValueError("股票資料沒有任何股票，無法計算技術指標。")
         date_str = os.path.basename(stock_data).split("_")[0]
-        run_calculate(duration, date_str, fundamentals, close_prices)
+        run_calculate(
+            duration, date_str, fundamentals, close_prices, config=config
+        )
 
     def analyze_stocks(
-        calculate_report: str, stock_data: str, vip: str | None
+        calculate_report: str,
+        stock_data: str,
+        vip: str | None,
+        config: AnalysisConfig,
+        enabled_trackers: list[str],
     ) -> None:
         vip_data = (
             pd.read_excel(vip, sheet_name="Fundamentals") if vip else None
@@ -599,6 +1021,8 @@ def _launch_gui() -> None:
             None,
             increase_rate,
             vip_data,
+            config=config,
+            enabled_trackers=enabled_trackers,
         )
 
     def run_full_analysis(
@@ -606,10 +1030,58 @@ def _launch_gui() -> None:
         date: str,
         data_duration: int,
         calculate_duration: int,
+        rsi_short_term_range: int,
+        rsi_long_term_range: int,
+        ma_short_term_range: int,
+        drawdown_refill_trigger_ratio: float,
+        enabled_trackers: list[str],
         vip: str | None,
         api_key: str,
         api_key_name: str,
+        bottom_rebound_rsi_limit: float | None = None,
+        bottom_rebound_vip_rsi_limit: float | None = None,
+        bottom_rebound_bias_change_min: float | None = None,
+        bottom_rebound_price_change_min: float | None = None,
+        bottom_rebound_rsi_change_min: float | None = None,
+        top_pullback_rsi_limit: float | None = None,
     ) -> None:
+        default_config = AnalysisConfig()
+        config = AnalysisConfig(
+            rsi_short_term_range=rsi_short_term_range,
+            rsi_long_term_range=rsi_long_term_range,
+            ma_short_term_range=ma_short_term_range,
+            drawdown_refill_trigger_ratio=drawdown_refill_trigger_ratio,
+            bottom_rebound_rsi_limit=(
+                default_config.bottom_rebound_rsi_limit
+                if bottom_rebound_rsi_limit is None
+                else bottom_rebound_rsi_limit
+            ),
+            bottom_rebound_vip_rsi_limit=(
+                default_config.bottom_rebound_vip_rsi_limit
+                if bottom_rebound_vip_rsi_limit is None
+                else bottom_rebound_vip_rsi_limit
+            ),
+            bottom_rebound_bias_change_min=(
+                default_config.bottom_rebound_bias_change_min
+                if bottom_rebound_bias_change_min is None
+                else bottom_rebound_bias_change_min
+            ),
+            bottom_rebound_price_change_min=(
+                default_config.bottom_rebound_price_change_min
+                if bottom_rebound_price_change_min is None
+                else bottom_rebound_price_change_min
+            ),
+            bottom_rebound_rsi_change_min=(
+                default_config.bottom_rebound_rsi_change_min
+                if bottom_rebound_rsi_change_min is None
+                else bottom_rebound_rsi_change_min
+            ),
+            top_pullback_rsi_limit=(
+                default_config.top_pullback_rsi_limit
+                if top_pullback_rsi_limit is None
+                else top_pullback_rsi_limit
+            ),
+        )
         stock_data = f"{date}_stock_data.xlsx"
         calculation_report = f"{date}_calculate_report.xlsx"
         logger.info(
@@ -625,19 +1097,26 @@ def _launch_gui() -> None:
             "步驟 2/3：計算技術指標；歷史=%s 日",
             calculate_duration,
         )
-        calculate_report(stock_data, calculate_duration)
+        calculate_report(stock_data, calculate_duration, config)
         logger.info(
-            "步驟 3/3：分析買賣訊號；VIP 清單=%s",
+            "步驟 3/3：分析買賣訊號；VIP 清單=%s、啟用策略=%s",
             "已啟用" if vip else "未使用",
+            "、".join(enabled_trackers) if enabled_trackers else "無",
         )
-        analyze_stocks(calculation_report, stock_data, vip)
+        analyze_stocks(
+            calculation_report,
+            stock_data,
+            vip,
+            config,
+            enabled_trackers,
+        )
         logger.info("%s 完整分析流程完成", date)
 
     launch_gui(
         {
             "fundamentals": generate_fundamentals_and_filter,
             "full_analysis": run_full_analysis,
-            "trade_history": summarize_analyze_report,
+            "trade_history": summarize_analyze_signals,
         },
         APP_VERSION,
     )

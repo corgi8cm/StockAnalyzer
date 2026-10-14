@@ -8,3 +8,4 @@ config.yaml
 *.xlsx
 *.log
 .stock_close_cache.sqlite3
+*.html

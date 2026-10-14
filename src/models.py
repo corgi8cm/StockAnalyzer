@@ -22,6 +22,13 @@ class AnalysisConfig:
     rsi_short_term_range: int = 6
     ma_long_term_range: int = 30
     ma_short_term_range: int = 5
+    drawdown_refill_trigger_ratio: float = 0.9
+    bottom_rebound_rsi_limit: float = 30.0
+    bottom_rebound_vip_rsi_limit: float = 40.0
+    bottom_rebound_bias_change_min: float = 0.0
+    bottom_rebound_price_change_min: float = 0.0
+    bottom_rebound_rsi_change_min: float = -10.0
+    top_pullback_rsi_limit: float = 70.0
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
     increase_rate_duration: int = 30
@@ -32,6 +39,33 @@ class AnalysisConfig:
         return max(
             v for v in config_dict.values() if isinstance(v, (int, float))
         )
+
+
+@dataclass(frozen=True)
+class TradeSummary:
+    """A long trade matched from a BUY signal to its SELL or latest mark."""
+
+    code: str
+    name: str
+    status: str
+    entry_date: str
+    entry_price: float
+    end_date: str
+    end_price: float
+    return_percent: float
+    holding_sessions: int
+
+
+@dataclass(frozen=True)
+class TradeSignal:
+    """A dated BUY or SELL signal and its corresponding close price."""
+
+    code: str
+    name: str
+    signal: str
+    signal_date: str
+    close_price: float
+    change_percent: float
 
 
 @dataclass

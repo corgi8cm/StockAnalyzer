@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import threading
 from dataclasses import dataclass
@@ -12,8 +13,10 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 import tkinter as tk
 from typing import Callable
 
-from src.models import AnalysisConfig
+from src.models import AnalysisConfig, TradeSignal
 from src.tracker import BottomRebound, DrawdownRefill, TopPullback
+
+TRACKERS = (DrawdownRefill, BottomRebound, TopPullback)
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,68 @@ class Field:
     required: bool = True
     default: str = ""
     filetypes: tuple[tuple[str, str], ...] = (("所有檔案", "*.*"),)
+    minimum: float | None = None
+    maximum: float | None = None
+
+
+TRACKER_PARAMETER_FIELDS = {
+    DrawdownRefill.NAME: (
+        Field(
+            "drawdown_refill_trigger_ratio",
+            "拉回觸發比例（0.9 = 90%）",
+            "decimal",
+            default=str(AnalysisConfig().drawdown_refill_trigger_ratio),
+            minimum=0.0,
+            maximum=1.0,
+        ),
+    ),
+    BottomRebound.NAME: (
+        Field(
+            "bottom_rebound_rsi_limit",
+            "一般長期 RSI 上限",
+            "decimal",
+            default=str(AnalysisConfig().bottom_rebound_rsi_limit),
+            minimum=0.0,
+            maximum=100.0,
+        ),
+        Field(
+            "bottom_rebound_vip_rsi_limit",
+            "VIP 長期 RSI 上限",
+            "decimal",
+            default=str(AnalysisConfig().bottom_rebound_vip_rsi_limit),
+            minimum=0.0,
+            maximum=100.0,
+        ),
+        Field(
+            "bottom_rebound_bias_change_min",
+            "BIAS 變化下限",
+            "decimal",
+            default=str(AnalysisConfig().bottom_rebound_bias_change_min),
+        ),
+        Field(
+            "bottom_rebound_price_change_min",
+            "收盤價變化下限",
+            "decimal",
+            default=str(AnalysisConfig().bottom_rebound_price_change_min),
+        ),
+        Field(
+            "bottom_rebound_rsi_change_min",
+            "RSI 變化下限",
+            "decimal",
+            default=str(AnalysisConfig().bottom_rebound_rsi_change_min),
+        ),
+    ),
+    TopPullback.NAME: (
+        Field(
+            "top_pullback_rsi_limit",
+            "長期 RSI 賣出門檻",
+            "decimal",
+            default=str(AnalysisConfig().top_pullback_rsi_limit),
+            minimum=0.0,
+            maximum=100.0,
+        ),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -33,6 +98,12 @@ class Form:
     description: str
     button: str
     fields: tuple[Field, ...]
+
+
+@dataclass
+class HistoryPanel:
+    content: ttk.Frame
+    tables: dict[tuple[str, str], ttk.Treeview]
 
 
 FORMS = (
@@ -80,6 +151,24 @@ FORMS = (
             Field("data_duration", "K 線回溯天數", "number", default="60"),
             Field("calculate_duration", "技術指標回溯天數", "number", default="30"),
             Field(
+                "rsi_short_term_range",
+                "短期 RSI 週期",
+                "number",
+                default=str(AnalysisConfig().rsi_short_term_range),
+            ),
+            Field(
+                "rsi_long_term_range",
+                "長期 RSI 週期",
+                "number",
+                default=str(AnalysisConfig().rsi_long_term_range),
+            ),
+            Field(
+                "ma_short_term_range",
+                "移動平均週期",
+                "number",
+                default=str(AnalysisConfig().ma_short_term_range),
+            ),
+            Field(
                 "vip",
                 "VIP 股票清單 (選填)",
                 required=False,
@@ -124,11 +213,12 @@ class StockAnalyzerGUI:
 
         self.messages: queue.Queue[tuple[str, object]] = queue.Queue()
         self.fields: dict[str, dict[str, tuple[Field, tk.StringVar]]] = {}
+        self.strategy_vars: dict[str, dict[str, tk.BooleanVar]] = {}
         self.run_buttons: list[ttk.Button] = []
         self.running = False
         self.history_file_var = tk.StringVar()
-        self.buy_history: ttk.Frame
-        self.sell_history: ttk.Frame
+        self.closed_history: HistoryPanel
+        self.open_history: HistoryPanel
         self.history_button: ttk.Button
 
         self.log_widget: scrolledtext.ScrolledText
@@ -209,24 +299,67 @@ class StockAnalyzerGUI:
         action = form.action
         tab = ttk.Frame(self.notebook, padding=(22, 20))
         self.notebook.add(tab, text=form.title)
+        footer = ttk.Frame(tab)
+        footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
+        button = ttk.Button(
+            footer,
+            text=form.button,
+            command=lambda action=action: self._start(action),
+        )
+        button.pack(anchor=tk.E)
+        self.run_buttons.append(button)
+
+        content_canvas = tk.Canvas(tab, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(
+            tab, orient=tk.VERTICAL, command=content_canvas.yview
+        )
+        content_canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        content_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        content = ttk.Frame(content_canvas)
+        content_window = content_canvas.create_window(
+            (0, 0), window=content, anchor=tk.NW
+        )
+        content.bind(
+            "<Configure>",
+            lambda _event: content_canvas.configure(
+                scrollregion=content_canvas.bbox("all")
+            ),
+        )
+        content_canvas.bind(
+            "<Configure>",
+            lambda event: content_canvas.itemconfigure(
+                content_window, width=event.width
+            ),
+        )
+        content_canvas.bind(
+            "<MouseWheel>",
+            lambda event: content_canvas.yview_scroll(
+                int(-event.delta / 120), "units"
+            ),
+        )
         ttk.Label(
-            tab,
+            content,
             text=form.description,
             wraplength=850,
             foreground="#586174",
         ).pack(anchor=tk.W, pady=(0, 18))
 
-        fields_frame = ttk.Frame(tab)
+        fields_frame = ttk.Frame(content)
         fields_frame.pack(fill=tk.X)
         form_fields: dict[str, tuple[Field, tk.StringVar]] = {}
-        for row, field in enumerate(form.fields):
+        for index, field in enumerate(form.fields):
+            row, column = divmod(index, 2)
+            grid_column = column * 3
             variable = tk.StringVar(value=field.default)
             form_fields[field.key] = (field, variable)
             ttk.Label(fields_frame, text=field.label).grid(
-                row=row, column=0, sticky=tk.W, padx=(0, 14), pady=8
+                row=row, column=grid_column, sticky=tk.W, padx=(0, 10), pady=6
             )
             entry = ttk.Entry(fields_frame, textvariable=variable)
-            entry.grid(row=row, column=1, sticky=tk.EW, pady=8)
+            entry.grid(
+                row=row, column=grid_column + 1, sticky=tk.EW, pady=6
+            )
             if field.kind in {"file", "save"}:
                 ttk.Button(
                     fields_frame,
@@ -234,24 +367,60 @@ class StockAnalyzerGUI:
                     command=lambda field=field, variable=variable: self._browse(
                         field, variable
                     ),
-                ).grid(row=row, column=2, padx=(8, 0), pady=8)
-            fields_frame.columnconfigure(1, weight=1)
+                ).grid(row=row, column=grid_column + 2, padx=(6, 12), pady=6)
+        fields_frame.columnconfigure(1, weight=1)
+        fields_frame.columnconfigure(4, weight=1)
         self.fields[action] = form_fields
 
         if action == "full_analysis":
-            self._add_analysis_guide(tab)
+            self._add_strategy_controls(content, action)
+            self._add_analysis_guide(content)
 
-        button = ttk.Button(
-            tab,
-            text=form.button,
-            command=lambda action=action: self._start(action),
-        )
-        button.pack(anchor=tk.E, pady=(20, 0))
-        self.run_buttons.append(button)
+    def _add_strategy_controls(self, parent: ttk.Frame, action: str) -> None:
+        variables: dict[str, tk.BooleanVar] = {}
+        for tracker in TRACKERS:
+            strategy_frame = ttk.LabelFrame(
+                parent, text=tracker.NAME, padding=(10, 8)
+            )
+            strategy_frame.pack(fill=tk.X, pady=(10, 0))
+            variable = tk.BooleanVar(value=True)
+            variables[tracker.NAME] = variable
+            ttk.Checkbutton(
+                strategy_frame,
+                text=f"啟用 {tracker.NAME}",
+                variable=variable,
+            ).grid(row=0, column=0, columnspan=4, sticky=tk.W, pady=(0, 4))
+            for row, field in enumerate(
+                TRACKER_PARAMETER_FIELDS[tracker.NAME], start=1
+            ):
+                variable = tk.StringVar(value=field.default)
+                self.fields[action][field.key] = (field, variable)
+                ttk.Label(strategy_frame, text=field.label).grid(
+                    row=row, column=0, sticky=tk.W, padx=(0, 12), pady=4
+                )
+                ttk.Entry(
+                    strategy_frame, textvariable=variable, width=16
+                ).grid(row=row, column=1, sticky=tk.W, pady=4)
+            if tracker is DrawdownRefill:
+                description = (
+                    "若未啟用底部反彈，拉回策略會以分析區間第一日收盤價"
+                    "作為初始參考價。"
+                )
+                ttk.Label(
+                    strategy_frame,
+                    text=description,
+                    foreground="#586174",
+                ).grid(
+                    row=1,
+                    column=2,
+                    columnspan=2,
+                    sticky=tk.W,
+                    padx=(16, 0),
+                )
+        self.strategy_vars[action] = variables
 
     def _add_analysis_guide(self, parent: ttk.Frame) -> None:
         config = AnalysisConfig()
-        drawdown = DrawdownRefill()
         rebound = BottomRebound()
         vip_rebound = BottomRebound()
         vip_rebound.set_vip(True)
@@ -259,16 +428,16 @@ class StockAnalyzerGUI:
         guide = (
             "計算步驟\n"
             f"1. 依指定日期下載股票清單中的日 K 線；下載回溯天數使用上方「K 線回溯天數」。\n"
-            f"2. 計算短期 RSI（{config.rsi_short_term_range} 日）與長期 RSI "
-            f"（{config.rsi_long_term_range} 日），計算歷史天數使用上方「技術指標回溯天數」。\n"
-            f"3. 計算 {config.ma_short_term_range} 日移動平均，並計算 BIAS："
+            "2. 短期／長期 RSI 與移動平均週期可於上方自訂；計算歷史天數"
+            "使用「技術指標回溯天數」。\n"
+            "3. 依指定週期計算移動平均，並計算 BIAS："
             "(收盤價 − 移動平均) ÷ 移動平均 × 100%。\n"
             f"4. 計算近 {config.increase_rate_duration} 日漲勢比率，"
             "以期間內上漲日數比例表示；此欄位寫入計算報表，但不參與買賣投票。\n"
             "5. 匯出 Fundamentals、短期／長期 RSI、BIAS、漲勢比率至計算報表；"
             "短期 RSI 與漲勢比率僅列入報表，不參與買賣投票。\n\n"
-            "買賣條件（比較每個交易日的指標變化）\n"
-            f"• 買入策略：收盤價低於前次買入價的 {drawdown.diff_ratio:.0%}；"
+            "買賣條件（比較每個交易日的指標變化；各策略門檻可在上方個別調整）\n"
+            "• 買入策略：收盤價低於前次買入價的上方「拉回觸發比例」；"
             f"或符合底部反彈條件：長期 RSI ≤ "
             f"{rebound.long_rsi_restriction:g}（VIP ≤ "
             f"{vip_rebound.long_rsi_restriction:g}）、BIAS 上升、收盤價上升，"
@@ -294,8 +463,8 @@ class StockAnalyzerGUI:
         ttk.Label(
             tab,
             text=(
-                "選擇 analyze 產生的分析結果活頁簿，每支股票各自以一個表格顯示"
-                "最近一段連續買入或賣出訊號及當日收盤價；無訊號日期不會中斷連續段。"
+                "選擇 analyze 產生的分析結果活頁簿。已平倉區按股票列出全部買入訊號，"
+                "未平倉區按股票列出全部賣出訊號；每支股票各自使用一個表格。"
             ),
             wraplength=850,
             foreground="#586174",
@@ -325,11 +494,11 @@ class StockAnalyzerGUI:
         results_frame.rowconfigure(0, weight=1)
         results_frame.columnconfigure(0, weight=1)
         results_frame.columnconfigure(1, weight=1)
-        self.buy_history = self._create_history_panel(
-            results_frame, "買入紀錄", "buy"
+        self.closed_history = self._create_history_panel(
+            results_frame, "已平倉區（所有買入訊號）", 0
         )
-        self.sell_history = self._create_history_panel(
-            results_frame, "賣出紀錄", "sell"
+        self.open_history = self._create_history_panel(
+            results_frame, "未平倉區（所有賣出訊號）", 1
         )
 
     def _browse_history_file(self) -> None:
@@ -367,9 +536,8 @@ class StockAnalyzerGUI:
         self.status_var.set("讀取分析結果…")
         for button in self.run_buttons:
             button.configure(state=tk.DISABLED)
-        for history in (self.buy_history, self.sell_history):
-            for child in history.winfo_children():
-                child.destroy()
+        self._clear_history_panel(self.closed_history)
+        self._clear_history_panel(self.open_history)
         self.messages.put(("log", f"讀取分析結果：{path}"))
         threading.Thread(
             target=self._run_history,
@@ -432,17 +600,52 @@ class StockAnalyzerGUI:
                     parent=self.root,
                 )
                 return
-            if field.kind == "number":
+            if field.kind in {"number", "decimal"}:
                 try:
-                    number = int(value)
+                    number = int(value) if field.kind == "number" else float(value)
                 except ValueError:
                     messagebox.showerror(
-                        "數值無效", f"「{field.label}」必須是正整數。", parent=self.root
+                        "數值無效",
+                        f"「{field.label}」必須是有效的"
+                        f"{'正整數' if field.kind == 'number' else '數值'}。",
+                        parent=self.root,
                     )
                     return
-                if number <= 0:
+                invalid = (
+                    not math.isfinite(number)
+                    or (
+                        field.minimum is not None
+                        and number < field.minimum
+                    )
+                    or (
+                        field.maximum is not None
+                        and number > field.maximum
+                    )
+                    or (
+                        field.minimum is None
+                        and field.kind == "number"
+                        and number <= 0
+                    )
+                    or (
+                        field.key == "drawdown_refill_trigger_ratio"
+                        and number <= 0
+                    )
+                )
+                if invalid:
+                    if field.minimum is not None and field.maximum is not None:
+                        constraint = (
+                            f"必須介於 {field.minimum:g} 與 "
+                            f"{field.maximum:g} 之間"
+                            + ("（含端點）。" if field.key != "drawdown_refill_trigger_ratio" else "（不含 0）。")
+                        )
+                    elif field.minimum is not None:
+                        constraint = f"必須大於或等於 {field.minimum:g}。"
+                    else:
+                        constraint = "必須大於 0。"
                     messagebox.showerror(
-                        "數值無效", f"「{field.label}」必須大於 0。", parent=self.root
+                        "數值無效",
+                        f"「{field.label}」{constraint}",
+                        parent=self.root,
                     )
                     return
                 values[key] = number
@@ -459,6 +662,13 @@ class StockAnalyzerGUI:
                 values[key] = value
             else:
                 values[key] = value
+
+        if action in self.strategy_vars:
+            values["enabled_trackers"] = [
+                name
+                for name, variable in self.strategy_vars[action].items()
+                if variable.get()
+            ]
 
         if action not in self.handlers:
             messagebox.showerror("設定錯誤", f"未設定「{action}」工作流程。", parent=self.root)
@@ -504,30 +714,32 @@ class StockAnalyzerGUI:
                     self._append_log("錯誤：分析結果整理器回傳格式不正確。")
                     self._finish("執行失敗")
                     continue
-                stock_rows: dict[
-                    str, dict[tuple[str, str], list[tuple[str, str, str, str, str]]]
-                ] = {"買入": {}, "賣出": {}}
-                for row in message:
-                    if not isinstance(row, tuple) or len(row) != 5:
-                        continue
-                    if row[2] not in stock_rows:
-                        continue
-                    stock_key = (row[0], row[1])
-                    stock_rows[row[2]].setdefault(stock_key, []).append(row)
-                for action, panel in (
-                    ("買入", self.buy_history),
-                    ("賣出", self.sell_history),
-                ):
-                    for (code, name), rows in stock_rows[action].items():
-                        self._add_stock_history_table(
-                            panel, code, name, action, rows
-                        )
-                if message:
-                    status = f"載入完成，共 {len(message)} 筆訊號"
-                    notification = f"已顯示最近連續訊號，共 {len(message)} 筆。"
-                else:
-                    status = "查無買賣訊號"
-                    notification = "此分析結果沒有買入或賣出訊號。"
+                if not all(isinstance(row, TradeSignal) for row in message):
+                    self._append_log("錯誤：分析結果整理器回傳的訊號資料格式不正確。")
+                    self._finish("執行失敗")
+                    continue
+                try:
+                    self._populate_trade_history(
+                        self.closed_history, self.open_history, message
+                    )
+                except ValueError as error:
+                    self._append_log(f"錯誤：{error}")
+                    self._finish("執行失敗")
+                    messagebox.showerror(
+                        "資料格式錯誤", str(error), parent=self.root
+                    )
+                    continue
+                buy_count = sum(row.signal == "BUY" for row in message)
+                sell_count = sum(row.signal == "SELL" for row in message)
+                status = (
+                    f"載入完成，買入 {buy_count} 筆、賣出 {sell_count} 筆"
+                    if message
+                    else "查無買賣訊號"
+                )
+                notification = (
+                    f"買入訊號 {buy_count} 筆、賣出訊號 {sell_count} 筆；"
+                    "每支股票各自顯示於對應表格。"
+                )
                 self._finish(status)
                 self._append_log(notification)
                 messagebox.showinfo(
@@ -543,73 +755,115 @@ class StockAnalyzerGUI:
         self.log_widget.see(tk.END)
         self.log_widget.configure(state=tk.DISABLED)
 
+    @staticmethod
+    def _populate_trade_history(
+        closed_history: HistoryPanel,
+        open_history: HistoryPanel,
+        signals: list[TradeSignal],
+    ) -> None:
+        panels_by_signal = {
+            "BUY": closed_history,
+            "SELL": open_history,
+        }
+        for signal in signals:
+            panel = panels_by_signal.get(signal.signal)
+            if panel is None:
+                raise ValueError(f"未知的買賣訊號「{signal.signal}」。")
+            stock_key = (signal.code, signal.name)
+            history = panel.tables.get(stock_key)
+            if history is None:
+                history = StockAnalyzerGUI._create_stock_history_table(
+                    panel.content, signal
+                )
+                panel.tables[stock_key] = history
+            history.insert(
+                "",
+                tk.END,
+                values=(
+                    signal.signal_date,
+                    signal.signal,
+                    format(signal.close_price, ",.10g"),
+                    f"{signal.change_percent:+.2f}%",
+                ),
+                tags=(
+                    "positive"
+                    if signal.change_percent > 0
+                    else "negative"
+                    if signal.change_percent < 0
+                    else "neutral",
+                ),
+            )
+
+    @staticmethod
+    def _clear_history_panel(panel: HistoryPanel) -> None:
+        for child in panel.content.winfo_children():
+            child.destroy()
+        panel.tables.clear()
+
     def _create_history_panel(
         self,
         parent: ttk.Frame,
         title: str,
-        action: str,
-    ) -> ttk.Frame:
+        column: int,
+    ) -> HistoryPanel:
         table = ttk.LabelFrame(
             parent,
             text=title,
             padding=(10, 8),
             style="History.TLabelframe",
         )
-        column = 0 if action == "buy" else 1
         table.grid(row=0, column=column, sticky=tk.NSEW, padx=4, pady=5)
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
-        canvas = tk.Canvas(table, highlightthickness=0, borderwidth=0)
-        vertical_scroll = ttk.Scrollbar(
+        canvas = tk.Canvas(table, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(
             table, orient=tk.VERTICAL, command=canvas.yview
         )
-        canvas.configure(yscrollcommand=vertical_scroll.set)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        canvas.grid(row=0, column=0, sticky=tk.NSEW)
+        scrollbar.grid(row=0, column=1, sticky=tk.NS)
         content = ttk.Frame(canvas)
-        canvas_window = canvas.create_window(
+        content_window = canvas.create_window(
             (0, 0), window=content, anchor=tk.NW
         )
         content.bind(
             "<Configure>",
-            lambda event: canvas.configure(
-                scrollregion=(0, 0, event.width, event.height)
-            ),
+            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
         )
         canvas.bind(
             "<Configure>",
-            lambda event: canvas.itemconfigure(canvas_window, width=event.width),
+            lambda event: canvas.itemconfigure(content_window, width=event.width),
         )
-        canvas.grid(row=0, column=0, sticky=tk.NSEW)
-        vertical_scroll.grid(row=0, column=1, sticky=tk.NS)
-        return content
+        return HistoryPanel(content=content, tables={})
 
-    def _add_stock_history_table(
-        self,
+    @staticmethod
+    def _create_stock_history_table(
         parent: ttk.Frame,
-        code: str,
-        name: str,
-        action: str,
-        rows: list[tuple[str, str, str, str, str]],
-    ) -> None:
-        tag = "buy" if action == "買入" else "sell"
+        signal: TradeSignal,
+    ) -> ttk.Treeview:
         table = ttk.LabelFrame(
             parent,
-            text=f"{code}｜{name}（{len(rows)} 筆）",
-            padding=(8, 6),
+            text=f"{signal.code}｜{signal.name}",
+            padding=(6, 5),
             style="History.TLabelframe",
         )
-        table.pack(fill=tk.X, padx=4, pady=5)
+        table.pack(fill=tk.X, expand=True, pady=(0, 8))
         table.columnconfigure(0, weight=1)
+        columns = (
+            ("date", "訊號日期", 120),
+            ("signal", "訊號", 80),
+            ("price", "當日收盤價", 120),
+            ("change", "相對最新收盤漲跌幅", 160),
+        )
         history = ttk.Treeview(
             table,
-            columns=("date", "close"),
+            columns=tuple(column[0] for column in columns),
             show="headings",
-            height=min(len(rows), 8),
             style="History.Treeview",
         )
-        for column_name, heading, width in (
-            ("date", "訊號日期", 120),
-            ("close", "當日收盤價", 120),
-        ):
+        history.tag_configure("positive", foreground="#c62828")
+        history.tag_configure("negative", foreground="#2e7d32")
+        for column_name, heading, width in columns:
             history.heading(column_name, text=heading)
             history.column(
                 column_name,
@@ -618,22 +872,8 @@ class StockAnalyzerGUI:
                 anchor=tk.CENTER,
                 stretch=True,
             )
-        history.tag_configure(
-            tag, foreground="#b42318" if tag == "buy" else "#137333"
-        )
-        for row in rows:
-            history.insert(
-                "",
-                tk.END,
-                values=(row[3], row[4]),
-                tags=(tag,),
-            )
-        vertical_scroll = ttk.Scrollbar(
-            table, orient=tk.VERTICAL, command=history.yview
-        )
-        history.configure(yscrollcommand=vertical_scroll.set)
         history.grid(row=0, column=0, sticky=tk.NSEW)
-        vertical_scroll.grid(row=0, column=1, sticky=tk.NS)
+        return history
 
     def _finish(self, status: str) -> None:
         self.running = False
