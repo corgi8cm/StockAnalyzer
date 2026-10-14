@@ -24,6 +24,26 @@ def test_config_loader_wraps_file_errors(tmp_path: Path) -> None:
         ConfigLoader.load_yaml(tmp_path / "missing.yaml")
 
 
+@pytest.mark.parametrize(
+    ("content", "exception", "message"),
+    [
+        ("SecondKey: [unterminated", RuntimeError, "Failed to load config"),
+        ("- not-a-mapping", ValueError, "must be a YAML mapping"),
+    ],
+)
+def test_config_loader_rejects_invalid_yaml_documents(
+    tmp_path: Path,
+    content: str,
+    exception: type[Exception],
+    message: str,
+) -> None:
+    config_path = tmp_path / "api.yaml"
+    config_path.write_text(content, encoding="utf-8")
+
+    with pytest.raises(exception, match=message):
+        ConfigLoader.load_yaml(config_path)
+
+
 def test_config_loader_returns_requested_api_key(tmp_path: Path) -> None:
     config_path = tmp_path / "api.yaml"
     config_path.write_text(
@@ -46,6 +66,14 @@ def test_config_loader_raises_when_key_section_is_missing(
 
     with pytest.raises(ValueError, match="Key configuration 'Missing' not found"):
         ConfigLoader.get_api_key(config_path, "Missing")
+
+
+def test_config_loader_rejects_malformed_credentials(tmp_path: Path) -> None:
+    config_path = tmp_path / "api.yaml"
+    config_path.write_text("SecondKey:\n  api_key: public\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="missing: secret_key"):
+        ConfigLoader.get_api_key(config_path)
 
 
 def test_api_manager_login_logout_and_repeated_login(

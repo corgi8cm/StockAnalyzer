@@ -5,10 +5,9 @@ import re
 import sqlite3
 import shioaji as sj
 import pandas as pd
-import pdb
 
 from contextlib import closing
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
 from shioaji.data import Kbars

@@ -1,8 +1,6 @@
 """Data models for stock analysis."""
 
 from dataclasses import asdict, dataclass
-from typing import List, Dict, Optional
-from datetime import date
 
 
 @dataclass
@@ -83,8 +81,8 @@ class RSIResult:
     code: str
     name: str
     date: str
-    short_rsi: Optional[float]
-    long_rsi: Optional[float]
+    short_rsi: float | None
+    long_rsi: float | None
 
 
 @dataclass
@@ -95,6 +93,6 @@ class StockAnalysisResult:
     eps: float
     roe: float
     roic: float
-    short_rsi: Optional[float] = None
-    long_rsi: Optional[float] = None
-    volume_ratio: Optional[float] = None
+    short_rsi: float | None = None
+    long_rsi: float | None = None
+    volume_ratio: float | None = None

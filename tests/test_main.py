@@ -232,10 +232,8 @@ def test_gui_full_analysis_runs_commands_in_order(
     events: list[tuple[object, ...]] = []
 
     class FakeApiManager:
-        def login(self, path: Path, key_name: str) -> None:
+        def login(self, path: Path, key_name: str) -> str:
             events.append(("login", path, key_name))
-
-        def get_api(self) -> str:
             return "api"
 
         def logout(self) -> None:
@@ -324,10 +322,16 @@ def test_gui_full_analysis_runs_commands_in_order(
         "2026-10-13_stock_data.xlsx",
         "Fundamentals",
     )
-    assert any(
-        event == ("read_excel", "2026-10-13_calculate_report.xlsx", "Increase Rate")
-        for event in events
-    )
+    assert (
+        "read_excel",
+        "2026-10-13_calculate_report.xlsx",
+        "Long Term RSI",
+    ) in events
+    assert (
+        "read_excel",
+        "2026-10-13_calculate_report.xlsx",
+        "Short Bias Ratios",
+    ) in events
     analyze_event = next(event for event in events if event[0] == "analyze")
     assert analyze_event[1] == "2026-10-13"
     assert isinstance(analyze_event[2], pd.DataFrame)
@@ -742,20 +746,12 @@ def test_run_analyze_writes_excel_and_signal_chart(
     long_rsi = pd.DataFrame([["2330", "TSMC", 25, 25]], columns=columns)
     short_bias = pd.DataFrame([["2330", "TSMC", 0.1, 0.2]], columns=columns)
     close_prices = pd.DataFrame([["2330", "TSMC", 100, 101]], columns=columns)
-    increase_rate = pd.DataFrame([["2330", "TSMC", 0.5, 0.5]], columns=columns)
 
     main.run_analyze(
         "2026-10-13",
-        pd.DataFrame(),
-        close_prices,
-        pd.DataFrame(),
-        pd.DataFrame(),
         long_rsi,
-        pd.DataFrame(),
-        pd.DataFrame(),
         short_bias,
-        pd.DataFrame(),
-        increase_rate,
+        close_prices,
     )
 
     assert (tmp_path / "2026-10-13_analyze_result.xlsx").is_file()
@@ -764,6 +760,60 @@ def test_run_analyze_writes_excel_and_signal_chart(
     )
     assert "2330 | TSMC" in chart
     assert "BUY" in chart
+
+
+def test_run_analyze_aligns_input_rows_by_stock_code(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    captured: dict[str, pd.DataFrame] = {}
+    monkeypatch.setattr(
+        main,
+        "generate_signal_html_report",
+        lambda results, _path: captured.setdefault("results", results),
+    )
+    columns = ["code", "name", "2026-10-12"]
+    long_rsi = pd.DataFrame(
+        [["2330", "TSMC", 50], ["2317", "Hon Hai", 50]],
+        columns=columns,
+    )
+    short_bias = pd.DataFrame(
+        [["2317", "Hon Hai", 0], ["2330", "TSMC", 0]],
+        columns=columns,
+    )
+    close_prices = pd.DataFrame(
+        [["2317", "Hon Hai", 200], ["2330", "TSMC", 100]],
+        columns=columns,
+    )
+
+    main.run_analyze(
+        "2026-10-13",
+        long_rsi,
+        short_bias,
+        close_prices,
+        enabled_trackers=[],
+    )
+
+    result = captured["results"]
+    assert result.loc[("2330", "TSMC", "Close"), "2026-10-12"] == 100
+    assert result.loc[("2317", "Hon Hai", "Close"), "2026-10-12"] == 200
+
+
+def test_run_analyze_rejects_mismatched_input_stocks() -> None:
+    columns = ["code", "name", "2026-10-12"]
+    long_rsi = pd.DataFrame([["2330", "TSMC", 50]], columns=columns)
+    short_bias = pd.DataFrame([["2317", "Hon Hai", 0]], columns=columns)
+    close_prices = pd.DataFrame([["2330", "TSMC", 100]], columns=columns)
+
+    with pytest.raises(ValueError, match="股票代號不一致"):
+        main.run_analyze(
+            "2026-10-13",
+            long_rsi,
+            short_bias,
+            close_prices,
+            enabled_trackers=[],
+        )
 
 
 def test_summarize_analyze_report_returns_empty_when_no_signals(
@@ -938,6 +988,7 @@ def test_run_calculate_wires_analyzers_and_report_builder(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level("INFO")
     close_prices = pd.DataFrame({"code": ["2330"], "2026-10-06": [100]})
     fundamentals = pd.DataFrame({"code": ["2330"]})
     long_rsi = pd.DataFrame({"code": ["2330"]})

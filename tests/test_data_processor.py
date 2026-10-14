@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 import pandas as pd
 import pytest
+import requests
 
 from src.data_processor import (
     CSVReader,
@@ -56,12 +57,46 @@ def test_csv_reader_uses_replacement_fallback(
     )
 
 
+def test_csv_reader_propagates_file_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read_csv = Mock(side_effect=OSError("disk unavailable"))
+    monkeypatch.setattr("src.data_processor.pd.read_csv", read_csv)
+
+    with pytest.raises(OSError, match="disk unavailable"):
+        CSVReader.read_auto_encoding(Path("input.csv"))
+
+    assert read_csv.call_count == 1
+
+
+def test_csv_reader_rejects_an_empty_csv(tmp_path: Path) -> None:
+    empty_csv = tmp_path / "empty.csv"
+    empty_csv.touch()
+
+    with pytest.raises(pd.errors.EmptyDataError):
+        CSVReader.read_auto_encoding(empty_csv)
+
+
 def test_numeric_converter_handles_commas_dashes_and_invalid_values() -> None:
     converted = NumericConverter.to_num(
         pd.Series(["1,234", "--", "not-a-number", None])
     )
 
     assert converted.tolist() == [1234, 0, 0, 0]
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ([], []),
+        (["", "NaN", "inf", "-"], [0, 0, 0, 0]),
+        (["1.25", "-2.5", "1,000.75"], [1.25, -2.5, 1000.75]),
+    ],
+)
+def test_numeric_converter_handles_edge_values(
+    values: list[str], expected: list[float]
+) -> None:
+    assert NumericConverter.to_num(pd.Series(values)).tolist() == expected
 
 
 def test_stock_code_fetcher_parses_response(
@@ -77,7 +112,65 @@ def test_stock_code_fetcher_parses_response(
     assert StockCodeFetcher.fetch_from_url("https://example.test/stocks") == [
         StockCode("2330", "TSMC")
     ]
-    get.assert_called_once_with("https://example.test/stocks")
+    get.assert_called_once_with("https://example.test/stocks", timeout=15)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"tables": []},
+        {"tables": [{}, {}, {}, {}, {}, {}, {}, {}, {"data": None}]},
+    ],
+)
+def test_stock_code_fetcher_rejects_unexpected_response_shapes(
+    monkeypatch: pytest.MonkeyPatch,
+    payload: dict[str, object],
+) -> None:
+    response = Mock()
+    response.json.return_value = payload
+    monkeypatch.setattr(
+        "src.data_processor.requests.get", Mock(return_value=response)
+    )
+
+    with pytest.raises(ValueError, match="unexpected format"):
+        StockCodeFetcher.fetch_from_url("https://example.test/stocks")
+
+
+def test_stock_code_fetcher_propagates_http_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = Mock()
+    response.raise_for_status.side_effect = requests.HTTPError("service unavailable")
+    monkeypatch.setattr(
+        "src.data_processor.requests.get", Mock(return_value=response)
+    )
+
+    with pytest.raises(requests.HTTPError, match="service unavailable"):
+        StockCodeFetcher.fetch_from_url("https://example.test/stocks")
+
+
+def test_stock_code_fetcher_skips_incomplete_rows_and_allows_empty_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = Mock()
+    response.json.return_value = {
+        "tables": [{}, {}, {}, {}, {}, {}, {}, {}, {"data": [["2330"]]}]
+    }
+    monkeypatch.setattr(
+        "src.data_processor.requests.get", Mock(return_value=response)
+    )
+
+    assert StockCodeFetcher.fetch_from_url("https://example.test/stocks") == []
+
+
+def test_stock_filter_does_not_duplicate_stock_matching_multiple_logics() -> None:
+    stock = StockCode("2330", "TSMC")
+    stock_filter = StockFilter()
+    stock_filter.register_logic(lambda item: item.code.startswith("2"))
+    stock_filter.register_logic(lambda item: item.name == "TSMC")
+
+    assert stock_filter.filter([stock]) == [stock]
 
 
 @pytest.mark.parametrize(

@@ -1,26 +1,25 @@
 """Report generation and DataFrame manipulation utilities."""
 
 import logging
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
-import pdb
-from pathlib import Path
-from typing import Optional, List, Dict, Tuple, Union
 
-from src.models import AnalysisConfig
-from src.data_processor import CSVReader, NumericConverter, DateCalculator
+from src.data_processor import CSVReader, NumericConverter
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 class FundamentalsReportBuilder:
     """Builder for fundamentals report (Builder Pattern)."""
     
-    def __init__(self):
-        self.income_file: Path = None
-        self.balance_file: Path = None
-        self.cash_file: Path = None
-        self.output_file: Path = None
+    def __init__(self) -> None:
+        """Initialize an empty report builder."""
+        self.income_file: Path | None = None
+        self.balance_file: Path | None = None
+        self.cash_file: Path | None = None
+        self.output_file: Path | None = None
     
     def set_income_file(self, path: Path) -> "FundamentalsReportBuilder":
         """Set income statement file path."""
@@ -50,7 +49,11 @@ class FundamentalsReportBuilder:
         pd.DataFrame
             The fundamentals report dataframe.
         """
-        if not self.income_file or not self.balance_file or not self.cash_file:
+        if (
+            self.income_file is None
+            or self.balance_file is None
+            or self.cash_file is None
+        ):
             raise ValueError("Income, balance, and cash flow files must be set")
         
         # Read files
@@ -161,13 +164,17 @@ class FundamentalsReportBuilder:
 class StockDataReportBuilder:
     """Builder for stock data report (Builder Pattern)."""
     
-    def __init__(self):
-        self.code_name_map: Optional[Dict[str, str]] = None
-        self.registered_sheets: Dict[
-            str, Union[pd.DataFrame, Dict[str, pd.Series]]
+    def __init__(self) -> None:
+        """Initialize an empty stock-data report builder."""
+        self.code_name_map: dict[str, str] | None = None
+        self.registered_sheets: dict[
+            str, pd.DataFrame | dict[str, pd.Series]
         ] = {}
 
-    def set_code_name_map(self, code_name_map: Dict[str, str]) -> "StockDataReportBuilder":
+    def set_code_name_map(
+        self,
+        code_name_map: dict[str, str],
+    ) -> "StockDataReportBuilder":
         """Set the mapping of stock codes to names."""
         self.code_name_map = code_name_map.copy()
         return self
@@ -175,9 +182,11 @@ class StockDataReportBuilder:
     def register_sheet(
         self,
         sheet_name: str,
-        data: Union[pd.DataFrame, Dict[str, pd.Series]],
+        data: pd.DataFrame | dict[str, pd.Series],
     ) -> "StockDataReportBuilder":
         """Register a sheet to be included in the final report."""
+        if sheet_name in self.registered_sheets:
+            raise ValueError(f"Sheet '{sheet_name}' is already registered.")
         if isinstance(data, pd.DataFrame):
             self.registered_sheets[sheet_name] = data.copy()
             return self
@@ -190,13 +199,13 @@ class StockDataReportBuilder:
         self.registered_sheets[sheet_name] = data.copy()
         return self
     
-    def build(self, date: str):
-        """Build the stock data report."""
+    def build(self, date: str) -> Path:
+        """Write the stock data report and return its path."""
         if self.code_name_map is None:
             raise ValueError("Code-name mapping must be set before building the report")
         
-        filename = f"{date}_stock_data.xlsx"
-        with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+        output_path = Path(f"{date}_stock_data.xlsx")
+        with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
             for sheet_name, data in self.registered_sheets.items():
                 if isinstance(data, pd.DataFrame):
                     df = data.copy()
@@ -206,29 +215,38 @@ class StockDataReportBuilder:
                     df.insert(0, "code", df.index)
                     df.insert(1, "name", df["code"].map(self.code_name_map))
                 df.to_excel(writer, sheet_name=sheet_name, index=False)
-        logger.info(f"Saved stock kbar data to {filename}")
+        logger.info("Saved stock kbar data to %s", output_path)
+        return output_path
 
     
 class CalculationReportBuilder:
     """Builder for calculation report (Builder Pattern)."""
     
-    def __init__(self):
-        self.sheets: List[Tuple[str, pd.DataFrame]] = []
+    def __init__(self) -> None:
+        """Initialize an empty calculation report builder."""
+        self.sheets: list[tuple[str, pd.DataFrame]] = []
 
-    def register_sheet(self, sheet_name: str, df: pd.DataFrame) -> "CalculationReportBuilder":
+    def register_sheet(
+        self,
+        sheet_name: str,
+        df: pd.DataFrame,
+    ) -> "CalculationReportBuilder":
         """Register a sheet to be included in the final report."""
+        if any(name == sheet_name for name, _ in self.sheets):
+            raise ValueError(f"Sheet '{sheet_name}' is already registered.")
         self.sheets.append((sheet_name, df.copy()))
         return self
 
-    def build(self, date: str) -> None:
-        """Build the technical analysis report and save to Excel."""
-        filename = f"{date}_calculate_report.xlsx"
-        logger.info(f"Saving technical analysis reports to {filename}...")
-        with pd.ExcelWriter(filename, engine="openpyxl") as writer:
+    def build(self, date: str) -> Path:
+        """Write the technical analysis report and return its path."""
+        output_path = Path(f"{date}_calculate_report.xlsx")
+        logger.info("Saving technical analysis reports to %s...", output_path)
+        with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
             for sheet_name, df in self.sheets:
                 if df is not None:
                     # Skip empty crossover sheets to keep the report clean
                     if "Crossovers" in sheet_name and df.empty:
                         continue
                     df.to_excel(writer, sheet_name=sheet_name, index=False)
-        logger.info(f"Saved technical analysis report to {filename}")
+        logger.info("Saved technical analysis report to %s", output_path)
+        return output_path

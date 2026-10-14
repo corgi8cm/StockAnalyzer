@@ -34,6 +34,22 @@ def test_evaluation_vote_returns_sell_or_hold_for_ties() -> None:
     ).evaluate() is Vote.HOLD
 
 
+def test_evaluation_vote_does_not_carry_votes_between_evaluations() -> None:
+    class MutableTracker:
+        vote = Vote.BUY
+
+        def evaluate(self) -> Vote:
+            return self.vote
+
+    tracker = MutableTracker()
+    voter = EvaluationVote().register([tracker])
+    assert voter.evaluate() is Vote.BUY
+
+    tracker.vote = Vote.HOLD
+    assert voter.evaluate() is Vote.HOLD
+    assert voter.vote == {Vote.BUY: 0, Vote.SELL: 0, Vote.HOLD: 1}
+
+
 def test_drawdown_refill_updates_and_detects_price_drop() -> None:
     tracker = DrawdownRefill()
     assert tracker.update() is None
@@ -41,10 +57,43 @@ def test_drawdown_refill_updates_and_detects_price_drop() -> None:
 
     tracker.previous_buy_prices = 100
     tracker.close_prices_data = 89
-    assert tracker.update() == "-0.11"
+    assert tracker.update() == pytest.approx(-0.11)
     assert tracker.evaluate() is Vote.BUY
 
     tracker.close_prices_data = 90
+    assert tracker.evaluate() is Vote.HOLD
+
+
+@pytest.mark.parametrize(
+    ("close_price", "expected_vote"),
+    [
+        (89.99, Vote.BUY),
+        (90.0, Vote.HOLD),
+        (100.0, Vote.HOLD),
+    ],
+)
+def test_drawdown_refill_uses_strict_trigger_boundary(
+    close_price: float, expected_vote: Vote
+) -> None:
+    tracker = DrawdownRefill()
+    tracker.previous_buy_prices = 100
+    tracker.close_prices_data = close_price
+
+    assert tracker.evaluate() is expected_vote
+
+
+@pytest.mark.parametrize(
+    ("previous_price", "close_price"),
+    [(None, 90), (100, None), (0, 0)],
+)
+def test_drawdown_refill_holds_without_valid_reference_price(
+    previous_price: float | None, close_price: float | None
+) -> None:
+    tracker = DrawdownRefill()
+    tracker.previous_buy_prices = previous_price
+    tracker.close_prices_data = close_price
+
+    assert tracker.update() is None
     assert tracker.evaluate() is Vote.HOLD
 
 
@@ -86,6 +135,35 @@ def test_bottom_rebound_accepts_vip_rsi_band() -> None:
     assert tracker.evaluate() is Vote.BUY
 
 
+@pytest.mark.parametrize(
+    ("long_rsi", "bias_change", "close_change", "rsi_change", "expected_vote"),
+    [
+        (30, 1, 1, 0, Vote.BUY),
+        (30.01, 1, 1, 0, Vote.HOLD),
+        (30, 0, 1, 0, Vote.HOLD),
+        (30, 1, 0, 0, Vote.HOLD),
+        (30, 1, 1, -10, Vote.HOLD),
+    ],
+)
+def test_bottom_rebound_threshold_boundaries(
+    long_rsi: float,
+    bias_change: float,
+    close_change: float,
+    rsi_change: float,
+    expected_vote: Vote,
+) -> None:
+    tracker = BottomRebound()
+    tracker.update(30, 10, 100, 30)
+    tracker.update(
+        long_rsi,
+        10 + bias_change,
+        100 + close_change,
+        30 + rsi_change,
+    )
+
+    assert tracker.evaluate() is expected_vote
+
+
 def test_top_pullback_detects_high_rsi_with_declining_bias() -> None:
     tracker = TopPullback()
     tracker.update(75, 1)
@@ -97,3 +175,21 @@ def test_top_pullback_detects_high_rsi_with_declining_bias() -> None:
 
     tracker.update(69, 0)
     assert tracker.evaluate() is Vote.HOLD
+
+
+@pytest.mark.parametrize(
+    ("long_rsi", "current_bias", "expected_vote"),
+    [
+        (70, 0.99, Vote.SELL),
+        (69.99, 0.99, Vote.HOLD),
+        (70, 1.0, Vote.HOLD),
+    ],
+)
+def test_top_pullback_threshold_boundaries(
+    long_rsi: float, current_bias: float, expected_vote: Vote
+) -> None:
+    tracker = TopPullback()
+    tracker.update(70, 1)
+    tracker.update(long_rsi, current_bias)
+
+    assert tracker.evaluate() is expected_vote

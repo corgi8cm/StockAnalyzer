@@ -1,68 +1,86 @@
-import yaml
-import shioaji as sj
 import logging
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Dict, Any
 
-logger = logging.getLogger(__name__)
+import shioaji as sj
+import yaml
+
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 class ConfigLoader:
-    """Loads and manages application configuration."""
+    """Load and validate application configuration."""
     
     @staticmethod
-    def load_yaml(path: Path) -> Dict[str, Any]:
-        """Load configuration from YAML file.
-        
-        Parameters
-        ----------
-        path : Path
-            Path to YAML file.
-            
-        Returns
-        -------
-        Dict[str, Any]
-            Configuration dictionary.
+    def load_yaml(path: Path) -> dict[str, object]:
+        """Load a YAML mapping from ``path``.
+
+        Raises:
+            RuntimeError: If the file cannot be read or parsed.
+            ValueError: If the YAML root is not a mapping.
         """
         try:
             with path.open("r", encoding="utf-8") as file:
-                return yaml.load(file, yaml.SafeLoader)
-        except Exception as e:
-            raise RuntimeError(f"Failed to load config from {path}: {e}")
+                config = yaml.safe_load(file)
+        except (OSError, yaml.YAMLError) as exc:
+            raise RuntimeError(
+                f"Failed to load config from {path}: {exc}"
+            ) from exc
+        if not isinstance(config, Mapping):
+            raise ValueError(f"Configuration in {path} must be a YAML mapping.")
+        return dict(config)
     
     @staticmethod
-    def get_api_key(config_path: Path, key_name: str = "SecondKey") -> Dict[str, str]:
-        """Get API key configuration.
-        
-        Parameters
-        ----------
-        config_path : Path
-            Path to API key configuration file.
-        key_name : str
-            Name of the key configuration section.
-            
-        Returns
-        -------
-        Dict[str, str]
-            API key configuration.
-        """
+    def get_api_key(
+        config_path: Path,
+        key_name: str = "SecondKey",
+    ) -> dict[str, str]:
+        """Return and validate one API credential section."""
         config = ConfigLoader.load_yaml(config_path)
         if key_name not in config:
             raise ValueError(f"Key configuration '{key_name}' not found in {config_path}")
-        return config[key_name]
+        credentials = config[key_name]
+        if not isinstance(credentials, Mapping):
+            raise ValueError(
+                f"Key configuration '{key_name}' in {config_path} must be a mapping."
+            )
+        missing = {"api_key", "secret_key"}.difference(credentials)
+        if missing:
+            raise ValueError(
+                f"Key configuration '{key_name}' is missing: "
+                + ", ".join(sorted(missing))
+            )
+        if not all(
+            isinstance(credentials[field], str) and credentials[field].strip()
+            for field in ("api_key", "secret_key")
+        ):
+            raise ValueError(
+                f"Key configuration '{key_name}' must contain non-empty "
+                "api_key and secret_key strings."
+            )
+        return {
+            "api_key": credentials["api_key"],
+            "secret_key": credentials["secret_key"],
+        }
     
 
 class ApiManager:
-    def __init__(self):
+    """Manage the lifecycle of a Shioaji API session."""
+
+    def __init__(self) -> None:
         """Initialize API Manager."""
-        self.api: sj.Shioaji = None
+        self.api: sj.Shioaji | None = None
         self.config_loader = ConfigLoader()
-        self.account = None
+        self.accounts: object | None = None
         self.usage = None
         self.is_logged_in = False
 
-    def login(self, key_path: Path, key_name: str = "SecondKey") -> None:
-        """Login to Shioaji API using credentials from config file."""
+    def login(
+        self,
+        key_path: Path,
+        key_name: str = "SecondKey",
+    ) -> sj.Shioaji:
+        """Log in and return the active API client."""
         if self.is_logged_in:
             logger.debug("Already logged in to Shioaji API.")
             return self.api
@@ -81,10 +99,11 @@ class ApiManager:
             f"上限 {self.usage.limit_bytes / 1024 / 1024:.0f} MB / "
             f"剩餘 {self.usage.remaining_bytes / 1024 / 1024:.2f} MB"
         )
+        return self.api
 
     def logout(self) -> None:
         """Logout from Shioaji API."""
-        if self.api and self.is_logged_in:
+        if self.api is not None and self.is_logged_in:
             usage = self.api.usage()
             consumed_mb = usage.bytes / 1024 / 1024 - self.usage.bytes / 1024 / 1024
             logger.info(
@@ -98,6 +117,6 @@ class ApiManager:
             return
         logger.debug("Not logged in to Shioaji API, no action taken.")
 
-    def get_api(self) -> sj.Shioaji:
-        """Get the Shioaji API instance, ensuring login if not already done."""
+    def get_api(self) -> sj.Shioaji | None:
+        """Return the active API client, or ``None`` before login."""
         return self.api

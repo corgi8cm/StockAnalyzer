@@ -106,6 +106,54 @@ class HistoryPanel:
     tables: dict[tuple[str, str], ttk.Treeview]
 
 
+def _parse_field_value(
+    field: Field,
+    raw_value: str,
+) -> str | int | float | None:
+    """Parse a form value and validate field-specific constraints."""
+    value = raw_value.strip()
+    if not value:
+        if field.required:
+            raise ValueError(f"請填寫「{field.label}」。")
+        return None
+
+    if field.kind == "file" and not Path(value).is_file():
+        raise ValueError(f"「{field.label}」指定的檔案不存在：\n{value}")
+    if field.kind == "save" and not Path(value).parent.is_dir():
+        raise ValueError(
+            f"「{field.label}」的輸出資料夾不存在：\n{Path(value).parent}"
+        )
+    if field.kind in {"number", "decimal"}:
+        try:
+            number = int(value) if field.kind == "number" else float(value)
+        except ValueError as exc:
+            expected = "正整數" if field.kind == "number" else "數值"
+            raise ValueError(f"「{field.label}」必須是有效的{expected}。") from exc
+
+        if not math.isfinite(number):
+            raise ValueError(f"「{field.label}」必須是有限數值。")
+        if field.minimum is not None and number < field.minimum:
+            raise ValueError(f"「{field.label}」必須大於或等於 {field.minimum:g}。")
+        if field.maximum is not None and number > field.maximum:
+            raise ValueError(f"「{field.label}」必須小於或等於 {field.maximum:g}。")
+        if field.kind == "number" and number <= 0:
+            raise ValueError(f"「{field.label}」必須大於 0。")
+        if (
+            field.key == "drawdown_refill_trigger_ratio"
+            and number <= 0
+        ):
+            raise ValueError(f"「{field.label}」必須大於 0。")
+        return number
+    if field.kind == "date":
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError(
+                "日期格式無效，請以 YYYY-MM-DD 格式輸入有效日期。"
+            ) from exc
+    return value
+
+
 FORMS = (
     Form(
         title="基本面報表與股票清單",
@@ -322,7 +370,7 @@ class StockAnalyzerGUI:
         )
         content.bind(
             "<Configure>",
-            lambda _event: content_canvas.configure(
+            lambda _: content_canvas.configure(
                 scrollregion=content_canvas.bbox("all")
             ),
         )
@@ -579,89 +627,11 @@ class StockAnalyzerGUI:
             return
         values: dict[str, object] = {}
         for key, (field, variable) in self.fields[action].items():
-            value = variable.get().strip()
-            if not value and not field.required:
-                values[key] = None
-                continue
-            if not value:
-                messagebox.showerror("資料不完整", f"請填寫「{field.label}」。", parent=self.root)
+            try:
+                values[key] = _parse_field_value(field, variable.get())
+            except ValueError as error:
+                messagebox.showerror("輸入無效", str(error), parent=self.root)
                 return
-            if field.kind == "file" and not Path(value).is_file():
-                messagebox.showerror(
-                    "找不到檔案",
-                    f"「{field.label}」指定的檔案不存在：\n{value}",
-                    parent=self.root,
-                )
-                return
-            if field.kind == "save" and not Path(value).parent.is_dir():
-                messagebox.showerror(
-                    "輸出位置無效",
-                    f"輸出資料夾不存在：\n{Path(value).parent}",
-                    parent=self.root,
-                )
-                return
-            if field.kind in {"number", "decimal"}:
-                try:
-                    number = int(value) if field.kind == "number" else float(value)
-                except ValueError:
-                    messagebox.showerror(
-                        "數值無效",
-                        f"「{field.label}」必須是有效的"
-                        f"{'正整數' if field.kind == 'number' else '數值'}。",
-                        parent=self.root,
-                    )
-                    return
-                invalid = (
-                    not math.isfinite(number)
-                    or (
-                        field.minimum is not None
-                        and number < field.minimum
-                    )
-                    or (
-                        field.maximum is not None
-                        and number > field.maximum
-                    )
-                    or (
-                        field.minimum is None
-                        and field.kind == "number"
-                        and number <= 0
-                    )
-                    or (
-                        field.key == "drawdown_refill_trigger_ratio"
-                        and number <= 0
-                    )
-                )
-                if invalid:
-                    if field.minimum is not None and field.maximum is not None:
-                        constraint = (
-                            f"必須介於 {field.minimum:g} 與 "
-                            f"{field.maximum:g} 之間"
-                            + ("（含端點）。" if field.key != "drawdown_refill_trigger_ratio" else "（不含 0）。")
-                        )
-                    elif field.minimum is not None:
-                        constraint = f"必須大於或等於 {field.minimum:g}。"
-                    else:
-                        constraint = "必須大於 0。"
-                    messagebox.showerror(
-                        "數值無效",
-                        f"「{field.label}」{constraint}",
-                        parent=self.root,
-                    )
-                    return
-                values[key] = number
-            elif field.kind == "date":
-                try:
-                    datetime.strptime(value, "%Y-%m-%d")
-                except ValueError:
-                    messagebox.showerror(
-                        "日期格式無效",
-                        "請以 YYYY-MM-DD 格式輸入有效日期。",
-                        parent=self.root,
-                    )
-                    return
-                values[key] = value
-            else:
-                values[key] = value
 
         if action in self.strategy_vars:
             values["enabled_trackers"] = [
@@ -828,7 +798,7 @@ class StockAnalyzerGUI:
         )
         content.bind(
             "<Configure>",
-            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
+            lambda _: canvas.configure(scrollregion=canvas.bbox("all")),
         )
         canvas.bind(
             "<Configure>",

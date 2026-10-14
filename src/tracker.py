@@ -1,58 +1,62 @@
 import logging
-import logging.config
-import pdb
-from pathlib import Path
-from typing import Optional, List, Dict, Tuple
+from collections import Counter
+from collections.abc import Sequence
 from enum import Enum
+from typing import Protocol
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 class Vote(Enum):
+    """A normalized buy, sell, or no-action recommendation."""
+
     BUY = "buy"
     SELL = "sell"
     HOLD = "--"
 
     
-class Tracker:
+class Tracker(Protocol):
+    """Structural interface implemented by each buy/sell strategy."""
+
     def evaluate(self) -> Vote:
+        """Return the current strategy's vote."""
         ...
 
 
 class EvaluationVote:
     """Handles evaluation voting for stock analysis."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.trackers: list[Tracker] = []
-        self.vote: Dict[Vote, int] = {
+        self.vote: dict[Vote, int] = {
             Vote.BUY: 0,
             Vote.SELL: 0,
             Vote.HOLD: 0,
         }
 
-    def register(self, trackers: List[Tracker]) -> "EvaluationVote":
+    def register(self, trackers: Sequence[Tracker]) -> "EvaluationVote":
         """Add trackers to the evaluation vote."""
         self.trackers.extend(trackers)
         return self
 
     def evaluate(self) -> Vote:
-        """Evaluate all registered trackers and return their evaluations."""
+        """Evaluate current tracker votes without carrying counts across calls."""
+        counts: Counter[Vote] = Counter()
         for tracker in self.trackers:
             evaluation = tracker.evaluate()
-            if evaluation in self.vote:
-                self.vote[evaluation] += 1
+            if isinstance(evaluation, Vote):
+                counts[evaluation] += 1
             else:
-                logger.warning(f"Unknown evaluation: {evaluation}")
+                logger.warning("Unknown evaluation from %s: %r", tracker, evaluation)
 
-        # Determine the final evaluation based on the vote
+        self.vote = {vote: counts[vote] for vote in Vote}
         if self.vote[Vote.BUY] > self.vote[Vote.SELL]:
             return Vote.BUY
-        elif self.vote[Vote.SELL] > self.vote[Vote.BUY]:
+        if self.vote[Vote.SELL] > self.vote[Vote.BUY]:
             return Vote.SELL
-        else:
-            return Vote.HOLD
+        return Vote.HOLD
 
-    def erase(self):
+    def erase(self) -> None:
         """Reset the vote counts for a new evaluation."""
         self.vote = {key: 0 for key in self.vote}
 
@@ -60,22 +64,23 @@ class EvaluationVote:
 class DrawdownRefill(Tracker):
     """Detects drawdown refill patterns in stock prices."""
 
-    NAME = "Drawdown Refill"
+    NAME: str = "Drawdown Refill"
 
-    def __init__(self):
-        self.previous_buy_prices: float = None
-        self.close_prices_data: float = None
-        self.diff_ratio = 0.9
+    def __init__(self) -> None:
+        self.previous_buy_prices: float | None = None
+        self.close_prices_data: float | None = None
+        self.diff_ratio: float = 0.9
 
-    def update(self) -> int | None:
+    def update(self) -> float | None:
         if self.close_prices_data is None or self.previous_buy_prices is None:
             return None
-        if self.previous_buy_prices:
-            return str(round(
+        if self.previous_buy_prices == 0:
+            return None
+        return round(
                 (self.close_prices_data - self.previous_buy_prices)
                 / self.previous_buy_prices,
                 2,
-            ))
+            )
 
     def evaluate(self) -> Vote:
         """Get the previous buy price for the most recent stock."""
@@ -89,22 +94,22 @@ class DrawdownRefill(Tracker):
 class BottomRebound(Tracker):
     """Detects bottom rebound patterns in stock prices."""
 
-    NAME = "Bottom Rebound"
+    NAME: str = "Bottom Rebound"
 
-    def __init__(self):
-        self.long_rsi_data: float = None
+    def __init__(self) -> None:
+        self.long_rsi_data: float | None = None
 
-        self.current_bias: float = None
-        self.previous_bias: float = None
-        self.bias_diff: float = None
+        self.current_bias: float | None = None
+        self.previous_bias: float | None = None
+        self.bias_diff: float | None = None
 
-        self.current_close: float = None
-        self.previous_close: float = None
-        self.close_diff: float = None
+        self.current_close: float | None = None
+        self.previous_close: float | None = None
+        self.close_diff: float | None = None
 
-        self.current_rsi: float = None
-        self.previous_rsi: float = None
-        self.rsi_diff: float = None
+        self.current_rsi: float | None = None
+        self.previous_rsi: float | None = None
+        self.rsi_diff: float | None = None
 
         self.long_rsi_restriction: float = 30.0
         self.bias_diff_restriction: float = 0.0
@@ -113,7 +118,7 @@ class BottomRebound(Tracker):
 
         self.is_vip: bool = False
 
-    def set_vip(self, is_vip: bool):
+    def set_vip(self, is_vip: bool) -> None:
         """Set whether the stock is a VIP stock."""
         self.is_vip = is_vip
         if self.is_vip:
@@ -133,7 +138,7 @@ class BottomRebound(Tracker):
         bias: float,
         close: float,
         rsi: float
-    ) -> int | None:
+    ) -> None:
         self.long_rsi_data = long_rsi_data
 
         self.previous_bias = self.current_bias
@@ -165,21 +170,21 @@ class BottomRebound(Tracker):
 class TopPullback(Tracker):
     """Detects top pullback patterns in stock prices."""
 
-    NAME = "Top Pullback"
+    NAME: str = "Top Pullback"
 
-    def __init__(self):
-        self.long_rsi_data: float = None
+    def __init__(self) -> None:
+        self.long_rsi_data: float | None = None
         self.long_rsi_restriction: float = 70.0
 
-        self.current_bias: float = None
-        self.previous_bias: float = None
-        self.bias_diff: float = None
+        self.current_bias: float | None = None
+        self.previous_bias: float | None = None
+        self.bias_diff: float | None = None
 
     def update(
         self, 
         long_rsi_data: float, 
         bias: float,
-    ) -> int | None:
+    ) -> None:
         self.long_rsi_data = long_rsi_data
 
         self.previous_bias = self.current_bias

@@ -4,17 +4,17 @@ This module orchestrates the stock analysis workflow using cleaned architecture
 and design patterns (Strategy, Factory, Builder, etc.).
 """
 
-import os
 import datetime
 import html
 import json
 import logging
 import logging.config
 import math
+import os
+from pathlib import Path
+
 import pandas as pd
 import shioaji as sj
-import pdb
-from pathlib import Path
 from tqdm import tqdm
 
 from src.models import (
@@ -46,15 +46,17 @@ from src.tracker import (
     Vote,
 )
 
-APP_VERSION = "3.5.0"
+APP_VERSION = "3.5.1"
 
-# Setup logging
-logging_config_path = Path(__file__).parent.joinpath("logging_config.json")
-with logging_config_path.open("r", encoding="utf-8") as file:
-    logging_config = json.load(file)
-
-logging.config.dictConfig(logging_config)
 logger = logging.getLogger(__name__)
+
+
+def configure_logging(config_path: Path | None = None) -> None:
+    """Configure application logging from the JSON settings file."""
+    path = config_path or Path(__file__).with_name("logging_config.json")
+    with path.open("r", encoding="utf-8") as file:
+        logging_config = json.load(file)
+    logging.config.dictConfig(logging_config)
 
 
 def _validate_analysis_config(config: AnalysisConfig) -> None:
@@ -193,7 +195,6 @@ def _build_stock_analysis_series(
 
         if has_drawdown_refill and evaluation == Vote.BUY:
             drawdown_refill_tracker.previous_buy_prices = close_prices_data[column]
-        evaluation_vote.erase()
 
     return [
         pd.Series(values, name=(code, name, description))
@@ -201,77 +202,100 @@ def _build_stock_analysis_series(
     ]
 
 
+def _rows_by_stock_code(
+    frame: pd.DataFrame,
+    label: str,
+    expected_codes: set[str] | None = None,
+    expected_dates: set[object] | None = None,
+) -> tuple[dict[str, pd.Series], set[object]]:
+    """Index one analysis input by stock code and validate its shape."""
+    required_columns = {"code", "name"}
+    missing_columns = required_columns.difference(frame.columns)
+    if missing_columns:
+        raise ValueError(
+            f"{label} 缺少必要欄位：" + "、".join(sorted(missing_columns))
+        )
+
+    date_columns = set(frame.columns).difference(required_columns)
+    if not date_columns:
+        raise ValueError(f"{label} 沒有任何日期資料欄位。")
+    if expected_dates is not None and date_columns != expected_dates:
+        raise ValueError(f"{label} 的日期欄位與其他分析資料不一致。")
+
+    rows: dict[str, pd.Series] = {}
+    for _, row in frame.iterrows():
+        code = _format_stock_code(row["code"])
+        if code in rows:
+            raise ValueError(f"{label} 包含重複股票代號：{code}。")
+        rows[code] = row
+
+    if expected_codes is not None and rows.keys() != expected_codes:
+        missing = expected_codes.difference(rows)
+        unexpected = rows.keys() - expected_codes
+        details = []
+        if missing:
+            details.append("缺少 " + "、".join(sorted(missing)))
+        if unexpected:
+            details.append("多出 " + "、".join(sorted(unexpected)))
+        raise ValueError(f"{label} 股票代號不一致（{'；'.join(details)}）。")
+
+    return rows, date_columns
+
+
 def run_analyze(
     date: str,
-    df_fundamentals: pd.DataFrame,
-    df_close_prices: pd.DataFrame,
-    df_volume: pd.DataFrame,
-    df_short_rsi: pd.DataFrame,
     df_long_rsi: pd.DataFrame,
-    df_short_ma: pd.DataFrame,
-    df_long_ma: pd.DataFrame,
     df_short_bias: pd.DataFrame,
-    df_long_bias: pd.DataFrame,
-    df_increase_rate: pd.DataFrame,
+    df_close_prices: pd.DataFrame,
     df_vip: pd.DataFrame | None = None,
     config: AnalysisConfig | None = None,
     enabled_trackers: list[str] | None = None,
 ) -> None:
-    """Run final analysis and generate recommendations.
-    
-    Parameters
-    ----------
-    df_fundamentals : pd.DataFrame
-        Fundamentals data dataframe.
-    df_close_prices : pd.DataFrame
-        Close price data dataframe.
-    df_volume : pd.DataFrame
-        Volume data dataframe.
-    df_short_rsi : pd.DataFrame
-        Short-term RSI data dataframe.
-    df_long_rsi : pd.DataFrame
-        Long-term RSI data dataframe.
-    df_short_ma : pd.DataFrame
-        Short-term moving average data dataframe.
-    df_long_ma : pd.DataFrame
-        Long-term moving average data dataframe.
-    df_increase_rate : pd.DataFrame
-        Increase rate data dataframe.
-    df_vip : pd.DataFrame, optional
-        VIP stock list dataframe. If provided, stocks in this list will have 
-        less restrictive purchasing requirements
-    config : AnalysisConfig, optional
-        Custom indicator and drawdown settings. Defaults to AnalysisConfig values.
-    enabled_trackers : list[str], optional
-        Tracker names to include in voting. None enables all available trackers.
-    """
+    """Evaluate selected trackers and write analysis and signal reports."""
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     config = config or AnalysisConfig()
     _validate_analysis_config(config)
-    series_results = []
+    long_rsi_rows, date_columns = _rows_by_stock_code(
+        df_long_rsi, "長期 RSI"
+    )
+    short_bias_rows, _ = _rows_by_stock_code(
+        df_short_bias,
+        "短期 BIAS",
+        expected_codes=set(long_rsi_rows),
+        expected_dates=date_columns,
+    )
+    close_price_rows, _ = _rows_by_stock_code(
+        df_close_prices,
+        "收盤價",
+        expected_codes=set(long_rsi_rows),
+        expected_dates=date_columns,
+    )
+    if df_vip is not None:
+        if "code" not in df_vip.columns:
+            raise ValueError("VIP 股票清單缺少 code 欄位。")
+        vip_codes = {
+            _format_stock_code(code)
+            for code in df_vip["code"].dropna()
+        }
+    else:
+        vip_codes = set()
+
+    series_results: list[pd.Series] = []
     logger.info(
         "開始逐日評估 %s 檔股票的買賣訊號；VIP 條件=%s",
-        len(df_long_rsi),
+        len(long_rsi_rows),
         "套用於清單內股票" if df_vip is not None else "未使用",
     )
 
-    for long_rsi_row, short_bias_row, close_prices_row, increase_rate_row in zip(
-        df_long_rsi.iterrows(), 
-        df_short_bias.iterrows(),
-        df_close_prices.iterrows(),
-        df_increase_rate.iterrows(),
-    ):
-        is_vip = long_rsi_row[1]["code"] in df_vip["code"].values if df_vip is not None else False
-        _, long_rsi_data = long_rsi_row
-        _, short_bias_data = short_bias_row
-        _, close_prices_data = close_prices_row
-        _, increase_rate_data = increase_rate_row
+    for code, long_rsi_data in long_rsi_rows.items():
+        short_bias_data = short_bias_rows[code]
+        close_prices_data = close_price_rows[code]
         series_results.extend(
             _build_stock_analysis_series(
                 long_rsi_data,
                 short_bias_data,
                 close_prices_data,
-                is_vip=is_vip,
+                is_vip=code in vip_codes,
                 config=config,
                 enabled_trackers=enabled_trackers,
             )
@@ -967,9 +991,9 @@ def _launch_gui() -> None:
     ) -> None:
         codes = pd.read_excel(from_list)
         api_manager = ApiManager()
-        api_manager.login(Path(api_key), api_key_name)
+        api = api_manager.login(Path(api_key), api_key_name)
         try:
-            if not run_get_data(api_manager.get_api(), date, duration, codes):
+            if not run_get_data(api, date, duration, codes):
                 raise RuntimeError("沒有取得任何股票資料，因此未產生報表。")
         finally:
             api_manager.logout()
@@ -996,30 +1020,17 @@ def _launch_gui() -> None:
         vip_data = (
             pd.read_excel(vip, sheet_name="Fundamentals") if vip else None
         )
-        fundamentals = pd.read_excel(stock_data, sheet_name="Fundamentals")
         close_prices = pd.read_excel(stock_data, sheet_name="Close Prices")
-        volume = pd.read_excel(stock_data, sheet_name="Volume")
-        short_rsi = pd.read_excel(calculate_report, sheet_name="Short Term RSI")
         long_rsi = pd.read_excel(calculate_report, sheet_name="Long Term RSI")
         short_bias = pd.read_excel(
             calculate_report, sheet_name="Short Bias Ratios"
         )
-        increase_rate = pd.read_excel(
-            calculate_report, sheet_name="Increase Rate"
-        )
         date_str = os.path.basename(stock_data).split("_")[0]
         run_analyze(
             date_str,
-            fundamentals,
-            close_prices,
-            volume,
-            short_rsi,
             long_rsi,
-            None,
-            None,
             short_bias,
-            None,
-            increase_rate,
+            close_prices,
             vip_data,
             config=config,
             enabled_trackers=enabled_trackers,
@@ -1124,6 +1135,7 @@ def _launch_gui() -> None:
 
 def main() -> None:
     """Open the desktop GUI."""
+    configure_logging()
     _launch_gui()
 
 

@@ -196,6 +196,22 @@ def test_get_kbars_keeps_first_seen_close_when_api_changes_history(
     assert later_result.Volume == [25]
 
 
+def test_preserve_first_seen_closes_rejects_mismatched_series_lengths(
+    tmp_path: Path,
+) -> None:
+    retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
+    kbars = KbarsData(
+        Close=[100, 101],
+        Volume=[10, 11],
+        ts=[pd.Timestamp("2024-01-05").value],
+    )
+
+    with pytest.raises(ValueError, match="Close and timestamp counts do not match"):
+        retriever._preserve_first_seen_closes("2330", kbars)
+
+    assert not (tmp_path / "prices.sqlite3").exists()
+
+
 def test_get_kbars_seeds_cache_from_existing_stock_data_reports(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

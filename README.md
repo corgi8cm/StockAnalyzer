@@ -1,18 +1,20 @@
 # StockAnalyzer
 
-一個基於 Shioaji API 的臺灣股票分析工具，通過 RSI 技術指標識別潛在的黃金交叉買進訊號。
+一個基於 Shioaji API 的臺灣股票分析工具，提供基本面篩選、技術指標分析、多策略買賣訊號及交易摘要。
 
 ## 功能特性
 
 - 🔓 自動登入 Shioaji API
 - 📊 批量更新股票 K 線數據
 - 📈 計算 RSI（相對強弱指標）
-- 🎯 識別黃金交叉信號
+- 🎯 可調整 RSI、MA 及各 Tracker 的策略參數
+- ✅ 可選擇啟用 Drawdown Refill、Bottom Rebound、Top Pullback
+- 📉 匯出買賣訊號圖表及交易摘要
 - 📝 結構化日誌記錄
 
 ## 系統要求
 
-- Python 3.8+
+- Python 3.10+
 - 有效的 Shioaji API 認證
 
 ## 安裝步驟
@@ -43,54 +45,47 @@
 
 ## 使用方法
 
-本程式透過桌面 GUI 操作，不再提供命令列子指令。直接執行主程式會開啟 GUI，版本資訊顯示於視窗標題區。「基本面報表與股票清單」可一次選取三份財報，產生完整基本面報表及依條件篩選後的股票清單，並可指定最多保留的檔數與兩份輸出檔案；「完整分析流程」頁面會說明計算指標、參數及買賣條件，執行紀錄會逐步顯示下載、計算項目與實際使用參數。買入條件包含回撤至前次買入價 90% 以下或底部反彈訊號；賣出條件為長期 RSI 至少 70 且 BIAS 下降，VIP 清單會放寬底部反彈 RSI 門檻。「買賣紀錄查詢」可載入分析結果活頁簿，左側買入紀錄與右側賣出紀錄分別以每支股票一個表格顯示最新一段連續訊號（忽略無訊號日期）及各訊號日期的收盤價；沒有買賣訊號的股票不會顯示：
+本程式透過桌面 GUI 操作。直接執行主程式會開啟 GUI，版本資訊顯示於視窗標題區。「基本面報表與股票清單」可選取三份財報並指定輸出位置；「完整分析流程」可調整指標與策略參數，並選擇要啟用的 Tracker。「買賣紀錄查詢」會載入分析結果活頁簿，依股票分組顯示全部 BUY 與 SELL 訊號及訊號日收盤價、相對最新有效收盤價的變化百分比；變化為正數顯示紅色，負數顯示綠色：
 ```bash
 python main.py
 ```
 
-完整流程會在目前工作資料夾依序產生 `{日期}_stock_data.xlsx`、`{日期}_calculate_report.xlsx` 和 `{日期}_analyze_result.xlsx`。若中途失敗，後續步驟不會繼續執行。
+完整流程會在目前工作資料夾依序產生 `{日期}_stock_data.xlsx`、`{日期}_calculate_report.xlsx` 和 `{日期}_analyze_result.xlsx`；分析結果另包含有訊號股票的 HTML 圖表報告。若中途失敗，後續步驟不會繼續執行。
 
 股票資料下載需要有效的 Shioaji API 憑證。GUI 可選取 API YAML 檔案及憑證區段名稱（預設為 `SecondKey`，可依 YAML 內容調整）。
 
 ### 執行測試
 
-安裝開發依賴並執行 pytest：
+安裝依賴並執行 pytest：
 ```bash
-pip install -r requirements-dev.txt
+pip install -r requirements.txt
 python -m pytest
 ```
 
 ### 程式流程
 
-1. **登入** - 使用 API 認證登入 Shioaji
-2. **取得股票代碼** - 從臺灣證交所網站抓取上市股票代碼
-3. **篩選股票** - 僅保留 4 碼股票代碼（上市股票）
-4. **更新 K 線** - 獲取最近 20 天的 K 線數據
-5. **計算 RSI** - 計算長期（14 天）和短期（6 天）RSI
-6. **分析信號** - 識別潛在黃金交叉且 RSI 在目標範圍內的股票
-
-## 篩選條件
-
-程式會自動篩選滿足以下條件的股票：
-
-- 股票代碼為 4 碼
-- 近期出現黃金交叉（短期 RSI 向上穿越長期 RSI）
-- 短期 RSI > 30 且 < 50
-- 長期 RSI > 30 且 < 50
+1. **登入與下載** - 使用 API 認證登入 Shioaji，下載分析所需的歷史資料
+2. **計算指標** - 依照 GUI 輸入的週期計算 RSI、MA、BIAS、量能及漲勢資料
+3. **執行策略** - 僅評估本次勾選的 Tracker，並套用各策略參數
+4. **產生報表** - 輸出 Excel 分析結果、訊號歷史圖表及交易摘要
 
 ## 專案結構
 
 ```
 StockAnalyzer/
-├── main.py                 # 主程式入口
+├── main.py                 # 工作流程組裝與 GUI 啟動入口
 ├── logging_config.json     # 日誌設定
-├── api_key.yaml           # API 認證（不上傳到 Git）
-├── README.md              # 本檔案
+├── requirements.txt        # 執行與測試依賴
+├── tests/                  # 單元與流程回歸測試
 └── src/
-    ├── __init__.py
-    ├── parser.py          # RSI 指標計算
-    ├── retriever.py       # K 線數據獲取
-    └── utils.py           # 輔助函數
+    ├── api.py              # 憑證載入與 Shioaji 生命週期
+    ├── data_processor.py   # CSV、日期及股票清單工具
+    ├── gui.py              # Tkinter 介面與輸入驗證
+    ├── models.py           # 設定與資料模型
+    ├── parser.py           # RSI、MA、BIAS、量能與漲勢分析
+    ├── report_generator.py # Excel 報表建構
+    ├── retriever.py        # K 線下載與價格快取
+    └── tracker.py          # 買賣策略與投票
 ```
 
 ## 輸出日誌
@@ -124,14 +119,11 @@ StockAnalyzer/
 
 ## 常見問題
 
-**Q: 為什麼看到亂碼？**  
+**Q: 為什麼看到亂碼？**
 A: 確保檔案編碼設定為 UTF-8，並檢查 `logging_config.json` 中的 encoding 設定。
 
-**Q: 如何調整 RSI 計算期間？**  
-A: 修改 `main.py` 中的 `RetrieveOrder` 參數：
-   - `long_term_range` - 長期 RSI 週期（預設 14）
-   - `short_term_range` - 短期 RSI 週期（預設 6）
-   - `max_update_range` - 向後回溯天數（預設 20）
+**Q: 如何調整指標與策略參數？**
+A: 在 GUI 的「完整分析流程」分頁修改參數；預設值會從 `AnalysisConfig` 讀取。策略勾選框可控制本次分析啟用哪些 Tracker。
 
 ## 授權
 

@@ -1,16 +1,16 @@
 """Data processing utilities for stock analysis."""
 
 import logging
-import numpy as np
+from collections.abc import Callable, Sequence
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
 import pandas as pd
 import requests
-from pathlib import Path
-from typing import List, Callable
-from datetime import date, timedelta
 
 from src.models import StockCode
 
-logger = logging.getLogger(__name__)
+logger: logging.Logger = logging.getLogger(__name__)
 
 
 class CSVReader:
@@ -55,37 +55,34 @@ class NumericConverter:
         pd.Series
             Numeric series.
         """
-        return pd.to_numeric(
+        numeric = pd.to_numeric(
             series.astype(str)
             .str.replace(",", "", regex=False)
             .str.replace("--", "0", regex=False),
             errors="coerce",
-        ).fillna(0)
+        )
+        return numeric.replace([float("inf"), float("-inf")], 0).fillna(0)
 
 
 class StockCodeFetcher:
     """Fetches stock codes from online sources."""
     
     @staticmethod
-    def fetch_from_url(url: str) -> List[StockCode]:
-        """Fetch stock codes from URL.
-        
-        Parameters
-        ----------
-        url : str
-            URL to fetch data from.
-            
-        Returns
-        -------
-        List[StockCode]
-            List of stock codes.
-        """
-        response = requests.get(url)
-        datas = response.json()
-        return [
-            StockCode(code=data[0], name=data[1])
-            for data in datas["tables"][8]["data"]
-        ]
+    def fetch_from_url(url: str) -> list[StockCode]:
+        """Fetch and parse stock codes from the exchange's JSON endpoint."""
+        response = requests.get(url, timeout=15)
+        response.raise_for_status()
+        try:
+            rows = response.json()["tables"][8]["data"]
+            return [
+                StockCode(code=str(row[0]), name=str(row[1]))
+                for row in rows
+                if len(row) >= 2
+            ]
+        except (KeyError, IndexError, TypeError, ValueError) as exc:
+            raise ValueError(
+                f"Stock-code response from {url} has an unexpected format."
+            ) from exc
 
 
 class DateCalculator:
@@ -107,6 +104,8 @@ class DateCalculator:
         date
             The date n workdays before start_date.
         """
+        if n < 0:
+            raise ValueError("Number of workdays must be non-negative.")
         current = start_date
         while n > 0:
             current -= timedelta(days=1)
@@ -115,9 +114,12 @@ class DateCalculator:
         return current
     
     @staticmethod
-    def get_workdays(start_date: date, n: int) -> List[date]:
+    def get_workdays(start_date: date, n: int) -> list[date]:
+        """Return ``start_date`` followed by the preceding ``n`` weekdays."""
+        if n < 0:
+            raise ValueError("Number of workdays must be non-negative.")
         days = [start_date]
-        for d in range(n):
+        for _ in range(n):
             days.append(DateCalculator.get_workdays_before(days[-1], 1))
         return days
     
@@ -135,15 +137,14 @@ class DateCalculator:
         str
             Date string in format YYYY-MM-DD.
         """
-        from datetime import datetime
         return datetime.fromtimestamp(timestamp / 1e9).strftime('%Y-%m-%d')
 
 
 class StockFilter:
     """Filter stocks based on criteria (Strategy Pattern)."""
 
-    def __init__(self):
-        self.logics: List[Callable[[StockCode], bool]] = []
+    def __init__(self) -> None:
+        self.logics: list[Callable[[StockCode], bool]] = []
 
     def register_logic(self, logic: Callable[[StockCode], bool]) -> None:
         """Register a filtering logic.
@@ -155,22 +156,10 @@ class StockFilter:
         """
         self.logics.append(logic)
 
-    def filter(self, codes: List[StockCode]) -> List[StockCode]:
-        """Filter codes based on registered logics.
-        
-        Parameters
-        ----------
-        codes : List[StockCode]
-            The list of StockCode objects to filter.
-        
-        Returns
-        -------
-        List[StockCode]
-            The filtered list of StockCode objects.
-        """
-        filtered = []
-        for logic in self.logics:
-            for c in codes:
-                if logic(c):
-                    filtered.append(c)
-        return filtered
+    def filter(self, codes: Sequence[StockCode]) -> list[StockCode]:
+        """Keep each stock matching at least one registered predicate once."""
+        return [
+            code
+            for code in codes
+            if self.logics and any(logic(code) for logic in self.logics)
+        ]

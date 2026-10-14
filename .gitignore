@@ -1,11 +1,15 @@
 Sinopac.pfx
+*.pfx
 
 venv
-
+.venv/
 __pycache__
+.pytest_cache/
 config.yaml
+api_key.yaml
 .vscode
 *.xlsx
 *.log
 .stock_close_cache.sqlite3
 *.html
+repomix-output.xml

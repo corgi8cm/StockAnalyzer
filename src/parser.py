@@ -1,19 +1,11 @@
 """Stock analysis parsers using Strategy Pattern."""
 
-import logging
-import pdb
+import datetime as dt
+from collections.abc import Sequence
+
 import pandas as pd
 
-from abc import ABC, abstractmethod
-from typing import List, Dict, Optional, Tuple
-from datetime import datetime
-import datetime as dt
-
-from shioaji.data import Kbars
 from src.retriever import Retriever
-from src.data_processor import DateCalculator
-
-logger = logging.getLogger(__name__)
 
 
 class RSIAnalyzer:
@@ -32,9 +24,9 @@ class RSIAnalyzer:
           (Golden Cross) + RSI > 50, it may indicate a strong uptrend.
     """
     
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize RSI Analyzer."""
-        self.close_prices: pd.DataFrame = None
+        self.close_prices: pd.DataFrame | None = None
 
     def set_close_prices(self, close_prices: pd.DataFrame) -> None:
         """Set close price data for RSI analysis."""
@@ -45,18 +37,24 @@ class RSIAnalyzer:
         long_term_range: int,
         short_term_range: int,
         duration: int,
-    ) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    ) -> tuple[pd.DataFrame, pd.DataFrame]:
         """Update RSI analysis for all stocks and return the history as a DataFrame.
         
         Returns
         -------
-        Tuple[pd.DataFrame, pd.DataFrame]
+        tuple[pd.DataFrame, pd.DataFrame]
             Long and short flattened RSI history records including code and name.
         """
-        header = self.close_prices.columns.tolist()
-        short_rsis: List[pd.Series] = []
-        long_rsis: List[pd.Series] = []
-        for close_prices in self.close_prices.values:
+        if self.close_prices is None:
+            raise ValueError("Close prices must be set before building RSI.")
+        if min(long_term_range, short_term_range, duration) <= 0:
+            raise ValueError("RSI periods and history duration must be positive.")
+
+        close_frame = self.close_prices
+        header = close_frame.columns.tolist()
+        short_rsis: list[pd.Series] = []
+        long_rsis: list[pd.Series] = []
+        for close_prices in close_frame.values:
             short_rsis.append(
                 self.calculate_rsi(
                     header,
@@ -74,14 +72,14 @@ class RSIAnalyzer:
                 )
             )
             
-        df_short_rsi = pd.DataFrame(short_rsis, index=self.close_prices.index)
-        df_long_rsi = pd.DataFrame(long_rsis, index=self.close_prices.index)
+        df_short_rsi = pd.DataFrame(short_rsis, index=close_frame.index)
+        df_long_rsi = pd.DataFrame(long_rsis, index=close_frame.index)
         return df_long_rsi, df_short_rsi
 
     def calculate_rsi(
         self,
-        header: List[str],
-        close_prices: List[float],
+        header: Sequence[str],
+        close_prices: Sequence[float],
         term_range: int,
         duration: int,
     ) -> pd.Series:
@@ -90,9 +88,9 @@ class RSIAnalyzer:
 
         Parameters
         ----------
-        header : List[str]
+        header : Sequence[str]
             List of column headers corresponding to close_prices.
-        close_prices : List[float]
+        close_prices : Sequence[float]
             List of closing prices for the stock.
         term_range : int
             The term range for RSI calculation (e.g., 14 days).
@@ -113,12 +111,12 @@ class RSIAnalyzer:
         return rsi_series
 
     @staticmethod
-    def _compute_rsi(closes: List[float]) -> float:
+    def _compute_rsi(closes: Sequence[float]) -> float:
         """Compute RSI from a list of closing prices.
         
         Parameters
         ----------
-        closes : List[float]
+        closes : Sequence[float]
             List of closing prices.
             
         Returns
@@ -149,9 +147,9 @@ class MovingAverageAnalyzer:
     Moving Average Analyzer.
     """
     
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize Moving Average Analyzer."""
-        self.close_prices: pd.DataFrame = None
+        self.close_prices: pd.DataFrame | None = None
 
     def set_close_prices(self, close_prices: pd.DataFrame) -> None:
         """Set close price data for Moving Average analysis."""
@@ -176,9 +174,15 @@ class MovingAverageAnalyzer:
         pd.DataFrame
             DataFrame of moving averages, indexed by stock code, with dates as columns.
         """
-        header = self.close_prices.columns.tolist()
-        ma_data: List[pd.Series] = []
-        for close_prices in self.close_prices.values:
+        if self.close_prices is None:
+            raise ValueError("Close prices must be set before building averages.")
+        if window_days <= 0 or history_days <= 0:
+            raise ValueError("Moving-average periods must be positive.")
+
+        close_frame = self.close_prices
+        header = close_frame.columns.tolist()
+        ma_data: list[pd.Series] = []
+        for close_prices in close_frame.values:
             ma_series = self.calculate_moving_average(
                 header,
                 close_prices,
@@ -187,13 +191,13 @@ class MovingAverageAnalyzer:
             )
             ma_data.append(ma_series)
         
-        df_ma = pd.DataFrame(ma_data, index=self.close_prices.index)
+        df_ma = pd.DataFrame(ma_data, index=close_frame.index)
         return df_ma
     
     def calculate_moving_average(
         self,
-        header: List[str],
-        close_prices: List[float],
+        header: Sequence[str],
+        close_prices: Sequence[float],
         window_days: int,
         history_days: int = 14
     ) -> pd.Series:
@@ -201,9 +205,9 @@ class MovingAverageAnalyzer:
         
         Parameters
         ----------
-        header : List[str]
+        header : Sequence[str]
             Column names for the DataFrame.
-        close_prices : List[float]
+        close_prices : Sequence[float]
             List of closing prices.
         window_days : int
             The window size for moving average calculation.
@@ -232,10 +236,10 @@ class MovingAverageAnalyzer:
 class BiasAnalyzer:
     """BIAS (Bias Ratio) Analyzer."""
     
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize BIAS Analyzer."""
-        self.close_prices: pd.DataFrame = None
-        self.day_avg: pd.DataFrame = None
+        self.close_prices: pd.DataFrame | None = None
+        self.day_avg: pd.DataFrame | None = None
 
     def set_close_prices(self, close_prices: pd.DataFrame) -> "BiasAnalyzer":
         """Set close price data for BIAS analysis."""
@@ -257,31 +261,37 @@ class BiasAnalyzer:
         """
         if self.close_prices is None or self.day_avg is None:
             raise ValueError("Close prices and day averages must be set before building BIAS ratios.")
-        
-        bias_data: List[pd.Series] = []
-        header = self.close_prices.columns.tolist()
-        for close_prices, day_avg in zip(self.close_prices.values, self.day_avg.values):
+        close_frame = self.close_prices
+        average_frame = self.day_avg
+        if not close_frame.index.equals(average_frame.index):
+            raise ValueError("Close prices and day-average stock indexes differ.")
+        if not close_frame.columns.equals(average_frame.columns):
+            raise ValueError("Close prices and day-average columns differ.")
+
+        bias_data: list[pd.Series] = []
+        header = close_frame.columns.tolist()
+        for close_prices, day_avg in zip(close_frame.values, average_frame.values):
             bias_series = self.calculate_bias_ratio(close_prices, day_avg, header)
             bias_data.append(bias_series)
         
-        df_bias = pd.DataFrame(bias_data, index=self.close_prices.index)
+        df_bias = pd.DataFrame(bias_data, index=close_frame.index)
         return df_bias
     
     def calculate_bias_ratio(
         self,
-        close_prices: List[float],
-        day_avg: List[float],
-        header: List[str]
+        close_prices: Sequence[float],
+        day_avg: Sequence[float],
+        header: Sequence[str],
     ) -> pd.Series:
         """Calculate BIAS ratio for a single stock.
         
         Parameters
         ----------
-        close_prices : List[float]
+        close_prices : Sequence[float]
             List of closing prices.
-        day_avg : List[float]
+        day_avg : Sequence[float]
             List of daily averages.
-        header : List[str]
+        header : Sequence[str]
             Column names for the DataFrame.
 
         Returns
@@ -307,10 +317,10 @@ class BiasAnalyzer:
 class VolumeAnalyzer:
     """Volume trend analyzer."""
     
-    def __init__(self, retriever: Retriever):
+    def __init__(self, retriever: Retriever) -> None:
         """Initialize Volume Analyzer."""
         self.retriever = retriever
-        self.volume_ratios: Dict[str, float] = {}
+        self.volume_ratios: dict[str, float] = {}
 
     def analyze(
         self,
@@ -318,7 +328,7 @@ class VolumeAnalyzer:
         long_term_range: int,
         short_term_range: int,
         end_date: dt.date | None = None,
-    ) -> Optional[float]:
+    ) -> float | None:
         """Analyze volume trend.
         
         Parameters
@@ -334,7 +344,7 @@ class VolumeAnalyzer:
             
         Returns
         -------
-        Optional[float]
+        float | None
             Volume ratio or None if not available.
         """
         end_date = end_date or dt.date.today()
@@ -360,9 +370,9 @@ class VolumeAnalyzer:
 class IncreaseRateAnalyzer:
     """Increase Rate Analyzer."""
     
-    def __init__(self):
+    def __init__(self) -> None:
         """Initialize Increase Rate Analyzer."""
-        self.close_prices: pd.DataFrame = None
+        self.close_prices: pd.DataFrame | None = None
 
     def set_close_prices(self, close_prices: pd.DataFrame) -> "IncreaseRateAnalyzer":
         """Set close price data for increase rate analysis."""
@@ -385,28 +395,31 @@ class IncreaseRateAnalyzer:
         if self.close_prices is None:
             raise ValueError("Close prices must be set before building increase rates.")
         
-        increase_rate_data: List[pd.Series] = []
-        header = self.close_prices.columns.tolist()
-        for close_prices in self.close_prices.values:
+        if duration <= 0:
+            raise ValueError("Increase-rate duration must be positive.")
+        close_frame = self.close_prices
+        increase_rate_data: list[pd.Series] = []
+        header = close_frame.columns.tolist()
+        for close_prices in close_frame.values:
             increase_rate_series = self.calculate_increase_rate(close_prices, header, duration)
             increase_rate_data.append(increase_rate_series)
         
-        df_increase_rate = pd.DataFrame(increase_rate_data, index=self.close_prices.index)
+        df_increase_rate = pd.DataFrame(increase_rate_data, index=close_frame.index)
         return df_increase_rate
 
     def calculate_increase_rate(
         self,
-        close_prices: List[float],
-        header: List[str],
+        close_prices: Sequence[float],
+        header: Sequence[str],
         duration: int
     ) -> pd.Series:
         """Calculate increase rate for a single stock.
         
         Parameters
         ----------
-        close_prices : List[float]
+        close_prices : Sequence[float]
             List of closing prices.
-        header : List[str]
+        header : Sequence[str]
             Column names for the DataFrame.
         duration : int
             The number of days to calculate the increase rate over.
