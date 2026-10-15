@@ -2,10 +2,66 @@ import queue
 from pathlib import Path
 from unittest.mock import Mock
 
+import pandas as pd
 import pytest
 
 from src import gui as gui_module
-from src.gui import Field, StockAnalyzerGUI, _parse_field_value
+from src.gui import (
+    Field,
+    FORMS,
+    StockAnalyzerGUI,
+    TRACKER_PARAMETER_FIELDS,
+    _parse_field_value,
+    _write_trade_history_report,
+)
+from src.models import TradeSignal
+
+
+def test_analysis_form_exposes_three_independent_actions() -> None:
+    form = next(form for form in FORMS if form.action == "full_analysis")
+
+    assert [(action, label) for action, label, _ in form.actions] == [
+        ("download_data", "下載"),
+        ("calculate", "計算"),
+        ("analyze", "分析"),
+    ]
+    fields_by_action = {
+        action: set(field_keys) for action, _, field_keys in form.actions
+    }
+    available_fields = {field.key for field in form.fields} | {
+        field.key
+        for tracker_fields in TRACKER_PARAMETER_FIELDS.values()
+        for field in tracker_fields
+    }
+    assert all(
+        action_fields <= available_fields
+        for action_fields in fields_by_action.values()
+    )
+    assert fields_by_action["download_data"] == {
+        "from_list",
+        "date",
+        "data_duration",
+        "api_key",
+        "api_key_name",
+    }
+    assert fields_by_action["calculate"] == {
+        "date",
+        "calculate_duration",
+        "rsi_short_term_range",
+        "rsi_long_term_range",
+        "ma_short_term_range",
+    }
+    assert fields_by_action["analyze"] == {
+        "date",
+        "vip",
+        "drawdown_refill_trigger_ratio",
+        "bottom_rebound_rsi_limit",
+        "bottom_rebound_vip_rsi_limit",
+        "bottom_rebound_bias_change_min",
+        "bottom_rebound_price_change_min",
+        "bottom_rebound_rsi_change_min",
+        "top_pullback_rsi_limit",
+    }
 
 
 def test_parse_field_value_checks_numeric_bounds() -> None:
@@ -95,6 +151,56 @@ def test_run_history_reports_result_to_message_queue(
     handler.assert_called_once_with("analysis.xlsx")
 
 
+def test_write_trade_history_report_creates_buy_and_sell_sheets(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "history.xlsx"
+    signals = [
+        TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5),
+        TradeSignal("2317", "Hon Hai", "SELL", "2026-10-14", 200, -1.25),
+    ]
+
+    _write_trade_history_report(output, signals)
+
+    with pd.ExcelFile(output) as workbook:
+        assert workbook.sheet_names == ["買入訊號", "賣出訊號"]
+        buys = pd.read_excel(workbook, sheet_name="買入訊號")
+        sells = pd.read_excel(workbook, sheet_name="賣出訊號")
+    assert buys.to_dict(orient="records") == [
+        {
+            "訊號日期": "2026-10-13",
+            "股票代碼": 2330,
+            "股票名稱": "TSMC",
+            "訊號": "BUY",
+            "當日收盤價": 1000,
+            "相對最新收盤漲跌幅": 2.5,
+        }
+    ]
+    assert sells.to_dict(orient="records") == [
+        {
+            "訊號日期": "2026-10-14",
+            "股票代碼": 2317,
+            "股票名稱": "Hon Hai",
+            "訊號": "SELL",
+            "當日收盤價": 200,
+            "相對最新收盤漲跌幅": -1.25,
+        }
+    ]
+
+
+def test_write_trade_history_report_keeps_headers_when_no_signals(
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "empty_history.xlsx"
+
+    _write_trade_history_report(output, [])
+
+    with pd.ExcelFile(output) as workbook:
+        assert workbook.sheet_names == ["買入訊號", "賣出訊號"]
+        assert pd.read_excel(workbook, sheet_name="買入訊號").empty
+        assert pd.read_excel(workbook, sheet_name="賣出訊號").empty
+
+
 def test_start_dispatches_parsed_values_and_selected_trackers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -170,6 +276,8 @@ def test_drain_messages_finishes_workflow_and_notifies_user(
     app.messages.put(message)
     app.status_var = Mock()
     app.run_buttons = [Mock()]
+    app.history_signals = []
+    app.export_history_button = Mock()
     app.log_widget = Mock()
     notify = Mock()
     monkeypatch.setattr(gui_module.messagebox, dialog, notify)
@@ -181,3 +289,98 @@ def test_drain_messages_finishes_workflow_and_notifies_user(
     app.run_buttons[0].configure.assert_called_once_with(state=gui_module.tk.NORMAL)
     notify.assert_called_once()
     app.root.after.assert_called_once_with(100, app._drain_messages)
+
+
+def test_history_success_retains_signals_and_enables_export(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    signal = TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5)
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.root = Mock()
+    app.messages = queue.Queue()
+    app.messages.put(("history_success", [signal]))
+    app.status_var = Mock()
+    app.run_buttons = [Mock()]
+    app.history_signals = None
+    app.export_history_button = Mock()
+    app.log_widget = Mock()
+    app.closed_history = Mock()
+    app.open_history = Mock()
+    populate = Mock()
+    notify = Mock()
+    monkeypatch.setattr(
+        StockAnalyzerGUI, "_populate_trade_history", populate
+    )
+    monkeypatch.setattr(gui_module.messagebox, "showinfo", notify)
+
+    app._drain_messages()
+
+    assert app.history_signals == [signal]
+    app.export_history_button.configure.assert_called_with(
+        state=gui_module.tk.NORMAL
+    )
+    populate.assert_called_once_with(
+        app.closed_history, app.open_history, [signal]
+    )
+    notify.assert_called_once()
+
+
+def test_export_history_starts_background_excel_export(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    output = tmp_path / "history.xlsx"
+    monkeypatch.setattr(
+        gui_module.filedialog,
+        "asksaveasfilename",
+        Mock(return_value=str(output)),
+    )
+    threads: list[object] = []
+
+    class ThreadSpy:
+        def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool) -> None:
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+            self.started = False
+            threads.append(self)
+
+        def start(self) -> None:
+            self.started = True
+
+    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
+    signal = TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5)
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.running = False
+    app.history_signals = [signal]
+    app.status_var = Mock()
+    app.run_buttons = [Mock()]
+    app.messages = queue.Queue()
+
+    app._export_history()
+
+    assert app.running is True
+    assert threads[0].started is True
+    assert threads[0].daemon is True
+    assert threads[0].args == (output, [signal])
+    assert app.messages.get_nowait() == (
+        "log",
+        f"輸出買賣紀錄整理結果：{output}",
+    )
+
+
+def test_run_history_export_reports_saved_file(
+    tmp_path: Path,
+) -> None:
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.messages = queue.Queue()
+    output = tmp_path / "history.xlsx"
+    signal = TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5)
+
+    app._run_history_export(output, [signal])
+
+    assert output.is_file()
+    assert app.messages.get_nowait() == (
+        "history_export_success",
+        str(output),
+    )

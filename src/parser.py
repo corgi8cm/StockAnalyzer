@@ -265,12 +265,17 @@ class BiasAnalyzer:
         average_frame = self.day_avg
         if not close_frame.index.equals(average_frame.index):
             raise ValueError("Close prices and day-average stock indexes differ.")
-        if not close_frame.columns.equals(average_frame.columns):
-            raise ValueError("Close prices and day-average columns differ.")
+        if not average_frame.columns.isin(close_frame.columns).all():
+            raise ValueError(
+                "Day-average columns must be present in close-price columns."
+            )
 
         bias_data: list[pd.Series] = []
-        header = close_frame.columns.tolist()
-        for close_prices, day_avg in zip(close_frame.values, average_frame.values):
+        aligned_close_frame = close_frame.loc[:, average_frame.columns]
+        header = aligned_close_frame.columns.tolist()
+        for close_prices, day_avg in zip(
+            aligned_close_frame.values, average_frame.values
+        ):
             bias_series = self.calculate_bias_ratio(close_prices, day_avg, header)
             bias_data.append(bias_series)
         

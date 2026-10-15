@@ -242,6 +242,32 @@ def _rows_by_stock_code(
     return rows, date_columns
 
 
+def _align_close_prices_to_analysis_dates(
+    close_prices: pd.DataFrame,
+    analysis_dates: list[object],
+) -> pd.DataFrame:
+    """Keep only close-price dates present in the technical analysis report."""
+    required_columns = {"code", "name"}
+    missing_columns = required_columns.difference(close_prices.columns)
+    if missing_columns:
+        raise ValueError(
+            "收盤價缺少必要欄位：" + "、".join(sorted(missing_columns))
+        )
+
+    missing_dates = [
+        date_column
+        for date_column in analysis_dates
+        if date_column not in close_prices.columns
+    ]
+    if missing_dates:
+        raise ValueError(
+            "收盤價缺少分析期間日期欄位："
+            + "、".join(str(date_column) for date_column in missing_dates)
+        )
+
+    return close_prices.loc[:, ["code", "name", *analysis_dates]]
+
+
 def run_analyze(
     date: str,
     df_long_rsi: pd.DataFrame,
@@ -606,7 +632,7 @@ def summarize_analyze_report(
 def summarize_analyze_signals(
     analyze_data_file: str | Path,
 ) -> list[TradeSignal]:
-    """Return every BUY and SELL signal with its stock's close price."""
+    """Return each stock's latest consecutive run of BUY or SELL signals."""
     report = pd.read_excel(analyze_data_file, sheet_name="Analyze Result")
     required_columns = {"Code", "Name", "Description"}
     missing_columns = required_columns.difference(report.columns)
@@ -681,6 +707,7 @@ def summarize_analyze_signals(
                 )
             continue
 
+        stock_signals: list[TradeSignal] = []
         for event_date, column in date_columns:
             signal = str(evaluation[column]).strip().upper()
             if signal not in {"BUY", "SELL"}:
@@ -692,7 +719,7 @@ def summarize_analyze_signals(
                     f"{'買入' if signal == 'BUY' else '賣出'}訊號，"
                     "但沒有有效收盤價。"
                 )
-            signals.append(
+            stock_signals.append(
                 TradeSignal(
                     code=_format_stock_code(code),
                     name=str(name),
@@ -702,6 +729,13 @@ def summarize_analyze_signals(
                     change_percent=(latest_close - price) / latest_close * 100,
                 )
             )
+
+        if stock_signals:
+            latest_signal = stock_signals[-1].signal
+            for signal in reversed(stock_signals):
+                if signal.signal != latest_signal:
+                    break
+                signals.append(signal)
 
     return signals
 
@@ -1025,6 +1059,14 @@ def _launch_gui() -> None:
         short_bias = pd.read_excel(
             calculate_report, sheet_name="Short Bias Ratios"
         )
+        analysis_dates = [
+            column
+            for column in long_rsi.columns
+            if column not in {"code", "name"}
+        ]
+        close_prices = _align_close_prices_to_analysis_dates(
+            close_prices, analysis_dates
+        )
         date_str = os.path.basename(stock_data).split("_")[0]
         run_analyze(
             date_str,
@@ -1034,6 +1076,136 @@ def _launch_gui() -> None:
             vip_data,
             config=config,
             enabled_trackers=enabled_trackers,
+        )
+
+    def build_analysis_config(
+        rsi_short_term_range: int | None = None,
+        rsi_long_term_range: int | None = None,
+        ma_short_term_range: int | None = None,
+        drawdown_refill_trigger_ratio: float | None = None,
+        bottom_rebound_rsi_limit: float | None = None,
+        bottom_rebound_vip_rsi_limit: float | None = None,
+        bottom_rebound_bias_change_min: float | None = None,
+        bottom_rebound_price_change_min: float | None = None,
+        bottom_rebound_rsi_change_min: float | None = None,
+        top_pullback_rsi_limit: float | None = None,
+    ) -> AnalysisConfig:
+        defaults = AnalysisConfig()
+        return AnalysisConfig(
+            rsi_short_term_range=(
+                defaults.rsi_short_term_range
+                if rsi_short_term_range is None
+                else rsi_short_term_range
+            ),
+            rsi_long_term_range=(
+                defaults.rsi_long_term_range
+                if rsi_long_term_range is None
+                else rsi_long_term_range
+            ),
+            ma_short_term_range=(
+                defaults.ma_short_term_range
+                if ma_short_term_range is None
+                else ma_short_term_range
+            ),
+            drawdown_refill_trigger_ratio=(
+                defaults.drawdown_refill_trigger_ratio
+                if drawdown_refill_trigger_ratio is None
+                else drawdown_refill_trigger_ratio
+            ),
+            bottom_rebound_rsi_limit=(
+                defaults.bottom_rebound_rsi_limit
+                if bottom_rebound_rsi_limit is None
+                else bottom_rebound_rsi_limit
+            ),
+            bottom_rebound_vip_rsi_limit=(
+                defaults.bottom_rebound_vip_rsi_limit
+                if bottom_rebound_vip_rsi_limit is None
+                else bottom_rebound_vip_rsi_limit
+            ),
+            bottom_rebound_bias_change_min=(
+                defaults.bottom_rebound_bias_change_min
+                if bottom_rebound_bias_change_min is None
+                else bottom_rebound_bias_change_min
+            ),
+            bottom_rebound_price_change_min=(
+                defaults.bottom_rebound_price_change_min
+                if bottom_rebound_price_change_min is None
+                else bottom_rebound_price_change_min
+            ),
+            bottom_rebound_rsi_change_min=(
+                defaults.bottom_rebound_rsi_change_min
+                if bottom_rebound_rsi_change_min is None
+                else bottom_rebound_rsi_change_min
+            ),
+            top_pullback_rsi_limit=(
+                defaults.top_pullback_rsi_limit
+                if top_pullback_rsi_limit is None
+                else top_pullback_rsi_limit
+            ),
+        )
+
+    def download_only(
+        from_list: str,
+        date: str,
+        data_duration: int,
+        api_key: str,
+        api_key_name: str,
+    ) -> None:
+        logger.info(
+            "步驟 1/3：下載日 K 線；股票清單=%s、日期=%s、回溯=%s 日",
+            from_list,
+            date,
+            data_duration,
+        )
+        get_stock_data(from_list, date, data_duration, api_key, api_key_name)
+
+    def calculate_only(
+        date: str,
+        calculate_duration: int,
+        rsi_short_term_range: int,
+        rsi_long_term_range: int,
+        ma_short_term_range: int,
+    ) -> None:
+        config = build_analysis_config(
+            rsi_short_term_range=rsi_short_term_range,
+            rsi_long_term_range=rsi_long_term_range,
+            ma_short_term_range=ma_short_term_range,
+        )
+        logger.info("步驟 2/3：計算技術指標；歷史=%s 日", calculate_duration)
+        calculate_report(f"{date}_stock_data.xlsx", calculate_duration, config)
+
+    def analyze_only(
+        date: str,
+        vip: str | None,
+        drawdown_refill_trigger_ratio: float,
+        bottom_rebound_rsi_limit: float,
+        bottom_rebound_vip_rsi_limit: float,
+        bottom_rebound_bias_change_min: float,
+        bottom_rebound_price_change_min: float,
+        bottom_rebound_rsi_change_min: float,
+        top_pullback_rsi_limit: float,
+        enabled_trackers: list[str],
+    ) -> None:
+        config = build_analysis_config(
+            drawdown_refill_trigger_ratio=drawdown_refill_trigger_ratio,
+            bottom_rebound_rsi_limit=bottom_rebound_rsi_limit,
+            bottom_rebound_vip_rsi_limit=bottom_rebound_vip_rsi_limit,
+            bottom_rebound_bias_change_min=bottom_rebound_bias_change_min,
+            bottom_rebound_price_change_min=bottom_rebound_price_change_min,
+            bottom_rebound_rsi_change_min=bottom_rebound_rsi_change_min,
+            top_pullback_rsi_limit=top_pullback_rsi_limit,
+        )
+        logger.info(
+            "步驟 3/3：分析買賣訊號；VIP 清單=%s、啟用策略=%s",
+            "已啟用" if vip else "未使用",
+            "、".join(enabled_trackers) if enabled_trackers else "無",
+        )
+        analyze_stocks(
+            f"{date}_calculate_report.xlsx",
+            f"{date}_stock_data.xlsx",
+            vip,
+            config,
+            enabled_trackers,
         )
 
     def run_full_analysis(
@@ -1056,42 +1228,17 @@ def _launch_gui() -> None:
         bottom_rebound_rsi_change_min: float | None = None,
         top_pullback_rsi_limit: float | None = None,
     ) -> None:
-        default_config = AnalysisConfig()
-        config = AnalysisConfig(
+        config = build_analysis_config(
             rsi_short_term_range=rsi_short_term_range,
             rsi_long_term_range=rsi_long_term_range,
             ma_short_term_range=ma_short_term_range,
             drawdown_refill_trigger_ratio=drawdown_refill_trigger_ratio,
-            bottom_rebound_rsi_limit=(
-                default_config.bottom_rebound_rsi_limit
-                if bottom_rebound_rsi_limit is None
-                else bottom_rebound_rsi_limit
-            ),
-            bottom_rebound_vip_rsi_limit=(
-                default_config.bottom_rebound_vip_rsi_limit
-                if bottom_rebound_vip_rsi_limit is None
-                else bottom_rebound_vip_rsi_limit
-            ),
-            bottom_rebound_bias_change_min=(
-                default_config.bottom_rebound_bias_change_min
-                if bottom_rebound_bias_change_min is None
-                else bottom_rebound_bias_change_min
-            ),
-            bottom_rebound_price_change_min=(
-                default_config.bottom_rebound_price_change_min
-                if bottom_rebound_price_change_min is None
-                else bottom_rebound_price_change_min
-            ),
-            bottom_rebound_rsi_change_min=(
-                default_config.bottom_rebound_rsi_change_min
-                if bottom_rebound_rsi_change_min is None
-                else bottom_rebound_rsi_change_min
-            ),
-            top_pullback_rsi_limit=(
-                default_config.top_pullback_rsi_limit
-                if top_pullback_rsi_limit is None
-                else top_pullback_rsi_limit
-            ),
+            bottom_rebound_rsi_limit=bottom_rebound_rsi_limit,
+            bottom_rebound_vip_rsi_limit=bottom_rebound_vip_rsi_limit,
+            bottom_rebound_bias_change_min=bottom_rebound_bias_change_min,
+            bottom_rebound_price_change_min=bottom_rebound_price_change_min,
+            bottom_rebound_rsi_change_min=bottom_rebound_rsi_change_min,
+            top_pullback_rsi_limit=top_pullback_rsi_limit,
         )
         stock_data = f"{date}_stock_data.xlsx"
         calculation_report = f"{date}_calculate_report.xlsx"
@@ -1127,6 +1274,9 @@ def _launch_gui() -> None:
         {
             "fundamentals": generate_fundamentals_and_filter,
             "full_analysis": run_full_analysis,
+            "download_data": download_only,
+            "calculate": calculate_only,
+            "analyze": analyze_only,
             "trade_history": summarize_analyze_signals,
         },
         APP_VERSION,

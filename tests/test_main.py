@@ -248,14 +248,21 @@ def test_gui_full_analysis_runs_commands_in_order(
             True,
         )[1],
     )
-    monkeypatch.setattr(
-        main.pd,
-        "read_excel",
-        lambda path, sheet_name=None: (
-            events.append(("read_excel", Path(path).name, sheet_name))
-            or pd.DataFrame({"code": ["2330"]})
-        ),
-    )
+    def read_excel(path: str, sheet_name: str | None = None) -> pd.DataFrame:
+        events.append(("read_excel", Path(path).name, sheet_name))
+        if sheet_name == "Close Prices":
+            return pd.DataFrame(
+                [["2330", "TSMC", 99, 100]],
+                columns=["code", "name", "2026-10-12", "2026-10-13"],
+            )
+        if sheet_name in {"Long Term RSI", "Short Bias Ratios"}:
+            return pd.DataFrame(
+                [["2330", "TSMC", 50]],
+                columns=["code", "name", "2026-10-13"],
+            )
+        return pd.DataFrame({"code": ["2330"]})
+
+    monkeypatch.setattr(main.pd, "read_excel", read_excel)
     monkeypatch.setattr(
         main,
         "run_calculate",
@@ -340,6 +347,77 @@ def test_gui_full_analysis_runs_commands_in_order(
         "Drawdown Refill",
         "Top Pullback",
     ]
+
+
+def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import gui
+
+    handlers: dict[str, Callable[..., None]] = {}
+    monkeypatch.setattr(
+        gui,
+        "launch_gui",
+        lambda received, _version: handlers.update(received),
+    )
+    main._launch_gui()
+
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 100, 101, 102, 103]],
+        columns=[
+            "code",
+            "name",
+            "2026-10-12",
+            "2026-10-13",
+            "2026-10-14",
+            "2026-10-15",
+        ],
+    )
+    long_rsi = pd.DataFrame(
+        [["2330", "TSMC", 50, 55]],
+        columns=["code", "name", "2026-10-14", "2026-10-15"],
+    )
+    short_bias = pd.DataFrame(
+        [["2330", "TSMC", 0.1, 0.2]],
+        columns=["code", "name", "2026-10-14", "2026-10-15"],
+    )
+
+    def read_excel(path: str, sheet_name: str) -> pd.DataFrame:
+        if sheet_name == "Close Prices":
+            return close_prices
+        if sheet_name == "Long Term RSI":
+            return long_rsi
+        if sheet_name == "Short Bias Ratios":
+            return short_bias
+        raise AssertionError(f"Unexpected workbook sheet: {sheet_name}")
+
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(main.pd, "read_excel", read_excel)
+    monkeypatch.setattr(
+        main,
+        "run_analyze",
+        lambda _date, _rsi, _bias, closes, *_args, **_kwargs: captured.update(
+            close_prices=closes
+        ),
+    )
+
+    handlers["analyze"](
+        date="2026-10-15",
+        vip=None,
+        drawdown_refill_trigger_ratio=main.AnalysisConfig().drawdown_refill_trigger_ratio,
+        bottom_rebound_rsi_limit=main.AnalysisConfig().bottom_rebound_rsi_limit,
+        bottom_rebound_vip_rsi_limit=main.AnalysisConfig().bottom_rebound_vip_rsi_limit,
+        bottom_rebound_bias_change_min=main.AnalysisConfig().bottom_rebound_bias_change_min,
+        bottom_rebound_price_change_min=main.AnalysisConfig().bottom_rebound_price_change_min,
+        bottom_rebound_rsi_change_min=main.AnalysisConfig().bottom_rebound_rsi_change_min,
+        top_pullback_rsi_limit=main.AnalysisConfig().top_pullback_rsi_limit,
+        enabled_trackers=[],
+    )
+
+    pd.testing.assert_frame_equal(
+        captured["close_prices"],
+        close_prices.loc[:, ["code", "name", "2026-10-14", "2026-10-15"]],
+    )
 
 
 def test_summarize_analyze_report_finds_latest_action_and_close(
@@ -587,25 +665,26 @@ def test_summarize_analyze_report_does_not_treat_sell_as_short_entry(
     assert main.summarize_analyze_report(report_path) == []
 
 
-def test_summarize_analyze_signals_returns_all_buy_and_sell_signals(
+def test_summarize_analyze_signals_returns_latest_consecutive_signal_run(
     tmp_path: Path,
 ) -> None:
-    report_path = tmp_path / "all_signals.xlsx"
+    report_path = tmp_path / "latest_signal_runs.xlsx"
     report = pd.DataFrame(
         [
-            ["2330", "TSMC", "Evaluation", "buy", "sell", "buy", "sell"],
-            [None, None, "Close", 100, 110, 120, 115],
-            ["2317", "Hon Hai", "Evaluation", "sell", "--", "sell", "--"],
-            [None, None, "Close", 200, 205, 210, 215],
+            ["2330", "TSMC", "Evaluation", "sell", "buy", "buy", "--", "buy"],
+            [None, None, "Close", 90, 100, 110, 115, 120],
+            ["2317", "Hon Hai", "Evaluation", "sell", "--", "sell", "--", "sell"],
+            [None, None, "Close", 200, 205, 210, 215, 220],
         ],
         columns=[
             "Code",
             "Name",
             "Description",
+            "20261005",
+            "20261007",
+            "20261008",
+            "20261009",
             "20261012",
-            "20261013",
-            "20261014",
-            "20261015",
         ],
     )
     with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
@@ -613,32 +692,32 @@ def test_summarize_analyze_signals_returns_all_buy_and_sell_signals(
 
     assert main.summarize_analyze_signals(report_path) == [
         main.TradeSignal(
-            "2330", "TSMC", "BUY", "2026-10-12", 100,
-            pytest.approx((115 - 100) / 115 * 100),
+            "2330", "TSMC", "BUY", "2026-10-12", 120,
+            pytest.approx((120 - 120) / 120 * 100),
         ),
         main.TradeSignal(
-            "2330", "TSMC", "SELL", "2026-10-13", 110,
-            pytest.approx((115 - 110) / 115 * 100),
+            "2330", "TSMC", "BUY", "2026-10-08", 110,
+            pytest.approx((120 - 110) / 120 * 100),
         ),
         main.TradeSignal(
-            "2330", "TSMC", "BUY", "2026-10-14", 120,
-            pytest.approx((115 - 120) / 115 * 100),
+            "2330", "TSMC", "BUY", "2026-10-07", 100,
+            pytest.approx((120 - 100) / 120 * 100),
         ),
         main.TradeSignal(
-            "2330", "TSMC", "SELL", "2026-10-15", 115, 0,
+            "2317", "Hon Hai", "SELL", "2026-10-12", 220, 0,
         ),
         main.TradeSignal(
-            "2317", "Hon Hai", "SELL", "2026-10-12", 200,
-            pytest.approx((215 - 200) / 215 * 100),
+            "2317", "Hon Hai", "SELL", "2026-10-08", 210,
+            pytest.approx((220 - 210) / 220 * 100),
         ),
         main.TradeSignal(
-            "2317", "Hon Hai", "SELL", "2026-10-14", 210,
-            pytest.approx((215 - 210) / 215 * 100),
+            "2317", "Hon Hai", "SELL", "2026-10-05", 200,
+            pytest.approx((220 - 200) / 220 * 100),
         ),
     ]
 
 
-def test_trade_history_ui_groups_all_signals_by_stock_and_signal_type(
+def test_trade_history_ui_groups_each_stock_latest_signal_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from src.gui import StockAnalyzerGUI
@@ -680,27 +759,25 @@ def test_trade_history_ui_groups_all_signals_by_stock_and_signal_type(
     closed_history = FakePanel()
     open_history = FakePanel()
     signals = [
-        main.TradeSignal("2330", "TSMC", "BUY", "2026-10-12", 100, 15),
+        main.TradeSignal("2330", "TSMC", "BUY", "2026-10-15", 100, 15),
         main.TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 110, 5),
-        main.TradeSignal("2317", "Hon Hai", "BUY", "2026-10-14", 200, 5),
-        main.TradeSignal("2330", "TSMC", "SELL", "2026-10-14", 115, -5),
-        main.TradeSignal("2330", "TSMC", "SELL", "2026-10-15", 120, -10),
-        main.TradeSignal("2317", "Hon Hai", "SELL", "2026-10-15", 210, 0),
+        main.TradeSignal("2317", "Hon Hai", "SELL", "2026-10-15", 200, -5),
+        main.TradeSignal("2317", "Hon Hai", "SELL", "2026-10-14", 210, 0),
     ]
 
     StockAnalyzerGUI._populate_trade_history(
         closed_history, open_history, signals
     )
 
-    assert len(closed_history.tables) == 2
-    assert len(open_history.tables) == 2
+    assert len(closed_history.tables) == 1
+    assert len(open_history.tables) == 1
     assert len(closed_history.tables[("2330", "TSMC")].rows) == 2
-    assert len(open_history.tables[("2330", "TSMC")].rows) == 2
-    assert len(closed_history.tables[("2317", "Hon Hai")].rows) == 1
-    assert len(open_history.tables[("2317", "Hon Hai")].rows) == 1
+    assert len(open_history.tables[("2317", "Hon Hai")].rows) == 2
+    assert closed_history.tables[("2330", "TSMC")].rows[0][0] == "2026-10-15"
+    assert closed_history.tables[("2330", "TSMC")].rows[1][0] == "2026-10-13"
     assert closed_history.tables[("2330", "TSMC")].rows[0][3] == "+15.00%"
     assert closed_history.tables[("2330", "TSMC")].row_tags[0] == ("positive",)
-    assert open_history.tables[("2330", "TSMC")].row_tags[0] == ("negative",)
+    assert open_history.tables[("2317", "Hon Hai")].row_tags[0] == ("negative",)
 
 
 def test_generate_signal_html_report_marks_signals_and_omits_no_signal_stocks(

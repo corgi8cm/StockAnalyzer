@@ -80,6 +80,29 @@ def test_bias_analyzer_calculates_percentages_and_handles_zero_average() -> None
     assert result.loc["2330", ["d1", "d2", "d3"]].tolist() == [10.0, -10.0, 0.0]
 
 
+def test_bias_analyzer_aligns_close_prices_to_average_history() -> None:
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 10, 11, 12, 13, 14]],
+        columns=["code", "name", "d1", "d2", "d3", "d4", "d5"],
+        index=["2330"],
+    )
+    average_analyzer = MovingAverageAnalyzer()
+    average_analyzer.set_close_prices(close_prices)
+    day_average = average_analyzer.build(window_days=2, history_days=3)
+
+    analyzer = BiasAnalyzer()
+    analyzer.set_close_prices(close_prices)
+    analyzer.set_day_avg(day_average)
+
+    result = analyzer.build()
+
+    assert result.loc["2330", ["d3", "d4", "d5"]].tolist() == [
+        4.35,
+        4.0,
+        3.7,
+    ]
+
+
 def test_volume_analyzer_fetches_history_and_calculates_ratio() -> None:
     retriever = SimpleNamespace(
         get_kbars=lambda code, end_date, duration: KbarsData(

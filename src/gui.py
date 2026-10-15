@@ -13,6 +13,8 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 import tkinter as tk
 from typing import Callable
 
+import pandas as pd
+
 from src.models import AnalysisConfig, TradeSignal
 from src.tracker import BottomRebound, DrawdownRefill, TopPullback
 
@@ -98,12 +100,47 @@ class Form:
     description: str
     button: str
     fields: tuple[Field, ...]
+    actions: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
 class HistoryPanel:
     content: ttk.Frame
     tables: dict[tuple[str, str], ttk.Treeview]
+
+
+def _write_trade_history_report(
+    path: Path,
+    signals: list[TradeSignal],
+) -> None:
+    """Write loaded buy and sell signals to separate Excel worksheets."""
+    columns = [
+        "訊號日期",
+        "股票代碼",
+        "股票名稱",
+        "訊號",
+        "當日收盤價",
+        "相對最新收盤漲跌幅",
+    ]
+    records = [
+        {
+            "訊號日期": signal.signal_date,
+            "股票代碼": signal.code,
+            "股票名稱": signal.name,
+            "訊號": signal.signal,
+            "當日收盤價": signal.close_price,
+            "相對最新收盤漲跌幅": signal.change_percent,
+        }
+        for signal in signals
+    ]
+    report = pd.DataFrame(records, columns=columns)
+    with pd.ExcelWriter(path) as writer:
+        report.loc[report["訊號"] == "BUY"].to_excel(
+            writer, sheet_name="買入訊號", index=False
+        )
+        report.loc[report["訊號"] == "SELL"].to_excel(
+            writer, sheet_name="賣出訊號", index=False
+        )
 
 
 def _parse_field_value(
@@ -182,13 +219,13 @@ FORMS = (
         ),
     ),
     Form(
-        title="完整分析流程",
+        title="下載、計算與分析",
         action="full_analysis",
         description=(
-            "依序執行 get_data → calculate → analyze。股票資料、技術計算及分析報表"
-            "會以指定日期命名，儲存在程式目前工作資料夾；VIP 清單可選填。"
+            "依序按下「下載」、「計算」、「分析」完成流程。各步驟會使用指定日期"
+            "對應的報表檔案，儲存在程式目前工作資料夾；VIP 清單可選填。"
         ),
-        button="下載 → 計算 → 分析",
+        button="下載",
         fields=(
             Field(
                 "from_list",
@@ -230,6 +267,39 @@ FORMS = (
             ),
             Field("api_key_name", "憑證區段名稱", "text", default="SecondKey"),
         ),
+        actions=(
+            (
+                "download_data",
+                "下載",
+                ("from_list", "date", "data_duration", "api_key", "api_key_name"),
+            ),
+            (
+                "calculate",
+                "計算",
+                (
+                    "date",
+                    "calculate_duration",
+                    "rsi_short_term_range",
+                    "rsi_long_term_range",
+                    "ma_short_term_range",
+                ),
+            ),
+            (
+                "analyze",
+                "分析",
+                (
+                    "date",
+                    "vip",
+                    "drawdown_refill_trigger_ratio",
+                    "bottom_rebound_rsi_limit",
+                    "bottom_rebound_vip_rsi_limit",
+                    "bottom_rebound_bias_change_min",
+                    "bottom_rebound_price_change_min",
+                    "bottom_rebound_rsi_change_min",
+                    "top_pullback_rsi_limit",
+                ),
+            ),
+        ),
     ),
 )
 
@@ -265,9 +335,11 @@ class StockAnalyzerGUI:
         self.run_buttons: list[ttk.Button] = []
         self.running = False
         self.history_file_var = tk.StringVar()
+        self.history_signals: list[TradeSignal] | None = None
         self.closed_history: HistoryPanel
         self.open_history: HistoryPanel
         self.history_button: ttk.Button
+        self.export_history_button: ttk.Button
 
         self.log_widget: scrolledtext.ScrolledText
         self.status_var = tk.StringVar(value="就緒")
@@ -349,13 +421,17 @@ class StockAnalyzerGUI:
         self.notebook.add(tab, text=form.title)
         footer = ttk.Frame(tab)
         footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
-        button = ttk.Button(
-            footer,
-            text=form.button,
-            command=lambda action=action: self._start(action),
+        actions = form.actions or (
+            (action, form.button, tuple(field.key for field in form.fields)),
         )
-        button.pack(anchor=tk.E)
-        self.run_buttons.append(button)
+        for action_name, button_text, _ in reversed(actions):
+            button = ttk.Button(
+                footer,
+                text=button_text,
+                command=lambda action=action_name: self._start(action),
+            )
+            button.pack(side=tk.RIGHT, padx=(8, 0))
+            self.run_buttons.append(button)
 
         content_canvas = tk.Canvas(tab, highlightthickness=0)
         scrollbar = ttk.Scrollbar(
@@ -418,14 +494,22 @@ class StockAnalyzerGUI:
                 ).grid(row=row, column=grid_column + 2, padx=(6, 12), pady=6)
         fields_frame.columnconfigure(1, weight=1)
         fields_frame.columnconfigure(4, weight=1)
-        self.fields[action] = form_fields
+        if action == "full_analysis":
+            form_fields.update(self._add_strategy_controls(content, "analyze"))
+
+        for action_name, _, field_keys in actions:
+            self.fields[action_name] = {
+                key: form_fields[key] for key in field_keys
+            }
 
         if action == "full_analysis":
-            self._add_strategy_controls(content, action)
             self._add_analysis_guide(content)
 
-    def _add_strategy_controls(self, parent: ttk.Frame, action: str) -> None:
+    def _add_strategy_controls(
+        self, parent: ttk.Frame, action: str
+    ) -> dict[str, tuple[Field, tk.StringVar]]:
         variables: dict[str, tk.BooleanVar] = {}
+        parameter_fields: dict[str, tuple[Field, tk.StringVar]] = {}
         for tracker in TRACKERS:
             strategy_frame = ttk.LabelFrame(
                 parent, text=tracker.NAME, padding=(10, 8)
@@ -442,7 +526,7 @@ class StockAnalyzerGUI:
                 TRACKER_PARAMETER_FIELDS[tracker.NAME], start=1
             ):
                 variable = tk.StringVar(value=field.default)
-                self.fields[action][field.key] = (field, variable)
+                parameter_fields[field.key] = (field, variable)
                 ttk.Label(strategy_frame, text=field.label).grid(
                     row=row, column=0, sticky=tk.W, padx=(0, 12), pady=4
                 )
@@ -466,6 +550,7 @@ class StockAnalyzerGUI:
                     padx=(16, 0),
                 )
         self.strategy_vars[action] = variables
+        return parameter_fields
 
     def _add_analysis_guide(self, parent: ttk.Frame) -> None:
         config = AnalysisConfig()
@@ -511,8 +596,8 @@ class StockAnalyzerGUI:
         ttk.Label(
             tab,
             text=(
-                "選擇 analyze 產生的分析結果活頁簿。已平倉區按股票列出全部買入訊號，"
-                "未平倉區按股票列出全部賣出訊號；每支股票各自使用一個表格。"
+                "選擇 analyze 產生的分析結果活頁簿。每支股票只整理最新一段連續的"
+                "買入或賣出訊號：買入列於左側，賣出列於右側；每支股票各自使用一個表格。"
             ),
             wraplength=850,
             foreground="#586174",
@@ -536,6 +621,14 @@ class StockAnalyzerGUI:
         )
         self.history_button.pack(side=tk.LEFT, padx=(8, 0))
         self.run_buttons.append(self.history_button)
+        self.export_history_button = ttk.Button(
+            file_row,
+            text="輸出整理結果",
+            command=self._export_history,
+            state=tk.DISABLED,
+        )
+        self.export_history_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.run_buttons.append(self.export_history_button)
 
         results_frame = ttk.Frame(tab)
         results_frame.pack(fill=tk.BOTH, expand=True)
@@ -543,10 +636,10 @@ class StockAnalyzerGUI:
         results_frame.columnconfigure(0, weight=1)
         results_frame.columnconfigure(1, weight=1)
         self.closed_history = self._create_history_panel(
-            results_frame, "已平倉區（所有買入訊號）", 0
+            results_frame, "最近連續買入訊號", 0
         )
         self.open_history = self._create_history_panel(
-            results_frame, "未平倉區（所有賣出訊號）", 1
+            results_frame, "最近連續賣出訊號", 1
         )
 
     def _browse_history_file(self) -> None:
@@ -581,11 +674,13 @@ class StockAnalyzerGUI:
             return
 
         self.running = True
+        self.history_signals = None
         self.status_var.set("讀取分析結果…")
         for button in self.run_buttons:
             button.configure(state=tk.DISABLED)
         self._clear_history_panel(self.closed_history)
         self._clear_history_panel(self.open_history)
+        self.export_history_button.configure(state=tk.DISABLED)
         self.messages.put(("log", f"讀取分析結果：{path}"))
         threading.Thread(
             target=self._run_history,
@@ -605,6 +700,43 @@ class StockAnalyzerGUI:
             self.messages.put(("error", str(error)))
         else:
             self.messages.put(("history_success", rows))
+
+    def _export_history(self) -> None:
+        if self.running or self.history_signals is None:
+            return
+        path = filedialog.asksaveasfilename(
+            title="輸出買賣紀錄整理結果",
+            defaultextension=".xlsx",
+            filetypes=(("Excel 活頁簿", "*.xlsx"),),
+        )
+        if not path:
+            return
+
+        self.running = True
+        self.status_var.set("輸出整理結果…")
+        for button in self.run_buttons:
+            button.configure(state=tk.DISABLED)
+        self.messages.put(("log", f"輸出買賣紀錄整理結果：{path}"))
+        threading.Thread(
+            target=self._run_history_export,
+            args=(Path(path), list(self.history_signals)),
+            daemon=True,
+        ).start()
+
+    def _run_history_export(
+        self,
+        path: Path,
+        signals: list[TradeSignal],
+    ) -> None:
+        try:
+            _write_trade_history_report(path, signals)
+        except Exception as error:
+            logging.getLogger(__name__).exception(
+                "Failed to export trade history report: %s", path
+            )
+            self.messages.put(("error", str(error)))
+        else:
+            self.messages.put(("history_export_success", str(path)))
 
     def _browse(self, field: Field, variable: tk.StringVar) -> None:
         if field.kind == "save":
@@ -699,6 +831,7 @@ class StockAnalyzerGUI:
                         "資料格式錯誤", str(error), parent=self.root
                     )
                     continue
+                self.history_signals = list(message)
                 buy_count = sum(row.signal == "BUY" for row in message)
                 sell_count = sum(row.signal == "SELL" for row in message)
                 status = (
@@ -715,6 +848,14 @@ class StockAnalyzerGUI:
                 messagebox.showinfo(
                     "整理完成",
                     notification,
+                    parent=self.root,
+                )
+            elif kind == "history_export_success":
+                self._finish("匯出完成")
+                self._append_log(f"買賣紀錄整理結果已輸出：{message}")
+                messagebox.showinfo(
+                    "輸出完成",
+                    f"買賣紀錄整理結果已輸出：\n{message}",
                     parent=self.root,
                 )
         self.root.after(100, self._drain_messages)
@@ -850,6 +991,13 @@ class StockAnalyzerGUI:
         self.status_var.set(status)
         for button in self.run_buttons:
             button.configure(state=tk.NORMAL)
+        self.export_history_button.configure(
+            state=(
+                tk.NORMAL
+                if self.history_signals is not None
+                else tk.DISABLED
+            )
+        )
 
     def _close(self) -> None:
         if self.running:
