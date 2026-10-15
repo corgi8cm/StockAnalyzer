@@ -810,6 +810,8 @@ def test_generate_signal_html_report_marks_signals_and_omits_no_signal_stocks(
     assert "<svg" in content
     assert "BUY" in content
     assert "SELL" in content
+    assert content.count('class="y-axis-label"') == 5
+    assert ">94.6</text>" in content
     assert "2330 | TSMC" in content
     assert "2317 | Hon Hai" not in content
 

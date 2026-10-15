@@ -390,13 +390,31 @@ def generate_signal_html_report(
         if not prices:
             raise ValueError(f"股票 {code} 有買賣訊號，但沒有可繪製的收盤價。")
 
-        left, right, top, bottom = 64, 736, 24, 260
+        left, right, top, bottom = 92, 736, 24, 260
         price_values = [price for _, price in prices]
         low, high = min(price_values), max(price_values)
         span = high - low or max(abs(high) * 0.05, 1)
         low -= span * 0.08
         high += span * 0.08
         last_index = max(len(date_columns) - 1, 1)
+        y_axis_ticks = [
+            low + (high - low) * index / 4
+            for index in range(5)
+        ]
+
+        def format_price(value: float) -> str:
+            return f"{value:,.2f}".rstrip("0").rstrip(".")
+
+        y_axis = []
+        for tick in y_axis_ticks:
+            y = bottom - (bottom - top) * (tick - low) / (high - low)
+            y_axis.append(
+                f'<line x1="{left}" y1="{y:.1f}" x2="{right}" '
+                f'y2="{y:.1f}" stroke="#e3e7ed"/>'
+                f'<text class="y-axis-label" x="{left - 8}" y="{y + 4:.1f}" '
+                f'text-anchor="end" fill="#586174" font-size="11">'
+                f"{format_price(tick)}</text>"
+            )
 
         def point(index: int, price: float) -> tuple[float, float]:
             x = left + (right - left) * index / last_index
@@ -432,7 +450,11 @@ def generate_signal_html_report(
             f"<section><h2>{title}</h2>"
             f'<svg viewBox="0 0 800 300" role="img" '
             f'aria-label="{title} 收盤價及買賣訊號">'
-            '<line x1="64" y1="260" x2="736" y2="260" stroke="#ccd2da"/>'
+            f'{"".join(y_axis)}'
+            f'<line x1="{left}" y1="{top}" x2="{left}" y2="{bottom}" '
+            'stroke="#ccd2da"/>'
+            f'<line x1="{left}" y1="{bottom}" x2="{right}" y2="{bottom}" '
+            'stroke="#ccd2da"/>'
             f'<polyline points="{polyline}" fill="none" stroke="#496a9c" '
             'stroke-width="2.5" stroke-linejoin="round"/>'
             f'{"".join(signal_markers)}'
