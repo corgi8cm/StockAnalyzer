@@ -38,6 +38,14 @@ from src.report_generator import (
     CalculationReportBuilder,
 )
 from src.api import ApiManager
+from src.trading import (
+    OrderRecommendation,
+    OrderSession,
+    OrderSetup,
+    build_order_recommendations,
+    connect_order_session,
+    submit_stock_limit_order,
+)
 from src.tracker import (
     EvaluationVote,
     DrawdownRefill,
@@ -1230,6 +1238,45 @@ def _launch_gui() -> None:
             enabled_trackers,
         )
 
+    def prepare_orders(
+        api_key: str,
+        api_key_name: str,
+        analyze_report: str,
+        simulation: bool,
+        ca_path: str | None = None,
+        ca_password: str | None = None,
+        person_id: str | None = None,
+    ) -> OrderSetup:
+        signals = summarize_analyze_signals(analyze_report)
+        recommendations = build_order_recommendations(signals)
+        session = connect_order_session(
+            api_key,
+            api_key_name,
+            simulation,
+            ca_path=ca_path,
+            ca_password=ca_password,
+            person_id=person_id,
+        )
+        return OrderSetup(session, recommendations)
+
+    def place_order(
+        session: OrderSession,
+        account: sj.Account,
+        recommendation: OrderRecommendation,
+        quantity: int,
+        order_lot: str,
+    ) -> object:
+        return submit_stock_limit_order(
+            session,
+            account,
+            recommendation,
+            quantity,
+            order_lot,
+        )
+
+    def logout_order_session(session: OrderSession) -> None:
+        session.logout()
+
     def run_full_analysis(
         from_list: str,
         date: str,
@@ -1300,6 +1347,9 @@ def _launch_gui() -> None:
             "calculate": calculate_only,
             "analyze": analyze_only,
             "trade_history": summarize_analyze_signals,
+            "order_setup": prepare_orders,
+            "place_order": place_order,
+            "logout_order_session": logout_order_session,
         },
         APP_VERSION,
     )

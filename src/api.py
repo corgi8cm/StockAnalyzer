@@ -79,6 +79,7 @@ class ApiManager:
         self,
         key_path: Path,
         key_name: str = "SecondKey",
+        simulation: bool | None = None,
     ) -> sj.Shioaji:
         """Log in and return the active API client."""
         if self.is_logged_in:
@@ -87,7 +88,11 @@ class ApiManager:
         # Get API credentials
         key = self.config_loader.get_api_key(key_path, key_name)
 
-        self.api = sj.Shioaji()
+        self.api = (
+            sj.Shioaji()
+            if simulation is None
+            else sj.Shioaji(simulation=simulation)
+        )
         self.accounts = self.api.login(
             key["api_key"],
             key["secret_key"],

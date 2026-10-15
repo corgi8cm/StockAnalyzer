@@ -122,3 +122,29 @@ def test_api_manager_logout_without_login_is_noop() -> None:
     api.logout()
 
     assert api.get_api() is None
+
+
+def test_api_manager_can_create_simulation_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = Mock()
+    api.login.return_value = ["account"]
+    api.usage.return_value = SimpleNamespace(
+        bytes=0, limit_bytes=1024, remaining_bytes=1024
+    )
+    constructor = Mock(return_value=api)
+    manager = ApiManager()
+    monkeypatch.setattr(
+        manager.config_loader,
+        "get_api_key",
+        lambda *_args, **_kwargs: {
+            "api_key": "key",
+            "secret_key": "secret",
+        },
+    )
+    monkeypatch.setattr("src.api.sj.Shioaji", constructor)
+
+    manager.login(Path("api.yaml"), simulation=True)
+
+    constructor.assert_called_once_with(simulation=True)
+    assert manager.get_api() is api

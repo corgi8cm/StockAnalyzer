@@ -1,5 +1,6 @@
 import queue
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pandas as pd
@@ -15,6 +16,7 @@ from src.gui import (
     _write_trade_history_report,
 )
 from src.models import TradeSignal
+from src.trading import OrderRecommendation, OrderSession
 
 
 def test_analysis_form_exposes_three_independent_actions() -> None:
@@ -98,6 +100,61 @@ def test_parse_field_value_checks_existing_input_file(tmp_path: Path) -> None:
         _parse_field_value(field, str(tmp_path / "missing.xlsx"))
 
 
+def test_order_setup_treats_credential_section_as_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api_key_path = tmp_path / "api_key.yaml"
+    api_key_path.touch()
+    report_path = tmp_path / "analysis.xlsx"
+    report_path.touch()
+    threads: list[object] = []
+
+    class ThreadSpy:
+        def __init__(
+            self, *, target: object, args: tuple[object, ...], daemon: bool
+        ) -> None:
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+            threads.append(self)
+
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
+
+    def variable(value: object) -> SimpleNamespace:
+        return SimpleNamespace(get=lambda: value, set=Mock())
+
+    handler = Mock()
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.running = False
+    app.order_session = None
+    app.order_api_key_var = variable(str(api_key_path))
+    app.order_api_key_name_var = variable("SecondKey")
+    app.order_report_var = variable(str(report_path))
+    app.order_simulation_var = variable(True)
+    app.order_ca_password_var = variable("")
+    app.status_var = SimpleNamespace(set=Mock())
+    app.run_buttons = []
+    app.handlers = {"order_setup": handler}
+    app.messages = queue.Queue()
+
+    app._load_order_setup()
+
+    assert len(threads) == 1
+    assert threads[0].args == (
+        handler,
+        {
+            "api_key": str(api_key_path),
+            "api_key_name": "SecondKey",
+            "analyze_report": str(report_path),
+            "simulation": True,
+        },
+    )
+
+
 def test_parse_field_value_checks_date_format() -> None:
     field = Field("date", "資料日期", "date")
 
@@ -149,6 +206,89 @@ def test_run_history_reports_result_to_message_queue(
     )
     assert app.messages.get_nowait() == expected
     handler.assert_called_once_with("analysis.xlsx")
+
+
+def test_submit_reviewed_order_dispatches_quantity_and_lot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    threads: list[object] = []
+
+    class ThreadSpy:
+        def __init__(
+            self, *, target: object, args: tuple[object, ...], daemon: bool
+        ) -> None:
+            self.target = target
+            self.args = args
+            self.daemon = daemon
+            threads.append(self)
+
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
+    handler = Mock()
+    session = OrderSession(Mock(), Mock(), [], simulation=True)
+    account = object()
+    recommendation = OrderRecommendation("2330", "TSMC", "BUY", 100, 2)
+    review = SimpleNamespace(
+        recommendations=[recommendation],
+        index=0,
+        quantity_var=SimpleNamespace(get=lambda: "3"),
+        lot_var=SimpleNamespace(get=lambda: "IntradayOdd"),
+        account=account,
+        submit_button=Mock(),
+    )
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.running = False
+    app.order_review = review
+    app.order_session = session
+    app.handlers = {"place_order": handler}
+    app.status_var = Mock()
+    app.run_buttons = []
+    app.messages = queue.Queue()
+
+    app._submit_reviewed_order()
+
+    assert len(threads) == 1
+    thread = threads[0]
+    assert thread.target == app._run_order_submission
+    assert thread.args == (
+        handler,
+        {
+            "session": session,
+            "account": account,
+            "recommendation": recommendation,
+            "quantity": 3,
+            "order_lot": "IntradayOdd",
+        },
+        3,
+        "IntradayOdd",
+    )
+    assert app.messages.get_nowait() == ("log", "送出買入委託：2330")
+
+
+def test_submit_reviewed_order_rejects_nonpositive_quantity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    showerror = Mock()
+    monkeypatch.setattr(gui_module.messagebox, "showerror", showerror)
+    session = OrderSession(Mock(), Mock(), [], simulation=True)
+    review = SimpleNamespace(
+        quantity_var=SimpleNamespace(get=lambda: "0"),
+        window=object(),
+    )
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.running = False
+    app.order_review = review
+    app.order_session = session
+
+    app._submit_reviewed_order()
+
+    showerror.assert_called_once_with(
+        "數量無效",
+        "委託數量必須大於 0。",
+        parent=review.window,
+    )
 
 
 def test_write_trade_history_report_creates_buy_and_sell_sheets(
