@@ -16,6 +16,7 @@ from src.gui import (
     OrderSubmissionOutcome,
     StockAnalyzerGUI,
     TRACKER_PARAMETER_FIELDS,
+    _field_validation_error,
     _parse_field_value,
     _write_trade_history_report,
 )
@@ -102,6 +103,61 @@ def test_parse_field_value_checks_numeric_bounds() -> None:
     assert _parse_field_value(field, "0.5") == 0.5
     with pytest.raises(ValueError, match="大於或等於"):
         _parse_field_value(field, "0")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "expected"),
+    [
+        (
+            Field("ratio", "拉回比例", "decimal", maximum=1.0),
+            "1.1",
+            "「拉回比例」必須小於或等於 1。",
+        ),
+        (
+            Field("duration", "回溯天數", "number"),
+            "1.5",
+            "「回溯天數」必須是有效的正整數。",
+        ),
+        (Field("required", "必填欄位"), " ", "請填寫「必填欄位」。"),
+        (Field("optional", "選填欄位", required=False), " ", None),
+        (Field("ratio", "拉回比例", "decimal", maximum=1.0), "0.9", None),
+    ],
+)
+def test_field_validation_error_matches_submit_validation(
+    field: Field,
+    value: str,
+    expected: str | None,
+) -> None:
+    assert _field_validation_error(field, value) == expected
+
+
+def test_start_shows_inline_error_for_invalid_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    field = Field("ratio", "拉回比例", "decimal", maximum=1.0)
+    error_var = Mock()
+    showerror = Mock()
+    monkeypatch.setattr(gui_module.messagebox, "showerror", showerror)
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.running = False
+    app.fields = {
+        "analysis": {
+            "ratio": (field, SimpleNamespace(get=lambda: "1.1")),
+        }
+    }
+    app.field_error_vars = {"ratio": error_var}
+    app.root = Mock()
+
+    app._start("analysis")
+
+    error_var.set.assert_called_once_with(
+        "「拉回比例」必須小於或等於 1。"
+    )
+    showerror.assert_called_once_with(
+        "輸入無效",
+        "「拉回比例」必須小於或等於 1。",
+        parent=app.root,
+    )
 
 
 @pytest.mark.parametrize("value", ["nan", "inf", "-inf", "not-a-number"])

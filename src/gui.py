@@ -230,6 +230,15 @@ def _parse_field_value(
     return value
 
 
+def _field_validation_error(field: Field, raw_value: str) -> str | None:
+    """Return a field's validation message without interrupting editing."""
+    try:
+        _parse_field_value(field, raw_value)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
 FORMS = (
     Form(
         title="基本面報表與股票清單",
@@ -377,6 +386,7 @@ class StockAnalyzerGUI:
 
         self.messages: queue.Queue[tuple[str, object]] = queue.Queue()
         self.fields: dict[str, dict[str, tuple[Field, tk.StringVar]]] = {}
+        self.field_error_vars: dict[str, tk.StringVar] = {}
         self.strategy_vars: dict[str, dict[str, tk.BooleanVar]] = {}
         self.run_buttons: list[ttk.Button] = []
         self.running = False
@@ -550,26 +560,20 @@ class StockAnalyzerGUI:
         form_fields: dict[str, tuple[Field, tk.StringVar]] = {}
         for index, field in enumerate(form.fields):
             row, column = divmod(index, 2)
-            grid_column = column * 3
+            grid_column = column * 2
             variable = tk.StringVar(value=field.default)
             form_fields[field.key] = (field, variable)
-            ttk.Label(fields_frame, text=field.label).grid(
-                row=row, column=grid_column, sticky=tk.W, padx=(0, 10), pady=6
+            field_frame = ttk.Frame(fields_frame)
+            field_frame.grid(
+                row=row,
+                column=grid_column,
+                sticky=tk.EW,
+                padx=(0, 16),
+                pady=6,
             )
-            entry = ttk.Entry(fields_frame, textvariable=variable)
-            entry.grid(
-                row=row, column=grid_column + 1, sticky=tk.EW, pady=6
-            )
-            if field.kind in {"file", "save"}:
-                ttk.Button(
-                    fields_frame,
-                    text="瀏覽…",
-                    command=lambda field=field, variable=variable: self._browse(
-                        field, variable
-                    ),
-                ).grid(row=row, column=grid_column + 2, padx=(6, 12), pady=6)
+            self._create_inline_field(field_frame, field, variable)
+        fields_frame.columnconfigure(0, weight=1)
         fields_frame.columnconfigure(1, weight=1)
-        fields_frame.columnconfigure(4, weight=1)
         if action == "full_analysis":
             form_fields.update(self._add_strategy_controls(content, "analyze"))
 
@@ -637,12 +641,18 @@ class StockAnalyzerGUI:
             ):
                 variable = tk.StringVar(value=field.default)
                 parameter_fields[field.key] = (field, variable)
-                ttk.Label(strategy_frame, text=field.label).grid(
-                    row=row, column=0, sticky=tk.W, padx=(0, 12), pady=4
+                field_frame = ttk.Frame(strategy_frame)
+                field_frame.grid(
+                    row=row,
+                    column=0,
+                    columnspan=2,
+                    sticky=tk.EW,
+                    padx=(0, 12),
+                    pady=4,
                 )
-                ttk.Entry(
-                    strategy_frame, textvariable=variable, width=16
-                ).grid(row=row, column=1, sticky=tk.W, pady=4)
+                self._create_inline_field(
+                    field_frame, field, variable, width=16
+                )
             if tracker is DrawdownRefill:
                 description = (
                     "若未啟用底部反彈，拉回策略會以分析區間第一日收盤價"
@@ -661,6 +671,54 @@ class StockAnalyzerGUI:
                 )
         self.strategy_vars[action] = variables
         return parameter_fields
+
+    def _create_inline_field(
+        self,
+        parent: ttk.Frame,
+        field: Field,
+        variable: tk.StringVar,
+        width: int | None = None,
+    ) -> ttk.Entry:
+        ttk.Label(parent, text=field.label).pack(anchor=tk.W)
+        input_frame = ttk.Frame(parent)
+        input_frame.pack(fill=tk.X, pady=(2, 0))
+        entry = ttk.Entry(input_frame, textvariable=variable, width=width or 28)
+        entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        if field.kind in {"file", "save"}:
+            ttk.Button(
+                input_frame,
+                text="瀏覽…",
+                command=lambda: self._browse(field, variable),
+            ).pack(side=tk.LEFT, padx=(6, 0))
+
+        error_var = tk.StringVar()
+        self.field_error_vars[field.key] = error_var
+        ttk.Label(
+            parent,
+            textvariable=error_var,
+            foreground="#c62828",
+            wraplength=420,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W)
+        touched = False
+
+        def update_error(*_: object) -> None:
+            if touched:
+                error_var.set(
+                    _field_validation_error(field, variable.get()) or ""
+                )
+
+        def mark_touched(_: tk.Event[tk.Misc]) -> None:
+            nonlocal touched
+            touched = True
+            update_error()
+
+        variable.trace_add("write", update_error)
+        entry.bind("<KeyRelease>", mark_touched)
+        entry.bind("<FocusOut>", mark_touched)
+        entry.bind("<<Paste>>", mark_touched)
+        entry.bind("<<Cut>>", mark_touched)
+        return entry
 
     @staticmethod
     def _toggle_tracker_parameters(
@@ -1551,12 +1609,19 @@ class StockAnalyzerGUI:
         if self.running:
             return
         values: dict[str, object] = {}
+        error_vars = getattr(self, "field_error_vars", {})
         for key, (field, variable) in self.fields[action].items():
             try:
                 values[key] = _parse_field_value(field, variable.get())
             except ValueError as error:
+                error_var = error_vars.get(key)
+                if error_var is not None:
+                    error_var.set(str(error))
                 messagebox.showerror("輸入無效", str(error), parent=self.root)
                 return
+            error_var = error_vars.get(key)
+            if error_var is not None:
+                error_var.set("")
 
         if action in self.strategy_vars:
             values["enabled_trackers"] = [
