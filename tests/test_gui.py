@@ -381,12 +381,14 @@ def test_start_dispatches_parsed_values_and_selected_trackers(
     }
     app.handlers = {"analysis": handler}
     app.status_var = Mock()
+    app.progress_bar = Mock()
     app.run_buttons = [Mock()]
     app.messages = queue.Queue()
 
     app._start("analysis")
 
     assert app.running is True
+    app.progress_bar.start.assert_called_once_with(10)
     assert threads[0].started is True
     assert threads[0].daemon is True
     assert threads[0].args == (
@@ -415,6 +417,7 @@ def test_drain_messages_finishes_workflow_and_notifies_user(
     app.messages = queue.Queue()
     app.messages.put(message)
     app.status_var = Mock()
+    app.progress_bar = Mock()
     app.run_buttons = [Mock()]
     app.history_signals = []
     app.export_history_button = Mock()
@@ -426,6 +429,7 @@ def test_drain_messages_finishes_workflow_and_notifies_user(
 
     assert app.running is False
     app.status_var.set.assert_called_once_with(expected_status)
+    app.progress_bar.stop.assert_called_once_with()
     app.run_buttons[0].configure.assert_called_once_with(state=gui_module.tk.NORMAL)
     notify.assert_called_once()
     app.root.after.assert_called_once_with(100, app._drain_messages)

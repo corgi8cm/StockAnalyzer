@@ -391,6 +391,7 @@ class StockAnalyzerGUI:
         self.order_logout_button: ttk.Button
 
         self.log_widget: scrolledtext.ScrolledText
+        self.progress_bar: ttk.Progressbar
         self.status_var = tk.StringVar(value="就緒")
         self._build()
 
@@ -456,6 +457,12 @@ class StockAnalyzerGUI:
         ttk.Label(footer, textvariable=self.status_var, foreground="#586174").pack(
             side=tk.RIGHT
         )
+        self.progress_bar = ttk.Progressbar(
+            footer,
+            mode="indeterminate",
+            length=140,
+        )
+        self.progress_bar.pack(side=tk.RIGHT, padx=(12, 0))
         self.log_widget = scrolledtext.ScrolledText(
             container,
             height=9,
@@ -972,10 +979,7 @@ class StockAnalyzerGUI:
         ):
             return
 
-        self.running = True
-        self.status_var.set("登入帳戶並讀取分析結果…")
-        for button in self.run_buttons:
-            button.configure(state=tk.DISABLED)
+        self._set_running("登入帳戶並讀取分析結果…")
         self.order_ca_password_var.set("")
         self.messages.put(
             (
@@ -1038,10 +1042,7 @@ class StockAnalyzerGUI:
                 "設定錯誤", "未設定下單帳戶登出功能。", parent=self.root
             )
             return
-        self.running = True
-        self.status_var.set("登出下單帳戶…")
-        for button in self.run_buttons:
-            button.configure(state=tk.DISABLED)
+        self._set_running("登出下單帳戶…")
         self.messages.put(("log", "登出下單帳戶"))
         threading.Thread(
             target=self._run_order_logout,
@@ -1224,10 +1225,7 @@ class StockAnalyzerGUI:
             )
             return
 
-        self.running = True
-        self.status_var.set("送出委託…")
-        for button in self.run_buttons:
-            button.configure(state=tk.DISABLED)
+        self._set_running("送出委託…")
         review.submit_button.configure(state=tk.DISABLED)
         action_label = "買入" if recommendation.action == "BUY" else "賣出"
         self.messages.put(
@@ -1316,11 +1314,8 @@ class StockAnalyzerGUI:
             )
             return
 
-        self.running = True
+        self._set_running("讀取分析結果…")
         self.history_signals = None
-        self.status_var.set("讀取分析結果…")
-        for button in self.run_buttons:
-            button.configure(state=tk.DISABLED)
         self._clear_history_panel(self.closed_history)
         self._clear_history_panel(self.open_history)
         self.export_history_button.configure(state=tk.DISABLED)
@@ -1355,10 +1350,7 @@ class StockAnalyzerGUI:
         if not path:
             return
 
-        self.running = True
-        self.status_var.set("輸出整理結果…")
-        for button in self.run_buttons:
-            button.configure(state=tk.DISABLED)
+        self._set_running("輸出整理結果…")
         self.messages.put(("log", f"輸出買賣紀錄整理結果：{path}"))
         threading.Thread(
             target=self._run_history_export,
@@ -1418,10 +1410,7 @@ class StockAnalyzerGUI:
         if action not in self.handlers:
             messagebox.showerror("設定錯誤", f"未設定「{action}」工作流程。", parent=self.root)
             return
-        self.running = True
-        self.status_var.set("執行中…")
-        for button in self.run_buttons:
-            button.configure(state=tk.DISABLED)
+        self._set_running("執行中…")
         self.messages.put(("log", f"開始執行：{action}"))
         threading.Thread(
             target=self._run_handler,
@@ -1771,9 +1760,21 @@ class StockAnalyzerGUI:
         history.grid(row=0, column=0, sticky=tk.NSEW)
         return history
 
+    def _set_running(self, status: str) -> None:
+        self.running = True
+        self.status_var.set(status)
+        progress_bar = getattr(self, "progress_bar", None)
+        if progress_bar is not None:
+            progress_bar.start(10)
+        for button in self.run_buttons:
+            button.configure(state=tk.DISABLED)
+
     def _finish(self, status: str) -> None:
         self.running = False
         self.status_var.set(status)
+        progress_bar = getattr(self, "progress_bar", None)
+        if progress_bar is not None:
+            progress_bar.stop()
         for button in self.run_buttons:
             button.configure(state=tk.NORMAL)
         self.export_history_button.configure(

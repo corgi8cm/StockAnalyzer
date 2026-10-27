@@ -167,7 +167,7 @@ def submit_stock_limit_order(
     recommendation: OrderRecommendation,
     quantity: int,
     order_lot: str,
-) -> sj.Trade:
+) -> "sj.Trade":
     """Submit one explicitly reviewed cash limit ROD order."""
     if account not in session.accounts:
         raise ValueError("所選帳戶不屬於目前登入的證券帳戶。")
