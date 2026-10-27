@@ -1,3 +1,4 @@
+import logging
 from datetime import date
 from pathlib import Path
 from unittest.mock import Mock
@@ -126,15 +127,40 @@ def test_stock_code_fetcher_parses_response(
 def test_stock_code_fetcher_rejects_unexpected_response_shapes(
     monkeypatch: pytest.MonkeyPatch,
     payload: dict[str, object],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     response = Mock()
     response.json.return_value = payload
+    response.text = '{"message": "unexpected response"}'
     monkeypatch.setattr(
         "src.data_processor.requests.get", Mock(return_value=response)
     )
 
-    with pytest.raises(ValueError, match="unexpected format"):
-        StockCodeFetcher.fetch_from_url("https://example.test/stocks")
+    with caplog.at_level(logging.ERROR, logger="src.data_processor"):
+        with pytest.raises(ValueError, match="unexpected format"):
+            StockCodeFetcher.fetch_from_url("https://example.test/stocks")
+
+    assert '{"message": "unexpected response"}' in caplog.text
+
+
+def test_stock_code_fetcher_truncates_logged_response_content(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    response = Mock()
+    response.json.return_value = {}
+    response.text = "x" * (StockCodeFetcher.MAX_RESPONSE_LOG_LENGTH + 100)
+    monkeypatch.setattr(
+        "src.data_processor.requests.get", Mock(return_value=response)
+    )
+
+    with caplog.at_level(logging.ERROR, logger="src.data_processor"):
+        with pytest.raises(ValueError, match="unexpected format"):
+            StockCodeFetcher.fetch_from_url("https://example.test/stocks")
+
+    assert "Response content (truncated)" in caplog.text
+    assert "x" * StockCodeFetcher.MAX_RESPONSE_LOG_LENGTH in caplog.text
+    assert "x" * (StockCodeFetcher.MAX_RESPONSE_LOG_LENGTH + 1) not in caplog.text
 
 
 def test_stock_code_fetcher_propagates_http_errors(

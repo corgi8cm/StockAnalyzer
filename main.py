@@ -69,7 +69,7 @@ from src.tracker import (
     Vote,
 )
 
-APP_VERSION = "3.6.2"
+APP_VERSION = "3.6.3"
 
 logger = logging.getLogger(__name__)
 

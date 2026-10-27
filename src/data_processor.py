@@ -66,6 +66,8 @@ class NumericConverter:
 
 class StockCodeFetcher:
     """Fetches stock codes from online sources."""
+
+    MAX_RESPONSE_LOG_LENGTH = 2000
     
     @staticmethod
     def fetch_from_url(url: str) -> list[StockCode]:
@@ -80,6 +82,19 @@ class StockCodeFetcher:
                 if len(row) >= 2
             ]
         except (KeyError, IndexError, TypeError, ValueError) as exc:
+            response_content = response.text
+            truncated = (
+                len(response_content)
+                > StockCodeFetcher.MAX_RESPONSE_LOG_LENGTH
+            )
+            logger.error(
+                "Stock-code response has an unexpected format "
+                "(%s: %s). Response content%s: %r",
+                type(exc).__name__,
+                exc,
+                " (truncated)" if truncated else "",
+                response_content[: StockCodeFetcher.MAX_RESPONSE_LOG_LENGTH],
+            )
             raise ValueError(
                 f"Stock-code response from {url} has an unexpected format."
             ) from exc
