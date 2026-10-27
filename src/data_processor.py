@@ -87,6 +87,18 @@ class StockCodeFetcher:
 
 class DateCalculator:
     """Utility for date calculations."""
+
+    _DATE_FORMATS = ("%Y%m%d", "%Y-%m-%d")
+
+    @staticmethod
+    def parse_date(date_string: str) -> date | None:
+        """Parse a date string in a supported format, or return ``None``."""
+        for date_format in DateCalculator._DATE_FORMATS:
+            try:
+                return datetime.strptime(date_string.strip(), date_format).date()
+            except ValueError:
+                continue
+        return None
     
     @staticmethod
     def get_workdays_before(start_date: date, n: int) -> date:

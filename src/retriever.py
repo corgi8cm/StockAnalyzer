@@ -196,11 +196,13 @@ class Retriever:
         )
         for report_path in report_paths:
             report = pd.read_excel(report_path, sheet_name="Close Prices")
-            date_columns = [
-                (column, str(column))
-                for column in report.columns
-                if re.fullmatch(r"\d{8}", str(column))
-            ]
+            date_columns = []
+            for column in report.columns:
+                parsed_date = DateCalculator.parse_date(str(column))
+                if parsed_date is not None:
+                    date_columns.append(
+                        (column, parsed_date.strftime("%Y%m%d"))
+                    )
             if "code" not in report.columns or not date_columns:
                 logger.warning(
                     "Skipping legacy close-price report with unexpected columns: %s",

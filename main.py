@@ -17,6 +17,7 @@ import pandas as pd
 import shioaji as sj
 from tqdm import tqdm
 
+from src.data_processor import DateCalculator
 from src.models import (
     AnalysisConfig,
     FilteringConfig,
@@ -54,7 +55,7 @@ from src.tracker import (
     Vote,
 )
 
-APP_VERSION = "3.6.0"
+APP_VERSION = "3.6.1"
 
 logger = logging.getLogger(__name__)
 
@@ -359,15 +360,9 @@ def generate_signal_html_report(
 
     date_columns: list[tuple[datetime.date, str]] = []
     for column in analyze_results.columns:
-        for date_format in ("%Y%m%d", "%Y-%m-%d"):
-            try:
-                parsed_date = datetime.datetime.strptime(
-                    str(column).strip(), date_format
-                ).date()
-            except ValueError:
-                continue
+        parsed_date = DateCalculator.parse_date(str(column))
+        if parsed_date is not None:
             date_columns.append((parsed_date, column))
-            break
     date_columns.sort(key=lambda item: item[0])
     if not date_columns:
         raise ValueError("分析結果中找不到有效的日期欄位。")
@@ -511,16 +506,9 @@ def summarize_analyze_report(
     for column in report.columns:
         if column in required_columns:
             continue
-        column_text = str(column).strip()
-        for date_format in ("%Y%m%d", "%Y-%m-%d"):
-            try:
-                parsed_date = datetime.datetime.strptime(
-                    column_text, date_format
-                ).date()
-            except ValueError:
-                continue
+        parsed_date = DateCalculator.parse_date(str(column))
+        if parsed_date is not None:
             date_columns.append((parsed_date, column))
-            break
     if not date_columns:
         raise ValueError("分析報表中找不到有效的日期欄位。")
     date_columns.sort(key=lambda item: item[0])
@@ -675,16 +663,9 @@ def summarize_analyze_signals(
     for column in report.columns:
         if column in required_columns:
             continue
-        column_text = str(column).strip()
-        for date_format in ("%Y%m%d", "%Y-%m-%d"):
-            try:
-                parsed_date = datetime.datetime.strptime(
-                    column_text, date_format
-                ).date()
-            except ValueError:
-                continue
+        parsed_date = DateCalculator.parse_date(str(column))
+        if parsed_date is not None:
             date_columns.append((parsed_date, column))
-            break
     if not date_columns:
         raise ValueError("分析報表中找不到有效的日期欄位。")
     date_columns.sort(key=lambda item: item[0])

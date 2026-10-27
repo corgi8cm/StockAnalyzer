@@ -202,6 +202,20 @@ def test_timestamp_to_date_converts_nanoseconds() -> None:
     assert DateCalculator.timestamp_to_date(timestamp) == "2024-01-02"
 
 
+@pytest.mark.parametrize(
+    ("date_string", "expected"),
+    [
+        ("20240131", date(2024, 1, 31)),
+        ("2024-01-31", date(2024, 1, 31)),
+        (" 20240131 ", date(2024, 1, 31)),
+        ("2024-02-30", None),
+        ("not-a-date", None),
+    ],
+)
+def test_parse_date(date_string: str, expected: date | None) -> None:
+    assert DateCalculator.parse_date(date_string) == expected
+
+
 def test_stock_filter_applies_registered_logic() -> None:
     stocks = [
         StockCode("2330", "TSMC"),

@@ -212,12 +212,14 @@ def test_preserve_first_seen_closes_rejects_mismatched_series_lengths(
     assert not (tmp_path / "prices.sqlite3").exists()
 
 
+@pytest.mark.parametrize("date_column", ["20240105", "2024-01-05"])
 def test_get_kbars_seeds_cache_from_existing_stock_data_reports(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    date_column: str,
 ) -> None:
     pd.DataFrame(
-        {"code": [2330], "name": ["TSMC"], "20240105": [100]}
+        {"code": [2330], "name": ["TSMC"], date_column: [100]}
     ).to_excel(tmp_path / "2024-01-08_stock_data.xlsx", sheet_name="Close Prices", index=False)
     retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
     monkeypatch.setattr(
