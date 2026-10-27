@@ -10,6 +10,10 @@ from src import gui as gui_module
 from src.gui import (
     Field,
     FORMS,
+    OrderReview,
+    OrderReviewItem,
+    OrderSubmission,
+    OrderSubmissionOutcome,
     StockAnalyzerGUI,
     TRACKER_PARAMETER_FIELDS,
     _parse_field_value,
@@ -234,7 +238,72 @@ def test_run_history_reports_result_to_message_queue(
     handler.assert_called_once_with("analysis.xlsx")
 
 
-def test_submit_reviewed_order_dispatches_quantity_and_lot(
+def test_selected_order_submissions_include_checked_rows_and_edits() -> None:
+    selected = OrderReviewItem(
+        OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
+        SimpleNamespace(get=lambda: True),
+        SimpleNamespace(get=lambda: "3"),
+        SimpleNamespace(get=lambda: "IntradayOdd"),
+    )
+    skipped = OrderReviewItem(
+        OrderRecommendation("2317", "Hon Hai", "SELL", 200, 1),
+        SimpleNamespace(get=lambda: False),
+        SimpleNamespace(get=lambda: "invalid"),
+        SimpleNamespace(get=lambda: "unsupported"),
+    )
+    review = OrderReview(
+        window=Mock(),
+        account=Mock(),
+        rows=[selected, skipped],
+        submit_button=Mock(),
+        controls=[],
+    )
+
+    assert StockAnalyzerGUI._get_selected_order_submissions(review) == [
+        OrderSubmission(selected.recommendation, 3, "IntradayOdd")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("quantity", "message"),
+    [("abc", "正整數"), ("0", "大於 0")],
+)
+def test_selected_order_submissions_reject_invalid_quantity(
+    quantity: str,
+    message: str,
+) -> None:
+    row = OrderReviewItem(
+        OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
+        SimpleNamespace(get=lambda: True),
+        SimpleNamespace(get=lambda: quantity),
+        SimpleNamespace(get=lambda: "Common"),
+    )
+    review = OrderReview(
+        window=Mock(),
+        account=Mock(),
+        rows=[row],
+        submit_button=Mock(),
+        controls=[],
+    )
+
+    with pytest.raises(ValueError, match=message):
+        StockAnalyzerGUI._get_selected_order_submissions(review)
+
+
+def test_selected_order_submissions_require_at_least_one_selection() -> None:
+    review = OrderReview(
+        window=Mock(),
+        account=Mock(),
+        rows=[],
+        submit_button=Mock(),
+        controls=[],
+    )
+
+    with pytest.raises(ValueError, match="至少勾選一筆"):
+        StockAnalyzerGUI._get_selected_order_submissions(review)
+
+
+def test_submit_reviewed_orders_dispatches_selected_batch_after_confirmation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     threads: list[object] = []
@@ -255,14 +324,26 @@ def test_submit_reviewed_order_dispatches_quantity_and_lot(
     handler = Mock()
     session = OrderSession(Mock(), Mock(), [], simulation=True)
     account = object()
-    recommendation = OrderRecommendation("2330", "TSMC", "BUY", 100, 2)
-    review = SimpleNamespace(
-        recommendations=[recommendation],
-        index=0,
-        quantity_var=SimpleNamespace(get=lambda: "3"),
-        lot_var=SimpleNamespace(get=lambda: "IntradayOdd"),
+    rows = [
+        OrderReviewItem(
+            OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
+            SimpleNamespace(get=lambda: True),
+            SimpleNamespace(get=lambda: "3"),
+            SimpleNamespace(get=lambda: "IntradayOdd"),
+        ),
+        OrderReviewItem(
+            OrderRecommendation("2317", "Hon Hai", "SELL", 200, 1),
+            SimpleNamespace(get=lambda: True),
+            SimpleNamespace(get=lambda: "1"),
+            SimpleNamespace(get=lambda: "Common"),
+        ),
+    ]
+    review = OrderReview(
+        window=object(),
         account=account,
+        rows=rows,
         submit_button=Mock(),
+        controls=[Mock(), Mock()],
     )
     app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
     app.running = False
@@ -270,51 +351,180 @@ def test_submit_reviewed_order_dispatches_quantity_and_lot(
     app.order_session = session
     app.handlers = {"place_order": handler}
     app.status_var = Mock()
+    app.progress_bar = Mock()
     app.run_buttons = []
     app.messages = queue.Queue()
+    confirm = Mock(return_value=True)
+    monkeypatch.setattr(gui_module.messagebox, "askyesno", confirm)
 
-    app._submit_reviewed_order()
+    app._submit_reviewed_orders()
 
     assert len(threads) == 1
     thread = threads[0]
     assert thread.target == app._run_order_submission
     assert thread.args == (
         handler,
-        {
-            "session": session,
-            "account": account,
-            "recommendation": recommendation,
-            "quantity": 3,
-            "order_lot": "IntradayOdd",
-        },
-        3,
-        "IntradayOdd",
+        session,
+        account,
+        [
+            OrderSubmission(rows[0].recommendation, 3, "IntradayOdd"),
+            OrderSubmission(rows[1].recommendation, 1, "Common"),
+        ],
     )
-    assert app.messages.get_nowait() == ("log", "送出買入委託：2330")
+    assert confirm.call_args.args[1].count("即將送出 2 筆模擬") == 1
+    assert "2330" in confirm.call_args.args[1]
+    assert "2317" in confirm.call_args.args[1]
+    assert app.messages.get_nowait() == ("log", "送出批次委託：2 筆")
 
 
-def test_submit_reviewed_order_rejects_nonpositive_quantity(
+def test_submit_reviewed_orders_requires_valid_checked_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     showerror = Mock()
     monkeypatch.setattr(gui_module.messagebox, "showerror", showerror)
     session = OrderSession(Mock(), Mock(), [], simulation=True)
-    review = SimpleNamespace(
-        quantity_var=SimpleNamespace(get=lambda: "0"),
+    row = OrderReviewItem(
+        OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
+        SimpleNamespace(get=lambda: True),
+        SimpleNamespace(get=lambda: "0"),
+        SimpleNamespace(get=lambda: "Common"),
+    )
+    review = OrderReview(
         window=object(),
+        account=Mock(),
+        rows=[row],
+        submit_button=Mock(),
+        controls=[],
     )
     app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
     app.running = False
     app.order_review = review
     app.order_session = session
 
-    app._submit_reviewed_order()
+    app._submit_reviewed_orders()
 
     showerror.assert_called_once_with(
-        "數量無效",
-        "委託數量必須大於 0。",
+        "委託資料無效",
+        "股票 2330 的委託數量必須大於 0。",
         parent=review.window,
     )
+
+
+def test_submit_reviewed_orders_does_not_dispatch_when_confirmation_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    confirm = Mock(return_value=False)
+    monkeypatch.setattr(gui_module.messagebox, "askyesno", confirm)
+    session = OrderSession(Mock(), Mock(), [], simulation=True)
+    row = OrderReviewItem(
+        OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
+        SimpleNamespace(get=lambda: True),
+        SimpleNamespace(get=lambda: "1"),
+        SimpleNamespace(get=lambda: "Common"),
+    )
+    review = OrderReview(
+        window=object(),
+        account=Mock(),
+        rows=[row],
+        submit_button=Mock(),
+        controls=[],
+    )
+    handler = Mock()
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.running = False
+    app.order_review = review
+    app.order_session = session
+    app.handlers = {"place_order": handler}
+
+    app._submit_reviewed_orders()
+
+    confirm.assert_called_once()
+    handler.assert_not_called()
+    assert app.running is False
+
+
+def test_run_order_submission_reports_partial_failure_and_continues() -> None:
+    submissions = [
+        OrderSubmission(
+            OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
+            1,
+            "Common",
+        ),
+        OrderSubmission(
+            OrderRecommendation("2317", "Hon Hai", "SELL", 200, 1),
+            2,
+            "IntradayOdd",
+        ),
+    ]
+    handler = Mock(side_effect=["accepted", RuntimeError("broker rejected")])
+    session = OrderSession(Mock(), Mock(), [], simulation=True)
+    account = Mock()
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.messages = queue.Queue()
+
+    app._run_order_submission(handler, session, account, submissions)
+
+    kind, outcomes = app.messages.get_nowait()
+    assert kind == "order_batch_submit_complete"
+    assert outcomes == [
+        OrderSubmissionOutcome(submissions[0], result="accepted"),
+        OrderSubmissionOutcome(
+            submissions[1], error="broker rejected"
+        ),
+    ]
+    assert handler.call_count == 2
+
+
+def test_drain_messages_summarizes_partial_batch_order_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    submissions = [
+        OrderSubmission(
+            OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
+            1,
+            "Common",
+        ),
+        OrderSubmission(
+            OrderRecommendation("2317", "Hon Hai", "SELL", 200, 1),
+            2,
+            "IntradayOdd",
+        ),
+    ]
+    review_window = Mock()
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.root = Mock()
+    app.messages = queue.Queue()
+    app.messages.put(
+        (
+            "order_batch_submit_complete",
+            [
+                OrderSubmissionOutcome(submissions[0], result="accepted"),
+                OrderSubmissionOutcome(
+                    submissions[1], error="broker rejected"
+                ),
+            ],
+        )
+    )
+    app.order_review = SimpleNamespace(window=review_window)
+    app._append_log = Mock()
+    app._finish = Mock()
+    app._order_result_description = Mock(return_value="委託編號 123")
+    notify = Mock()
+    monkeypatch.setattr(gui_module.messagebox, "showwarning", notify)
+
+    app._drain_messages()
+
+    app._finish.assert_called_once_with("批次委託完成：成功 1 筆、失敗 1 筆")
+    review_window.destroy.assert_called_once_with()
+    assert app.order_review is None
+    app._append_log.assert_any_call(
+        "買入委託已送出：2330 1張 @ 100；委託編號 123"
+    )
+    app._append_log.assert_any_call(
+        "賣出委託失敗：2317 2股；broker rejected"
+    )
+    notify.assert_called_once()
+    app.root.after.assert_called_once_with(100, app._drain_messages)
 
 
 def test_write_trade_history_report_creates_buy_and_sell_sheets(

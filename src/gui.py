@@ -118,15 +118,34 @@ class HistoryPanel:
 
 
 @dataclass
-class OrderReview:
-    window: tk.Toplevel
-    recommendations: list[OrderRecommendation]
-    account: sj.Account
-    index: int
+class OrderReviewItem:
+    recommendation: OrderRecommendation
+    selected_var: tk.BooleanVar
     quantity_var: tk.StringVar
     lot_var: tk.StringVar
-    summary_var: tk.StringVar
+
+
+@dataclass(frozen=True)
+class OrderSubmission:
+    recommendation: OrderRecommendation
+    quantity: int
+    lot: str
+
+
+@dataclass(frozen=True)
+class OrderSubmissionOutcome:
+    submission: OrderSubmission
+    result: object | None = None
+    error: str | None = None
+
+
+@dataclass
+class OrderReview:
+    window: tk.Toplevel
+    account: sj.Account
+    rows: list[OrderReviewItem]
     submit_button: ttk.Button
+    controls: list[ttk.Widget]
 
 
 def _write_trade_history_report(
@@ -862,7 +881,7 @@ class StockAnalyzerGUI:
         self.order_logout_button.pack(side=tk.RIGHT)
         self.order_submit_button = ttk.Button(
             controls,
-            text="逐筆預覽並送出委託",
+            text="審核並批次送出",
             command=self._start_order_review,
             state=tk.DISABLED,
         )
@@ -1137,126 +1156,232 @@ class StockAnalyzerGUI:
             return
 
         window = tk.Toplevel(self.root)
-        window.title("逐筆確認委託")
+        window.title("批次審核委託")
         window.transient(self.root)
-        window.resizable(False, False)
+        window.geometry("980x620")
+        window.minsize(800, 420)
         window.grab_set()
-        body = ttk.Frame(window, padding=(20, 16))
+        body = ttk.Frame(window, padding=(16, 12))
         body.pack(fill=tk.BOTH, expand=True)
-        summary_var = tk.StringVar()
-        ttk.Label(
-            body, textvariable=summary_var, font=("Segoe UI", 12, "bold")
-        ).pack(anchor=tk.W, pady=(0, 12))
+        mode = "模擬" if self.order_session.simulation else "正式"
         ttk.Label(
             body,
-            text=(
-                f"模式：{'模擬' if self.order_session.simulation else '正式'}"
-                "｜限價 ROD｜整股填張數，盤中零股填股數"
-            ),
+            text=f"{mode}模式｜帳戶：{self.order_account_var.get()}",
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor=tk.W, pady=(0, 4))
+        ttk.Label(
+            body,
+            text="勾選要送出的項目，逐列調整數量與單位；送出前會再次確認完整清單。",
             foreground="#586174",
-        ).pack(anchor=tk.W, pady=(0, 12))
-        inputs = ttk.Frame(body)
-        inputs.pack(fill=tk.X)
-        ttk.Label(inputs, text="委託單位").grid(
-            row=2, column=0, sticky=tk.W, padx=(0, 10), pady=5
+        ).pack(anchor=tk.W, pady=(0, 10))
+
+        table = ttk.Frame(body)
+        table.pack(fill=tk.BOTH, expand=True)
+        canvas = tk.Canvas(table, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(table, orient=tk.VERTICAL, command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        rows_frame = ttk.Frame(canvas)
+        rows_window = canvas.create_window(
+            (0, 0), window=rows_frame, anchor=tk.NW
         )
-        lot_var = tk.StringVar(value="Common")
-        lot_combo = ttk.Combobox(
-            inputs,
-            textvariable=lot_var,
-            values=("Common", "IntradayOdd"),
-            state="readonly",
-            width=18,
+        rows_frame.bind(
+            "<Configure>",
+            lambda _: canvas.configure(scrollregion=canvas.bbox("all")),
         )
-        lot_combo.grid(row=2, column=1, sticky=tk.W, pady=5)
-        ttk.Label(inputs, text="數量").grid(
-            row=3, column=0, sticky=tk.W, padx=(0, 10), pady=5
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfigure(
+                rows_window, width=event.width
+            ),
         )
-        quantity_var = tk.StringVar(value="1")
-        ttk.Entry(inputs, textvariable=quantity_var, width=20).grid(
-            row=3, column=1, sticky=tk.W, pady=5
+        canvas.bind(
+            "<MouseWheel>",
+            lambda event: canvas.yview_scroll(
+                int(-event.delta / 120), "units"
+            ),
         )
+
+        headers = (
+            ("", 0),
+            ("方向", 1),
+            ("股票代碼", 2),
+            ("名稱", 3),
+            ("建議限價", 4),
+            ("訊號數", 5),
+            ("數量", 6),
+            ("委託單位", 7),
+        )
+        for label, column in headers:
+            ttk.Label(
+                rows_frame, text=label, font=("Segoe UI", 9, "bold")
+            ).grid(row=0, column=column, sticky=tk.W, padx=4, pady=5)
+        rows_frame.columnconfigure(3, weight=1)
+
+        rows: list[OrderReviewItem] = []
+        controls: list[ttk.Widget] = []
+        for row_index, recommendation in enumerate(
+            self.order_recommendations, start=1
+        ):
+            selected_var = tk.BooleanVar(value=False)
+            quantity_var = tk.StringVar(value="1")
+            lot_var = tk.StringVar(value="Common")
+            rows.append(
+                OrderReviewItem(
+                    recommendation=recommendation,
+                    selected_var=selected_var,
+                    quantity_var=quantity_var,
+                    lot_var=lot_var,
+                )
+            )
+            checkbox = ttk.Checkbutton(rows_frame, variable=selected_var)
+            checkbox.grid(row=row_index, column=0, padx=4, pady=3)
+            controls.append(checkbox)
+            values = (
+                "買入" if recommendation.action == "BUY" else "賣出",
+                recommendation.code,
+                recommendation.name,
+                f"{recommendation.price:,.10g}",
+                str(recommendation.signal_count),
+            )
+            for column, value in enumerate(values, start=1):
+                ttk.Label(rows_frame, text=value).grid(
+                    row=row_index, column=column, sticky=tk.W, padx=4, pady=3
+                )
+            quantity_entry = ttk.Entry(
+                rows_frame, textvariable=quantity_var, width=8
+            )
+            quantity_entry.grid(row=row_index, column=6, padx=4, pady=3)
+            controls.append(quantity_entry)
+            lot_combo = ttk.Combobox(
+                rows_frame,
+                textvariable=lot_var,
+                values=("Common", "IntradayOdd"),
+                state="readonly",
+                width=14,
+            )
+            lot_combo.grid(row=row_index, column=7, padx=4, pady=3)
+            controls.append(lot_combo)
+
+        selected_count_var = tk.StringVar()
+
+        def update_selection_count(*_: object) -> None:
+            selected_count = sum(row.selected_var.get() for row in rows)
+            selected_count_var.set(
+                f"已選取 {selected_count} / {len(rows)} 筆"
+            )
+
+        for row in rows:
+            row.selected_var.trace_add("write", update_selection_count)
+        update_selection_count()
+        selection_controls = ttk.Frame(body)
+        selection_controls.pack(fill=tk.X, pady=(8, 0))
+        select_all_button = ttk.Button(
+            selection_controls,
+            text="全選",
+            command=lambda: self._set_order_review_selection(rows, True),
+        )
+        select_all_button.pack(side=tk.LEFT)
+        controls.append(select_all_button)
+        deselect_all_button = ttk.Button(
+            selection_controls,
+            text="全不選",
+            command=lambda: self._set_order_review_selection(rows, False),
+        )
+        deselect_all_button.pack(side=tk.LEFT, padx=(6, 12))
+        controls.append(deselect_all_button)
+        ttk.Label(
+            selection_controls,
+            textvariable=selected_count_var,
+            foreground="#586174",
+        ).pack(side=tk.LEFT)
+
         buttons = ttk.Frame(body)
-        buttons.pack(fill=tk.X, pady=(14, 0))
+        buttons.pack(fill=tk.X, pady=(12, 0))
+        submit_button = ttk.Button(
+            buttons,
+            text="送出勾選委託",
+            command=self._submit_reviewed_orders,
+        )
+        submit_button.pack(side=tk.RIGHT, padx=(8, 0))
+        ttk.Button(
+            buttons, text="取消", command=self._cancel_order_review
+        ).pack(side=tk.RIGHT)
         self.order_review = OrderReview(
             window=window,
-            recommendations=self.order_recommendations,
             account=account,
-            index=0,
-            quantity_var=quantity_var,
-            lot_var=lot_var,
-            summary_var=summary_var,
-            submit_button=ttk.Button(
-                buttons,
-                text="確認並送出此筆",
-                command=self._submit_reviewed_order,
-            ),
+            rows=rows,
+            submit_button=submit_button,
+            controls=controls,
         )
-        self.order_review.submit_button.pack(side=tk.RIGHT, padx=(8, 0))
-        ttk.Button(
-            buttons,
-            text="略過此筆",
-            command=self._skip_reviewed_order,
-        ).pack(side=tk.RIGHT)
-        ttk.Button(
-            buttons,
-            text="取消後續委託",
-            command=self._cancel_order_review,
-        ).pack(side=tk.RIGHT, padx=(0, 8))
         window.protocol("WM_DELETE_WINDOW", self._cancel_order_review)
-        self._show_order_review()
 
-    def _show_order_review(self) -> None:
-        review = self.order_review
-        if review is None:
-            return
-        if review.index >= len(review.recommendations):
-            review.window.destroy()
-            self.order_review = None
-            messagebox.showinfo(
-                "委託確認完成",
-                "所有建議委託均已逐筆處理。",
-                parent=self.root,
+    @staticmethod
+    def _set_order_review_selection(
+        rows: list[OrderReviewItem],
+        selected: bool,
+    ) -> None:
+        for row in rows:
+            row.selected_var.set(selected)
+
+    @staticmethod
+    def _get_selected_order_submissions(
+        review: OrderReview,
+    ) -> list[OrderSubmission]:
+        submissions: list[OrderSubmission] = []
+        for row in review.rows:
+            if not row.selected_var.get():
+                continue
+            recommendation = row.recommendation
+            try:
+                quantity = int(row.quantity_var.get().strip())
+            except ValueError as exc:
+                raise ValueError(
+                    f"股票 {recommendation.code} 的委託數量必須是正整數。"
+                ) from exc
+            if quantity <= 0:
+                raise ValueError(
+                    f"股票 {recommendation.code} 的委託數量必須大於 0。"
+                )
+            lot = row.lot_var.get()
+            if lot not in {"Common", "IntradayOdd"}:
+                raise ValueError(
+                    f"股票 {recommendation.code} 的委託單位無效。"
+                )
+            submissions.append(
+                OrderSubmission(recommendation, quantity, lot)
             )
-            return
-        recommendation = review.recommendations[review.index]
-        action_label = "買入" if recommendation.action == "BUY" else "賣出"
-        review.summary_var.set(
-            f"第 {review.index + 1}/{len(review.recommendations)} 筆："
-            f"{action_label} {recommendation.code}｜{recommendation.name}，"
-            f"建議限價 {recommendation.price:,.10g}"
-        )
-        review.quantity_var.set("1")
-        review.lot_var.set("Common")
-        review.submit_button.configure(state=tk.NORMAL)
+        if not submissions:
+            raise ValueError("請至少勾選一筆委託。")
+        return submissions
 
-    def _submit_reviewed_order(self) -> None:
+    def _submit_reviewed_orders(self) -> None:
         review = self.order_review
         session = self.order_session
         if self.running or review is None or session is None:
             return
         try:
-            quantity = int(review.quantity_var.get().strip())
-        except ValueError:
+            submissions = self._get_selected_order_submissions(review)
+        except ValueError as error:
             messagebox.showerror(
-                "數量無效", "委託數量必須是正整數。", parent=review.window
-            )
-            return
-        if quantity <= 0:
-            messagebox.showerror(
-                "數量無效", "委託數量必須大於 0。", parent=review.window
+                "委託資料無效", str(error), parent=review.window
             )
             return
 
-        recommendation = review.recommendations[review.index]
-        if not session.simulation and not messagebox.askyesno(
-            "確認正式委託",
-            f"即將送出正式限價 ROD 委託：\n"
-            f"{'買入' if recommendation.action == 'BUY' else '賣出'} "
-            f"{recommendation.code}｜{recommendation.name}\n"
-            f"價格：{recommendation.price:,.10g}\n"
-            f"單位：{'整股（張）' if review.lot_var.get() == 'Common' else '盤中零股（股）'}\n"
-            f"數量：{quantity}\n\n確認送出？",
+        mode = "模擬" if session.simulation else "正式"
+        order_lines = [
+            f"{'買入' if item.recommendation.action == 'BUY' else '賣出'} "
+            f"{item.recommendation.code}｜{item.recommendation.name}，"
+            f"{item.quantity}{'張' if item.lot == 'Common' else '股'}，"
+            f"限價 {item.recommendation.price:,.10g}"
+            for item in submissions
+        ]
+        if not messagebox.askyesno(
+            f"確認{mode}批次委託",
+            f"即將送出 {len(submissions)} 筆{mode}限價 ROD 委託：\n\n"
+            + "\n".join(order_lines)
+            + "\n\n送出後每筆委託將分別回報結果。確認送出？",
             parent=review.window,
         ):
             return
@@ -1267,64 +1392,48 @@ class StockAnalyzerGUI:
                 "設定錯誤", "未設定下單功能。", parent=review.window
             )
             return
-        lot = review.lot_var.get()
-        if lot not in {"Common", "IntradayOdd"}:
-            messagebox.showerror(
-                "委託單位無效", "請選擇整股或盤中零股。", parent=review.window
-            )
-            return
 
-        self._set_running("送出委託…")
+        self._set_running(f"送出批次委託（{len(submissions)} 筆）…")
         review.submit_button.configure(state=tk.DISABLED)
-        action_label = "買入" if recommendation.action == "BUY" else "賣出"
-        self.messages.put(
-            ("log", f"送出{action_label}委託：{recommendation.code}")
-        )
+        for control in review.controls:
+            control.configure(state=tk.DISABLED)
+        self.messages.put(("log", f"送出批次委託：{len(submissions)} 筆"))
         threading.Thread(
             target=self._run_order_submission,
-            args=(
-                handler,
-                {
-                    "session": session,
-                    "account": review.account,
-                    "recommendation": recommendation,
-                    "quantity": quantity,
-                    "order_lot": lot,
-                },
-                quantity,
-                lot,
-            ),
+            args=(handler, session, review.account, submissions),
             daemon=True,
         ).start()
 
     def _run_order_submission(
         self,
         handler: Callable[..., object],
-        values: dict[str, object],
-        quantity: int,
-        lot: str,
+        session: OrderSession,
+        account: sj.Account,
+        submissions: list[OrderSubmission],
     ) -> None:
-        try:
-            result = handler(**values)
-        except Exception as error:
-            logging.getLogger(__name__).exception(
-                "Brokerage order submission failed."
-            )
-            self.messages.put(("order_submit_error", str(error)))
-        else:
-            recommendation = values["recommendation"]
-            self.messages.put(
-                (
-                    "order_submit_success",
-                    (recommendation, quantity, lot, result),
+        outcomes: list[OrderSubmissionOutcome] = []
+        for submission in submissions:
+            try:
+                result = handler(
+                    session=session,
+                    account=account,
+                    recommendation=submission.recommendation,
+                    quantity=submission.quantity,
+                    order_lot=submission.lot,
                 )
-            )
-
-    def _skip_reviewed_order(self) -> None:
-        if self.order_review is None or self.running:
-            return
-        self.order_review.index += 1
-        self._show_order_review()
+            except Exception as error:
+                logging.getLogger(__name__).exception(
+                    "Brokerage order submission failed for %s.",
+                    submission.recommendation.code,
+                )
+                outcomes.append(
+                    OrderSubmissionOutcome(submission, error=str(error))
+                )
+            else:
+                outcomes.append(
+                    OrderSubmissionOutcome(submission, result=result)
+                )
+        self.messages.put(("order_batch_submit_complete", outcomes))
 
     def _cancel_order_review(self) -> None:
         if self.order_review is None or self.running:
@@ -1575,46 +1684,66 @@ class StockAnalyzerGUI:
                 messagebox.showinfo(
                     "登出完成", "下單帳戶已登出。", parent=self.root
                 )
-            elif kind == "order_submit_success":
-                if not isinstance(message, tuple) or len(message) != 4:
-                    self._finish("執行失敗")
-                    messagebox.showerror(
-                        "委託錯誤",
-                        "委託回傳格式不正確，請檢查券商委託狀態。",
-                        parent=self.root,
-                    )
-                    continue
-                recommendation, quantity, lot, result = message
-                if (
-                    not isinstance(recommendation, OrderRecommendation)
-                    or not isinstance(quantity, int)
-                    or lot not in {"Common", "IntradayOdd"}
+            elif kind == "order_batch_submit_complete":
+                if not isinstance(message, list) or not all(
+                    isinstance(item, OrderSubmissionOutcome)
+                    for item in message
                 ):
-                    self._finish("執行失敗")
+                    self._finish("委託結果格式錯誤")
                     messagebox.showerror(
                         "委託錯誤",
-                        "委託回傳資料格式不正確。",
+                        "批次委託結果格式不正確，請檢查券商委託狀態。",
                         parent=self.root,
                     )
                     continue
-                action = "買入" if recommendation.action == "BUY" else "賣出"
-                unit = "張" if lot == "Common" else "股"
-                result_text = self._order_result_description(result)
-                self._append_log(
-                    f"{action}委託已送出：{recommendation.code} "
-                    f"{quantity}{unit} @ {recommendation.price:,.10g}；"
-                    f"{result_text}"
-                )
-                self._finish("委託已送出")
+                succeeded = 0
+                failed = 0
+                for outcome in message:
+                    submission = outcome.submission
+                    recommendation = submission.recommendation
+                    action = "買入" if recommendation.action == "BUY" else "賣出"
+                    unit = "張" if submission.lot == "Common" else "股"
+                    if outcome.error is not None:
+                        failed += 1
+                        self._append_log(
+                            f"{action}委託失敗：{recommendation.code} "
+                            f"{submission.quantity}{unit}；{outcome.error}"
+                        )
+                    else:
+                        succeeded += 1
+                        result_text = self._order_result_description(
+                            outcome.result
+                        )
+                        self._append_log(
+                            f"{action}委託已送出：{recommendation.code} "
+                            f"{submission.quantity}{unit} "
+                            f"@ {recommendation.price:,.10g}；{result_text}"
+                        )
                 if self.order_review is not None:
-                    self.order_review.index += 1
-                    self._show_order_review()
-            elif kind == "order_submit_error":
-                self._append_log(f"委託送出失敗：{message}")
-                self._finish("委託送出失敗")
-                messagebox.showerror(
-                    "委託送出失敗", str(message), parent=self.root
+                    self.order_review.window.destroy()
+                    self.order_review = None
+                status = (
+                    f"批次委託完成：成功 {succeeded} 筆、失敗 {failed} 筆"
                 )
+                self._finish(status)
+                details = "\n".join(
+                    f"{outcome.submission.recommendation.code}："
+                    f"{'失敗 - ' + outcome.error if outcome.error else '已送出'}"
+                    for outcome in message
+                )
+                if failed:
+                    messagebox.showwarning(
+                        "批次委託結果",
+                        f"已送出 {succeeded} 筆，失敗 {failed} 筆。\n\n"
+                        f"{details}",
+                        parent=self.root,
+                    )
+                else:
+                    messagebox.showinfo(
+                        "批次委託完成",
+                        f"全部 {succeeded} 筆委託均已送出。\n\n{details}",
+                        parent=self.root,
+                    )
             elif kind == "history_success":
                 if not isinstance(message, list):
                     self._append_log("錯誤：分析結果整理器回傳格式不正確。")
