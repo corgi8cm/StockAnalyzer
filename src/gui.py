@@ -14,6 +14,7 @@ import tkinter as tk
 from typing import Callable
 
 import pandas as pd
+import shioaji as sj
 
 from src.constants import (
     API_KEY_FILENAME,
@@ -120,7 +121,7 @@ class HistoryPanel:
 class OrderReview:
     window: tk.Toplevel
     recommendations: list[OrderRecommendation]
-    account: object
+    account: sj.Account
     index: int
     quantity_var: tk.StringVar
     lot_var: tk.StringVar
@@ -368,7 +369,7 @@ class StockAnalyzerGUI:
         self.export_history_button: ttk.Button
         self.order_session: OrderSession | None = None
         self.order_recommendations: list[OrderRecommendation] = []
-        self.order_accounts: dict[str, object] = {}
+        self.order_accounts: dict[str, sj.Account] = {}
         self.order_review: OrderReview | None = None
         self.order_api_key_var = tk.StringVar(
             value=str(
@@ -1626,7 +1627,7 @@ class StockAnalyzerGUI:
         self.root.after(100, self._drain_messages)
 
     @staticmethod
-    def _order_account_label(account: object) -> str:
+    def _order_account_label(account: sj.Account) -> str:
         values = [
             str(getattr(account, "username", "")).strip(),
             str(getattr(account, "broker_id", "")).strip(),

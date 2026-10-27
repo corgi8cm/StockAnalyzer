@@ -69,7 +69,7 @@ from src.tracker import (
     Vote,
 )
 
-APP_VERSION = "3.6.3"
+APP_VERSION = "3.6.4"
 
 logger = logging.getLogger(__name__)
 
@@ -1278,7 +1278,7 @@ def _launch_gui() -> None:
         recommendation: OrderRecommendation,
         quantity: int,
         order_lot: str,
-    ) -> object:
+    ) -> sj.Trade:
         return submit_stock_limit_order(
             session,
             account,
