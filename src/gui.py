@@ -436,40 +436,92 @@ class StockAnalyzerGUI:
 
     def _build(self) -> None:
         style = ttk.Style(self.root)
-        if "vista" not in style.theme_names() and "clam" in style.theme_names():
+        if "clam" in style.theme_names():
             style.theme_use("clam")
+        style.configure("TLabel", font=("Segoe UI", 12), foreground="#172033")
+        style.configure(
+            "TButton",
+            font=("Segoe UI", 11, "bold"),
+            padding=(12, 8),
+        )
+        style.configure(
+            "TEntry",
+            font=("Segoe UI", 12),
+            padding=(8, 6),
+        )
+        style.configure(
+            "TCheckbutton",
+            font=("Segoe UI", 12),
+            padding=(4, 4),
+        )
+        style.configure(
+            "TRadiobutton",
+            font=("Segoe UI", 12),
+            padding=(4, 4),
+        )
         style.configure(
             "History.Treeview",
-            font=("Segoe UI", 12),
-            rowheight=34,
+            font=("Segoe UI", 13),
+            rowheight=38,
         )
         style.configure(
             "History.Treeview.Heading",
-            font=("Segoe UI", 12, "bold"),
-            padding=(10, 8),
+            font=("Segoe UI", 13, "bold"),
+            padding=(12, 10),
         )
         style.configure(
             "History.TLabelframe.Label",
+            font=("Segoe UI", 14, "bold"),
+        )
+        style.configure(
+            "TNotebook.Tab",
+            font=("Segoe UI", 12, "bold"),
+            padding=(18, 12),
+        )
+        style.configure(
+            "TLabelframe.Label",
+            font=("Segoe UI", 12, "bold"),
+        )
+        style.configure(
+            "Primary.TButton",
+            background="#0057b8",
+            foreground="#ffffff",
+            borderwidth=0,
+            padding=(18, 12),
             font=("Segoe UI", 13, "bold"),
         )
+        style.map(
+            "Primary.TButton",
+            background=[
+                ("disabled", "#64748b"),
+                ("pressed", "#003f87"),
+                ("active", "#004a9f"),
+            ],
+            foreground=[
+                ("disabled", "#ffffff"),
+                ("!disabled", "#ffffff"),
+            ],
+        )
 
-        container = ttk.Frame(self.root, padding=(20, 16))
+        container = ttk.Frame(self.root, padding=(26, 22))
         container.pack(fill=tk.BOTH, expand=True)
         ttk.Label(
             container,
             text="Stock Analyzer",
-            font=("Segoe UI", 22, "bold"),
+            font=("Segoe UI", 26, "bold"),
         ).pack(anchor=tk.W)
         ttk.Label(
             container,
             text=f"Version {self.app_version}",
-            foreground="#586174",
-        ).pack(anchor=tk.W, pady=(0, 4))
+            foreground="#334155",
+            font=("Segoe UI", 11),
+        ).pack(anchor=tk.W, pady=(2, 6))
         ttk.Label(
             container,
             text="選擇工作流程、指定檔案後執行。處理期間仍可查看即時紀錄。",
-            foreground="#586174",
-        ).pack(anchor=tk.W, pady=(2, 14))
+            foreground="#334155",
+            font=("Segoe UI", 12),
+        ).pack(anchor=tk.W, pady=(2, 18))
 
         self.notebook = ttk.Notebook(container)
         self.notebook.pack(fill=tk.BOTH, expand=True)
@@ -479,13 +531,16 @@ class StockAnalyzerGUI:
         self._add_order_tab()
 
         footer = ttk.Frame(container)
-        footer.pack(fill=tk.X, pady=(12, 5))
-        ttk.Label(footer, text="執行紀錄", font=("Segoe UI", 10, "bold")).pack(
+        footer.pack(fill=tk.X, pady=(16, 7))
+        ttk.Label(footer, text="執行紀錄", font=("Segoe UI", 12, "bold")).pack(
             side=tk.LEFT
         )
-        ttk.Label(footer, textvariable=self.status_var, foreground="#586174").pack(
-            side=tk.RIGHT
-        )
+        ttk.Label(
+            footer,
+            textvariable=self.status_var,
+            foreground="#334155",
+            font=("Segoe UI", 11),
+        ).pack(side=tk.RIGHT)
         self.progress_bar = ttk.Progressbar(
             footer,
             mode="indeterminate",
@@ -497,13 +552,13 @@ class StockAnalyzerGUI:
             height=9,
             wrap=tk.WORD,
             state=tk.DISABLED,
-            font=("Consolas", 9),
+            font=("Consolas", 10),
         )
         self.log_widget.pack(fill=tk.BOTH, expand=False)
 
     def _add_form(self, form: Form) -> None:
         action = form.action
-        tab = ttk.Frame(self.notebook, padding=(22, 20))
+        tab = ttk.Frame(self.notebook, padding=(26, 24))
         self.notebook.add(tab, text=form.title)
         footer = ttk.Frame(tab)
         footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0))
@@ -515,8 +570,9 @@ class StockAnalyzerGUI:
                 footer,
                 text=button_text,
                 command=lambda action=action_name: self._start(action),
+                style="Primary.TButton",
             )
-            button.pack(side=tk.RIGHT, padx=(8, 0))
+            button.pack(side=tk.RIGHT, padx=(10, 0))
             self.run_buttons.append(button)
 
         content_canvas = tk.Canvas(tab, highlightthickness=0)
@@ -552,7 +608,7 @@ class StockAnalyzerGUI:
             content,
             text=form.description,
             wraplength=850,
-            foreground="#586174",
+            foreground="#334155",
         ).pack(anchor=tk.W, pady=(0, 18))
 
         fields_frame = ttk.Frame(content)
@@ -569,7 +625,7 @@ class StockAnalyzerGUI:
                 column=grid_column,
                 sticky=tk.EW,
                 padx=(0, 16),
-                pady=6,
+                pady=8,
             )
             self._create_inline_field(field_frame, field, variable)
         fields_frame.columnconfigure(0, weight=1)
@@ -661,7 +717,7 @@ class StockAnalyzerGUI:
                 ttk.Label(
                     strategy_frame,
                     text=description,
-                    foreground="#586174",
+                    foreground="#334155",
                 ).grid(
                     row=1,
                     column=2,
@@ -696,7 +752,8 @@ class StockAnalyzerGUI:
         ttk.Label(
             parent,
             textvariable=error_var,
-            foreground="#c62828",
+            foreground="#b91c1c",
+            font=("Segoe UI", 11, "bold"),
             wraplength=420,
             justify=tk.LEFT,
         ).pack(anchor=tk.W)
@@ -770,11 +827,12 @@ class StockAnalyzerGUI:
             text=guide,
             justify=tk.LEFT,
             wraplength=1000,
-            foreground="#303846",
+            foreground="#172033",
+            font=("Segoe UI", 12),
         ).pack(anchor=tk.W, fill=tk.X)
 
     def _add_history_tab(self) -> None:
-        tab = ttk.Frame(self.notebook, padding=(22, 20))
+        tab = ttk.Frame(self.notebook, padding=(26, 24))
         self.notebook.add(tab, text="買賣紀錄查詢")
         ttk.Label(
             tab,
@@ -783,7 +841,7 @@ class StockAnalyzerGUI:
                 "買入或賣出訊號：買入列於左側，賣出列於右側；每支股票各自使用一個表格。"
             ),
             wraplength=850,
-            foreground="#586174",
+            foreground="#334155",
         ).pack(anchor=tk.W, pady=(0, 14))
 
         file_row = ttk.Frame(tab)
@@ -801,6 +859,7 @@ class StockAnalyzerGUI:
             file_row,
             text="載入並整理",
             command=self._load_history,
+            style="Primary.TButton",
         )
         self.history_button.pack(side=tk.LEFT, padx=(8, 0))
         self.run_buttons.append(self.history_button)
@@ -826,7 +885,7 @@ class StockAnalyzerGUI:
         )
 
     def _add_order_tab(self) -> None:
-        tab = ttk.Frame(self.notebook, padding=(22, 20))
+        tab = ttk.Frame(self.notebook, padding=(26, 24))
         self.notebook.add(tab, text="下單建議")
         ttk.Label(
             tab,
@@ -835,11 +894,13 @@ class StockAnalyzerGUI:
                 "賣出取最高值。每筆委託均需逐筆確認；預設使用模擬模式。"
             ),
             wraplength=950,
-            foreground="#586174",
+            foreground="#334155",
         ).pack(anchor=tk.W, pady=(0, 12))
 
-        credentials = ttk.LabelFrame(tab, text="憑證與分析檔案", padding=(10, 8))
-        credentials.pack(fill=tk.X)
+        credentials = ttk.LabelFrame(
+            tab, text="憑證與分析檔案", padding=(14, 12)
+        )
+        credentials.pack(fill=tk.X, pady=(4, 0))
         self._add_order_file_row(
             credentials,
             row=0,
@@ -915,6 +976,7 @@ class StockAnalyzerGUI:
             controls,
             text="登入並載入建議",
             command=self._load_order_setup,
+            style="Primary.TButton",
         )
         self.order_connect_button.pack(side=tk.LEFT)
         ttk.Label(
@@ -942,6 +1004,7 @@ class StockAnalyzerGUI:
             text="審核並批次送出",
             command=self._start_order_review,
             state=tk.DISABLED,
+            style="Primary.TButton",
         )
         self.order_submit_button.pack(side=tk.RIGHT, padx=(0, 8))
 
@@ -960,7 +1023,7 @@ class StockAnalyzerGUI:
             tab,
             text="委託固定採限價 ROD；整股數量以張輸入，盤中零股以股輸入。"
             "正式模式另需 CA 憑證，密碼只供本次連線使用。",
-            foreground="#586174",
+            foreground="#334155",
         ).pack(anchor=tk.W, pady=(8, 0))
 
     @staticmethod
@@ -1230,7 +1293,7 @@ class StockAnalyzerGUI:
         ttk.Label(
             body,
             text="勾選要送出的項目，逐列調整數量與單位；送出前會再次確認完整清單。",
-            foreground="#586174",
+            foreground="#334155",
         ).pack(anchor=tk.W, pady=(0, 10))
 
         table = ttk.Frame(body)
@@ -1273,7 +1336,7 @@ class StockAnalyzerGUI:
         )
         for label, column in headers:
             ttk.Label(
-                rows_frame, text=label, font=("Segoe UI", 9, "bold")
+                rows_frame, text=label, font=("Segoe UI", 11, "bold")
             ).grid(row=0, column=column, sticky=tk.W, padx=4, pady=5)
         rows_frame.columnconfigure(3, weight=1)
 
@@ -1352,7 +1415,7 @@ class StockAnalyzerGUI:
         ttk.Label(
             selection_controls,
             textvariable=selected_count_var,
-            foreground="#586174",
+            foreground="#334155",
         ).pack(side=tk.LEFT)
 
         buttons = ttk.Frame(body)
@@ -1361,6 +1424,7 @@ class StockAnalyzerGUI:
             buttons,
             text="送出勾選委託",
             command=self._submit_reviewed_orders,
+            style="Primary.TButton",
         )
         submit_button.pack(side=tk.RIGHT, padx=(8, 0))
         ttk.Button(
