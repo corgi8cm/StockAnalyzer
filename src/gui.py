@@ -15,6 +15,12 @@ from typing import Callable
 
 import pandas as pd
 
+from src.constants import (
+    API_KEY_FILENAME,
+    DEFAULT_API_KEY_NAME,
+    SHEET_BUY_SIGNALS,
+    SHEET_SELL_SIGNALS,
+)
 from src.models import AnalysisConfig, TradeSignal
 from src.tracker import BottomRebound, DrawdownRefill, TopPullback
 from src.trading import OrderRecommendation, OrderSession, OrderSetup
@@ -149,10 +155,10 @@ def _write_trade_history_report(
     report = pd.DataFrame(records, columns=columns)
     with pd.ExcelWriter(path) as writer:
         report.loc[report["訊號"] == "BUY"].to_excel(
-            writer, sheet_name="買入訊號", index=False
+            writer, sheet_name=SHEET_BUY_SIGNALS, index=False
         )
         report.loc[report["訊號"] == "SELL"].to_excel(
-            writer, sheet_name="賣出訊號", index=False
+            writer, sheet_name=SHEET_SELL_SIGNALS, index=False
         )
 
 
@@ -276,9 +282,16 @@ FORMS = (
                 "api_key",
                 "API 憑證 YAML",
                 filetypes=(("YAML 檔案", "*.yaml *.yml"),),
-                default=str(Path(__file__).resolve().parent.parent / "api_key.yaml"),
+                default=str(
+                    Path(__file__).resolve().parent.parent / API_KEY_FILENAME
+                ),
             ),
-            Field("api_key_name", "憑證區段名稱", "text", default="SecondKey"),
+            Field(
+                "api_key_name",
+                "憑證區段名稱",
+                "text",
+                default=DEFAULT_API_KEY_NAME,
+            ),
         ),
         actions=(
             (
@@ -358,9 +371,11 @@ class StockAnalyzerGUI:
         self.order_accounts: dict[str, object] = {}
         self.order_review: OrderReview | None = None
         self.order_api_key_var = tk.StringVar(
-            value=str(Path(__file__).resolve().parent.parent / "api_key.yaml")
+            value=str(
+                Path(__file__).resolve().parent.parent / API_KEY_FILENAME
+            )
         )
-        self.order_api_key_name_var = tk.StringVar(value="SecondKey")
+        self.order_api_key_name_var = tk.StringVar(value=DEFAULT_API_KEY_NAME)
         self.order_report_var = tk.StringVar()
         self.order_simulation_var = tk.BooleanVar(value=True)
         self.order_ca_path_var = tk.StringVar()

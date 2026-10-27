@@ -17,6 +17,20 @@ import pandas as pd
 import shioaji as sj
 from tqdm import tqdm
 
+from src.constants import (
+    ANALYZE_RESULT_FILENAME_SUFFIX,
+    CALCULATION_REPORT_FILENAME_SUFFIX,
+    SHEET_ANALYZE_RESULT,
+    SHEET_CLOSE_PRICES,
+    SHEET_FUNDAMENTALS,
+    SHEET_INCREASE_RATE,
+    SHEET_LONG_TERM_RSI,
+    SHEET_SHORT_BIAS_RATIOS,
+    SHEET_SHORT_TERM_RSI,
+    SHEET_VOLUME,
+    SIGNAL_CHARTS_FILENAME_SUFFIX,
+    STOCK_DATA_FILENAME_SUFFIX,
+)
 from src.data_processor import DateCalculator
 from src.models import (
     AnalysisConfig,
@@ -55,7 +69,7 @@ from src.tracker import (
     Vote,
 )
 
-APP_VERSION = "3.6.1"
+APP_VERSION = "3.6.2"
 
 logger = logging.getLogger(__name__)
 
@@ -339,12 +353,14 @@ def run_analyze(
     df_analyze_result = pd.DataFrame(series_results)
     df_analyze_result.index.names = ["Code", "Name", "Description"]
 
-    filename = f"{date_obj}_analyze_result.xlsx"
+    filename = f"{date_obj}{ANALYZE_RESULT_FILENAME_SUFFIX}"
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
-        df_analyze_result.to_excel(writer, sheet_name="Analyze Result", index=True)
+        df_analyze_result.to_excel(
+            writer, sheet_name=SHEET_ANALYZE_RESULT, index=True
+        )
 
     logger.info(f"Saved technical analysis report to {filename}")
-    chart_filename = f"{date_obj}_signal_charts.html"
+    chart_filename = f"{date_obj}{SIGNAL_CHARTS_FILENAME_SUFFIX}"
     generate_signal_html_report(df_analyze_result, chart_filename)
     logger.info("Saved buy/sell signal charts to %s", chart_filename)
 
@@ -494,7 +510,9 @@ def summarize_analyze_report(
     Holding sessions count valid close-price observations inclusively from entry
     through exit or mark date. Returns are gross and exclude fees and taxes.
     """
-    report = pd.read_excel(analyze_data_file, sheet_name="Analyze Result")
+    report = pd.read_excel(
+        analyze_data_file, sheet_name=SHEET_ANALYZE_RESULT
+    )
     required_columns = {"Code", "Name", "Description"}
     missing_columns = required_columns.difference(report.columns)
     if missing_columns:
@@ -651,7 +669,9 @@ def summarize_analyze_signals(
     analyze_data_file: str | Path,
 ) -> list[TradeSignal]:
     """Return each stock's latest consecutive run of BUY or SELL signals."""
-    report = pd.read_excel(analyze_data_file, sheet_name="Analyze Result")
+    report = pd.read_excel(
+        analyze_data_file, sheet_name=SHEET_ANALYZE_RESULT
+    )
     required_columns = {"Code", "Name", "Description"}
     missing_columns = required_columns.difference(report.columns)
     if missing_columns:
@@ -813,9 +833,9 @@ def run_get_data(
         str(row["code"]): row["name"] for _, row in df_codes.iterrows()
     }
     stock_report_builder.set_code_name_map(code_name_map)
-    stock_report_builder.register_sheet("Fundamentals", df_codes)
-    stock_report_builder.register_sheet("Close Prices", close_series_map)
-    stock_report_builder.register_sheet("Volume", volume_series_map)
+    stock_report_builder.register_sheet(SHEET_FUNDAMENTALS, df_codes)
+    stock_report_builder.register_sheet(SHEET_CLOSE_PRICES, close_series_map)
+    stock_report_builder.register_sheet(SHEET_VOLUME, volume_series_map)
     stock_report_builder.build(date.strftime("%Y-%m-%d"))
     return True
 
@@ -895,16 +915,16 @@ def run_calculate(
     
     logger.info("匯出技術指標計算報表")
     builder = CalculationReportBuilder()
-    builder.register_sheet("Fundamentals", df_fundamentals)
-    builder.register_sheet("Short Term RSI", df_short_rsi)
-    builder.register_sheet("Long Term RSI", df_long_rsi)
+    builder.register_sheet(SHEET_FUNDAMENTALS, df_fundamentals)
+    builder.register_sheet(SHEET_SHORT_TERM_RSI, df_short_rsi)
+    builder.register_sheet(SHEET_LONG_TERM_RSI, df_long_rsi)
     # builder.register_sheet("RSI Crossovers", df_rsi_crossovers)
     # builder.register_sheet("Short MA", df_short_ma)
     # builder.register_sheet("Long MA", df_long_ma)
     # builder.register_sheet("MA Crossovers", df_ma_crossovers)
-    builder.register_sheet("Short Bias Ratios", df_bias_short)
+    builder.register_sheet(SHEET_SHORT_BIAS_RATIOS, df_bias_short)
     # builder.register_sheet("Long Bias Ratios", df_long_bias)
-    builder.register_sheet("Increase Rate", df_increase_rate)
+    builder.register_sheet(SHEET_INCREASE_RATE, df_increase_rate)
     builder.build(date_obj.strftime('%Y-%m-%d'))
 
 
@@ -1022,7 +1042,9 @@ def _launch_gui() -> None:
         )
         ranked = _filter_fundamentals(fundamentals, num)
         with pd.ExcelWriter(stock_list_path, engine="openpyxl") as writer:
-            ranked.to_excel(writer, sheet_name="Fundamentals", index=False)
+            ranked.to_excel(
+                writer, sheet_name=SHEET_FUNDAMENTALS, index=False
+            )
         logger.info(
             "Saved %s filtered stocks to %s", len(ranked), stock_list_path
         )
@@ -1046,8 +1068,12 @@ def _launch_gui() -> None:
     def calculate_report(
         stock_data: str, duration: int, config: AnalysisConfig
     ) -> None:
-        fundamentals = pd.read_excel(stock_data, sheet_name="Fundamentals")
-        close_prices = pd.read_excel(stock_data, sheet_name="Close Prices")
+        fundamentals = pd.read_excel(
+            stock_data, sheet_name=SHEET_FUNDAMENTALS
+        )
+        close_prices = pd.read_excel(
+            stock_data, sheet_name=SHEET_CLOSE_PRICES
+        )
         if close_prices.empty:
             raise ValueError("股票資料沒有任何股票，無法計算技術指標。")
         date_str = os.path.basename(stock_data).split("_")[0]
@@ -1063,12 +1089,16 @@ def _launch_gui() -> None:
         enabled_trackers: list[str],
     ) -> None:
         vip_data = (
-            pd.read_excel(vip, sheet_name="Fundamentals") if vip else None
+            pd.read_excel(vip, sheet_name=SHEET_FUNDAMENTALS) if vip else None
         )
-        close_prices = pd.read_excel(stock_data, sheet_name="Close Prices")
-        long_rsi = pd.read_excel(calculate_report, sheet_name="Long Term RSI")
+        close_prices = pd.read_excel(
+            stock_data, sheet_name=SHEET_CLOSE_PRICES
+        )
+        long_rsi = pd.read_excel(
+            calculate_report, sheet_name=SHEET_LONG_TERM_RSI
+        )
         short_bias = pd.read_excel(
-            calculate_report, sheet_name="Short Bias Ratios"
+            calculate_report, sheet_name=SHEET_SHORT_BIAS_RATIOS
         )
         analysis_dates = [
             column
@@ -1183,7 +1213,9 @@ def _launch_gui() -> None:
             ma_short_term_range=ma_short_term_range,
         )
         logger.info("步驟 2/3：計算技術指標；歷史=%s 日", calculate_duration)
-        calculate_report(f"{date}_stock_data.xlsx", calculate_duration, config)
+        calculate_report(
+            f"{date}{STOCK_DATA_FILENAME_SUFFIX}", calculate_duration, config
+        )
 
     def analyze_only(
         date: str,
@@ -1212,8 +1244,8 @@ def _launch_gui() -> None:
             "、".join(enabled_trackers) if enabled_trackers else "無",
         )
         analyze_stocks(
-            f"{date}_calculate_report.xlsx",
-            f"{date}_stock_data.xlsx",
+            f"{date}{CALCULATION_REPORT_FILENAME_SUFFIX}",
+            f"{date}{STOCK_DATA_FILENAME_SUFFIX}",
             vip,
             config,
             enabled_trackers,
@@ -1290,8 +1322,8 @@ def _launch_gui() -> None:
             bottom_rebound_rsi_change_min=bottom_rebound_rsi_change_min,
             top_pullback_rsi_limit=top_pullback_rsi_limit,
         )
-        stock_data = f"{date}_stock_data.xlsx"
-        calculation_report = f"{date}_calculate_report.xlsx"
+        stock_data = f"{date}{STOCK_DATA_FILENAME_SUFFIX}"
+        calculation_report = f"{date}{CALCULATION_REPORT_FILENAME_SUFFIX}"
         logger.info(
             "步驟 1/3：下載日 K 線；股票清單=%s、日期=%s、回溯=%s 日",
             from_list,

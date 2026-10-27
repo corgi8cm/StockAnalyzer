@@ -5,6 +5,8 @@ from pathlib import Path
 import shioaji as sj
 import yaml
 
+from src.constants import DEFAULT_API_KEY_NAME
+
 logger: logging.Logger = logging.getLogger(__name__)
 
 
@@ -33,7 +35,7 @@ class ConfigLoader:
     @staticmethod
     def get_api_key(
         config_path: Path,
-        key_name: str = "SecondKey",
+        key_name: str = DEFAULT_API_KEY_NAME,
     ) -> dict[str, str]:
         """Return and validate one API credential section."""
         config = ConfigLoader.load_yaml(config_path)
@@ -78,7 +80,7 @@ class ApiManager:
     def login(
         self,
         key_path: Path,
-        key_name: str = "SecondKey",
+        key_name: str = DEFAULT_API_KEY_NAME,
         simulation: bool | None = None,
     ) -> sj.Shioaji:
         """Log in and return the active API client."""

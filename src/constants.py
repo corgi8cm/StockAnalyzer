@@ -1,0 +1,20 @@
+"""Shared defaults and names used across the stock analysis application."""
+
+DEFAULT_API_KEY_NAME = "SecondKey"
+API_KEY_FILENAME = "api_key.yaml"
+
+STOCK_DATA_FILENAME_SUFFIX = "_stock_data.xlsx"
+CALCULATION_REPORT_FILENAME_SUFFIX = "_calculate_report.xlsx"
+ANALYZE_RESULT_FILENAME_SUFFIX = "_analyze_result.xlsx"
+SIGNAL_CHARTS_FILENAME_SUFFIX = "_signal_charts.html"
+
+SHEET_FUNDAMENTALS = "Fundamentals"
+SHEET_CLOSE_PRICES = "Close Prices"
+SHEET_VOLUME = "Volume"
+SHEET_ANALYZE_RESULT = "Analyze Result"
+SHEET_SHORT_TERM_RSI = "Short Term RSI"
+SHEET_LONG_TERM_RSI = "Long Term RSI"
+SHEET_SHORT_BIAS_RATIOS = "Short Bias Ratios"
+SHEET_INCREASE_RATE = "Increase Rate"
+SHEET_BUY_SIGNALS = "買入訊號"
+SHEET_SELL_SIGNALS = "賣出訊號"

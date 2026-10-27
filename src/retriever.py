@@ -13,6 +13,7 @@ from typing import Dict, List, Optional
 from shioaji.data import Kbars
 from shioaji.contracts import Stock
 
+from src.constants import SHEET_CLOSE_PRICES, STOCK_DATA_FILENAME_SUFFIX
 from src.data_processor import DateCalculator
 
 logger = logging.getLogger(__name__)
@@ -188,14 +189,18 @@ class Retriever:
         if seeded:
             return
 
-        report_pattern = re.compile(r"\d{4}-\d{2}-\d{2}_stock_data\.xlsx")
+        report_pattern = re.compile(
+            rf"\d{{4}}-\d{{2}}-\d{{2}}{re.escape(STOCK_DATA_FILENAME_SUFFIX)}"
+        )
         report_paths = sorted(
             path
-            for path in self.price_cache_path.parent.glob("*_stock_data.xlsx")
+            for path in self.price_cache_path.parent.glob(
+                f"*{STOCK_DATA_FILENAME_SUFFIX}"
+            )
             if report_pattern.fullmatch(path.name)
         )
         for report_path in report_paths:
-            report = pd.read_excel(report_path, sheet_name="Close Prices")
+            report = pd.read_excel(report_path, sheet_name=SHEET_CLOSE_PRICES)
             date_columns = []
             for column in report.columns:
                 parsed_date = DateCalculator.parse_date(str(column))
