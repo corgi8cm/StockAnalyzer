@@ -567,18 +567,52 @@ class StockAnalyzerGUI:
     ) -> dict[str, tuple[Field, tk.StringVar]]:
         variables: dict[str, tk.BooleanVar] = {}
         parameter_fields: dict[str, tuple[Field, tk.StringVar]] = {}
-        for tracker in TRACKERS:
-            strategy_frame = ttk.LabelFrame(
-                parent, text=tracker.NAME, padding=(10, 8)
-            )
-            strategy_frame.pack(fill=tk.X, pady=(10, 0))
+        strategies_frame = ttk.LabelFrame(
+            parent, text="分析策略", padding=(10, 8)
+        )
+        strategies_frame.pack(fill=tk.X, pady=(10, 0))
+        for index, tracker in enumerate(TRACKERS):
             variable = tk.BooleanVar(value=True)
             variables[tracker.NAME] = variable
             ttk.Checkbutton(
-                strategy_frame,
+                strategies_frame,
                 text=f"啟用 {tracker.NAME}",
                 variable=variable,
-            ).grid(row=0, column=0, columnspan=4, sticky=tk.W, pady=(0, 4))
+            ).grid(
+                row=0,
+                column=index,
+                sticky=tk.W,
+                padx=(0, 12),
+            )
+
+        parameters_frame = ttk.Frame(strategies_frame)
+        parameters_expanded = tk.BooleanVar(value=False)
+        parameters_frame.grid(
+            row=2,
+            column=0,
+            columnspan=len(TRACKERS),
+            sticky=tk.EW,
+            pady=(4, 0),
+        )
+        parameters_frame.grid_remove()
+        toggle_button = ttk.Button(
+            strategies_frame,
+            text="顯示策略參數 ▸",
+            command=lambda: self._toggle_tracker_parameters(
+                parameters_frame, toggle_button, parameters_expanded
+            ),
+        )
+        toggle_button.grid(
+            row=1, column=0, columnspan=3, sticky=tk.W, pady=(8, 0)
+        )
+        for column in range(len(TRACKERS)):
+            strategies_frame.columnconfigure(column, weight=1)
+
+        for tracker in TRACKERS:
+            strategy_frame = ttk.LabelFrame(
+                parameters_frame, text=tracker.NAME, padding=(10, 8)
+            )
+            strategy_frame.pack(fill=tk.X, pady=(8, 0))
             for row, field in enumerate(
                 TRACKER_PARAMETER_FIELDS[tracker.NAME], start=1
             ):
@@ -609,6 +643,21 @@ class StockAnalyzerGUI:
         self.strategy_vars[action] = variables
         return parameter_fields
 
+    @staticmethod
+    def _toggle_tracker_parameters(
+        parameters_frame: ttk.Frame,
+        toggle_button: ttk.Button,
+        expanded: tk.BooleanVar,
+    ) -> None:
+        if expanded.get():
+            parameters_frame.grid_remove()
+            expanded.set(False)
+            toggle_button.configure(text="顯示策略參數 ▸")
+        else:
+            parameters_frame.grid()
+            expanded.set(True)
+            toggle_button.configure(text="隱藏策略參數 ▾")
+
     def _add_analysis_guide(self, parent: ttk.Frame) -> None:
         config = AnalysisConfig()
         rebound = BottomRebound()
@@ -626,7 +675,7 @@ class StockAnalyzerGUI:
             "以期間內上漲日數比例表示；此欄位寫入計算報表，但不參與買賣投票。\n"
             "5. 匯出 Fundamentals、短期／長期 RSI、BIAS、漲勢比率至計算報表；"
             "短期 RSI 與漲勢比率僅列入報表，不參與買賣投票。\n\n"
-            "買賣條件（比較每個交易日的指標變化；各策略門檻可在上方個別調整）\n"
+            "買賣條件（比較每個交易日的指標變化；各策略門檻可在下方策略參數中調整）\n"
             "• 買入策略：收盤價低於前次買入價的上方「拉回觸發比例」；"
             f"或符合底部反彈條件：長期 RSI ≤ "
             f"{rebound.long_rsi_restriction:g}（VIP ≤ "

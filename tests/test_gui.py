@@ -66,6 +66,32 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
     }
 
 
+def test_tracker_parameters_start_collapsed_and_can_be_toggled() -> None:
+    parameters_frame = Mock()
+    toggle_button = Mock()
+    expanded = Mock()
+    expanded.get.side_effect = [False, True]
+
+    StockAnalyzerGUI._toggle_tracker_parameters(
+        parameters_frame, toggle_button, expanded
+    )
+
+    parameters_frame.grid.assert_called_once_with()
+    expanded.set.assert_called_once_with(True)
+    toggle_button.configure.assert_called_once_with(text="隱藏策略參數 ▾")
+
+    StockAnalyzerGUI._toggle_tracker_parameters(
+        parameters_frame, toggle_button, expanded
+    )
+
+    parameters_frame.grid_remove.assert_called_once_with()
+    assert [call.args for call in expanded.set.call_args_list] == [
+        (True,),
+        (False,),
+    ]
+    toggle_button.configure.assert_called_with(text="顯示策略參數 ▸")
+
+
 def test_parse_field_value_checks_numeric_bounds() -> None:
     field = Field("ratio", "比例", "decimal", minimum=0.1, maximum=1.0)
 
