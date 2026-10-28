@@ -113,6 +113,7 @@ class Form:
 
 @dataclass
 class HistoryPanel:
+    frame: ttk.LabelFrame
     content: ttk.Frame
     tables: dict[tuple[str, str], ttk.Treeview]
 
@@ -640,6 +641,22 @@ class StockAnalyzerGUI:
 
         if action == "full_analysis":
             self._add_analysis_guide(content)
+        self._bind_mousewheel_to_widget_tree(content, content_canvas)
+
+    @staticmethod
+    def _bind_mousewheel_to_widget_tree(
+        widget: tk.Misc,
+        canvas: tk.Canvas,
+    ) -> None:
+        widget.bind(
+            "<MouseWheel>",
+            lambda event: canvas.yview_scroll(
+                int(-event.delta / 120) * 5, "units"
+            ),
+            add="+",
+        )
+        for child in widget.winfo_children():
+            StockAnalyzerGUI._bind_mousewheel_to_widget_tree(child, canvas)
 
     def _add_strategy_controls(
         self, parent: ttk.Frame, action: str
@@ -872,6 +889,23 @@ class StockAnalyzerGUI:
         self.export_history_button.pack(side=tk.LEFT, padx=(8, 0))
         self.run_buttons.append(self.export_history_button)
 
+        signal_buttons = ttk.Frame(tab)
+        signal_buttons.pack(fill=tk.X, pady=(0, 10))
+        self.history_signal_buttons = {
+            "BUY": ttk.Button(
+                signal_buttons,
+                text="最近連續買入訊號",
+                command=lambda: self._show_history_panel("BUY"),
+            ),
+            "SELL": ttk.Button(
+                signal_buttons,
+                text="最近連續賣出訊號",
+                command=lambda: self._show_history_panel("SELL"),
+            ),
+        }
+        self.history_signal_buttons["BUY"].pack(side=tk.LEFT, padx=(0, 8))
+        self.history_signal_buttons["SELL"].pack(side=tk.LEFT)
+
         results_frame = ttk.Frame(tab)
         results_frame.pack(fill=tk.BOTH, expand=True)
         results_frame.rowconfigure(0, weight=1)
@@ -883,6 +917,34 @@ class StockAnalyzerGUI:
         self.open_history = self._create_history_panel(
             results_frame, "最近連續賣出訊號", 1
         )
+        self._show_history_panel("BUY")
+
+    def _show_history_panel(self, signal: str) -> None:
+        panels = {
+            "BUY": self.closed_history,
+            "SELL": self.open_history,
+        }
+        selected_panel = panels[signal]
+        for panel in panels.values():
+            if panel is selected_panel:
+                panel.frame.grid(
+                    row=0,
+                    column=0,
+                    columnspan=2,
+                    sticky=tk.NSEW,
+                    padx=4,
+                    pady=5,
+                )
+            else:
+                panel.frame.grid_remove()
+        for button_signal, button in self.history_signal_buttons.items():
+            button.configure(
+                style=(
+                    "Primary.TButton"
+                    if button_signal == signal
+                    else "TButton"
+                )
+            )
 
     def _add_order_tab(self) -> None:
         tab = ttk.Frame(self.notebook, padding=(26, 24))
@@ -2026,7 +2088,7 @@ class StockAnalyzerGUI:
             "<Configure>",
             lambda event: canvas.itemconfigure(content_window, width=event.width),
         )
-        return HistoryPanel(content=content, tables={})
+        return HistoryPanel(frame=table, content=content, tables={})
 
     @staticmethod
     def _create_stock_history_table(
@@ -2065,6 +2127,11 @@ class StockAnalyzerGUI:
                 stretch=True,
             )
         history.grid(row=0, column=0, sticky=tk.NSEW)
+        scroll_history = lambda event: parent.master.yview_scroll(
+            int(-event.delta / 120) * 5, "units"
+        )
+        table.bind("<MouseWheel>", scroll_history)
+        history.bind("<MouseWheel>", scroll_history)
         return history
 
     def _set_running(self, status: str) -> None:

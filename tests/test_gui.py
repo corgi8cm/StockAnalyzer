@@ -1,6 +1,7 @@
 import queue
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Callable
 from unittest.mock import Mock
 
 import pandas as pd
@@ -69,6 +70,38 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         "bottom_rebound_rsi_change_min",
         "top_pullback_rsi_limit",
     }
+
+
+def test_form_mousewheel_binding_scrolls_from_nested_widgets() -> None:
+    class FakeWidget:
+        def __init__(
+            self,
+            children: list["FakeWidget"] | None = None,
+        ) -> None:
+            self.children = children or []
+            self.bindings: dict[str, Callable[..., object]] = {}
+
+        def bind(
+            self,
+            sequence: str,
+            callback: Callable[..., object],
+            add: str | None = None,
+        ) -> None:
+            assert add == "+"
+            self.bindings[sequence] = callback
+
+        def winfo_children(self) -> list["FakeWidget"]:
+            return self.children
+
+    nested_widget = FakeWidget()
+    content = FakeWidget([FakeWidget([nested_widget])])
+    canvas = Mock()
+
+    StockAnalyzerGUI._bind_mousewheel_to_widget_tree(content, canvas)
+
+    nested_widget.bindings["<MouseWheel>"](SimpleNamespace(delta=-120))
+
+    canvas.yview_scroll.assert_called_once_with(5, "units")
 
 
 def test_tracker_parameters_start_collapsed_and_can_be_toggled() -> None:
@@ -759,6 +792,68 @@ def test_history_success_retains_signals_and_enables_export(
         app.closed_history, app.open_history, [signal]
     )
     notify.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("signal", "visible_key", "hidden_key"),
+    [("BUY", "closed_history", "open_history"),
+     ("SELL", "open_history", "closed_history")],
+)
+def test_show_history_panel_displays_selected_signal_only(
+    signal: str,
+    visible_key: str,
+    hidden_key: str,
+) -> None:
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.closed_history = SimpleNamespace(frame=Mock())
+    app.open_history = SimpleNamespace(frame=Mock())
+    app.history_signal_buttons = {
+        "BUY": Mock(),
+        "SELL": Mock(),
+    }
+
+    app._show_history_panel(signal)
+
+    getattr(app, hidden_key).frame.grid_remove.assert_called_once_with()
+    getattr(app, visible_key).frame.grid.assert_called_once_with(
+        row=0,
+        column=0,
+        columnspan=2,
+        sticky=gui_module.tk.NSEW,
+        padx=4,
+        pady=5,
+    )
+    for button_signal, button in app.history_signal_buttons.items():
+        button.configure.assert_called_once_with(
+            style="Primary.TButton" if button_signal == signal else "TButton"
+        )
+
+
+def test_history_table_mousewheel_scrolls_history_panel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    table = Mock()
+    history = Mock()
+    canvas = Mock()
+    parent = Mock()
+    parent.master = canvas
+    monkeypatch.setattr(gui_module.ttk, "LabelFrame", Mock(return_value=table))
+    monkeypatch.setattr(gui_module.ttk, "Treeview", Mock(return_value=history))
+    signal = TradeSignal("9904", "寶成", "SELL", "2026-10-28", 30, -1.5)
+
+    StockAnalyzerGUI._create_stock_history_table(parent, signal)
+
+    table_scroll = table.bind.call_args.args[1]
+    history_scroll = history.bind.call_args.args[1]
+    table_scroll(SimpleNamespace(delta=-120))
+    history_scroll(SimpleNamespace(delta=120))
+
+    assert table.bind.call_args.args[0] == "<MouseWheel>"
+    assert history.bind.call_args.args[0] == "<MouseWheel>"
+    assert table_scroll is history_scroll
+    assert [
+        call.args for call in canvas.yview_scroll.call_args_list
+    ] == [(5, "units"), (-5, "units")]
 
 
 def test_export_history_starts_background_excel_export(
