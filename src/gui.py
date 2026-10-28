@@ -23,10 +23,15 @@ from src.constants import (
     SHEET_SELL_SIGNALS,
 )
 from src.models import AnalysisConfig, TradeSignal
-from src.tracker import BottomRebound, DrawdownRefill, TopPullback
+from src.tracker import (
+    BottomRebound,
+    DrawdownRefill,
+    MACDTracker,
+    TopPullback,
+)
 from src.trading import OrderRecommendation, OrderSession, OrderSetup
 
-TRACKERS = (DrawdownRefill, BottomRebound, TopPullback)
+TRACKERS = (DrawdownRefill, BottomRebound, TopPullback, MACDTracker)
 
 
 @dataclass(frozen=True)
@@ -96,6 +101,44 @@ TRACKER_PARAMETER_FIELDS = {
             default=str(AnalysisConfig().top_pullback_rsi_limit),
             minimum=0.0,
             maximum=100.0,
+        ),
+    ),
+    MACDTracker.NAME: (
+        Field(
+            "macd_fast_period",
+            "MACD 快線 EMA 週期",
+            "number",
+            default=str(AnalysisConfig().macd_fast_period),
+        ),
+        Field(
+            "macd_slow_period",
+            "MACD 慢線 EMA 週期",
+            "number",
+            default=str(AnalysisConfig().macd_slow_period),
+        ),
+        Field(
+            "macd_signal_period",
+            "MACD 訊號線 EMA 週期",
+            "number",
+            default=str(AnalysisConfig().macd_signal_period),
+        ),
+        Field(
+            "macd_history_days",
+            "MACD 計算回溯天數",
+            "number",
+            default=str(AnalysisConfig().macd_history_days),
+        ),
+        Field(
+            "macd_confirmation_days",
+            "MACD 交叉連續確認天數",
+            "number",
+            default=str(AnalysisConfig().macd_confirmation_days),
+        ),
+        Field(
+            "macd_opposite_signal_cooldown_days",
+            "MACD 訊號後反向冷卻天數",
+            "number",
+            default=str(AnalysisConfig().macd_opposite_signal_cooldown_days),
         ),
     ),
 }
@@ -338,6 +381,10 @@ FORMS = (
                     "rsi_short_term_range",
                     "rsi_long_term_range",
                     "ma_short_term_range",
+                    "macd_fast_period",
+                    "macd_slow_period",
+                    "macd_signal_period",
+                    "macd_history_days",
                 ),
             ),
             (
@@ -353,6 +400,8 @@ FORMS = (
                     "bottom_rebound_price_change_min",
                     "bottom_rebound_rsi_change_min",
                     "top_pullback_rsi_limit",
+                    "macd_confirmation_days",
+                    "macd_opposite_signal_cooldown_days",
                 ),
             ),
         ),
@@ -826,6 +875,11 @@ class StockAnalyzerGUI:
             "以期間內上漲日數比例表示；此欄位寫入計算報表，但不參與買賣投票。\n"
             "5. 匯出 Fundamentals、短期／長期 RSI、BIAS、漲勢比率至計算報表；"
             "短期 RSI 與漲勢比率僅列入報表，不參與買賣投票。\n\n"
+            "MACD 快線、慢線、訊號線週期及回溯天數可在下方策略參數中調整；"
+            "預設 EMA(5)、EMA(13)、EMA(4)，計算 DIF、Signal、"
+            "Histogram=(DIF−Signal)×2，並寫入計算報表。\n"
+            "MACD 交叉需連續維持指定交易日才確認；預設 3 日，且相同方向不重複發訊號，"
+            "直到相反方向訊號出現。\n"
             "買賣條件（比較每個交易日的指標變化；各策略門檻可在下方策略參數中調整）\n"
             "• 買入策略：收盤價低於前次買入價的上方「拉回觸發比例」；"
             f"或符合底部反彈條件：長期 RSI ≤ "
@@ -833,7 +887,10 @@ class StockAnalyzerGUI:
             f"{vip_rebound.long_rsi_restriction:g}）、BIAS 上升、收盤價上升，"
             f"且 RSI 變化 > {rebound.rsi_diff_restriction:g}。\n"
             f"• 賣出策略：長期 RSI ≥ {pullback.long_rsi_restriction:g} 且 BIAS 下降。\n"
-            "• 最終訊號：買入策略與賣出策略分別投票；買入票數較多為買入，"
+            "• MACD 短波段：DIF 上穿／下穿 Signal 需連續確認指定天數才買入／賣出；"
+            "買入仍須符合 DIF 零軸條件。柱狀體轉弱或持有滿 20 日仍可觸發賣出。\n"
+            "• 最終訊號：MACD 持倉退出訊號優先賣出；其餘買入策略與賣出策略分別投票，"
+            "買入票數較多為買入，"
             "賣出票數較多為賣出；"
             "票數相同或皆無訊號時為觀望（--）。VIP 清單只放寬底部反彈的長期 RSI 門檻。"
         )

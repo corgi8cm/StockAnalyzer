@@ -7,11 +7,104 @@ import pytest
 from src.parser import (
     BiasAnalyzer,
     IncreaseRateAnalyzer,
+    MACDAnalyzer,
     MovingAverageAnalyzer,
     RSIAnalyzer,
     VolumeAnalyzer,
 )
 from src.retriever import KbarsData
+
+
+def test_macd_analyzer_calculates_indicators_and_limits_history() -> None:
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 10, 12, 11, 14]],
+        columns=["code", "name", "d1", "d2", "d3", "d4"],
+    )
+    analyzer = MACDAnalyzer()
+    analyzer.set_close_prices(close_prices)
+
+    dif, signal, histogram = analyzer.build(history_days=3)
+
+    assert dif.columns.tolist() == ["code", "name", "d2", "d3", "d4"]
+    assert dif.loc[0, ["d2", "d3", "d4"]].tolist() == pytest.approx(
+        [0.38095238, 0.39002268, 0.94806176]
+    )
+    assert signal.loc[0, ["d2", "d3", "d4"]].tolist() == pytest.approx(
+        [0.15238095, 0.24743764, 0.52768729]
+    )
+    assert histogram.loc[0, ["d2", "d3", "d4"]].tolist() == pytest.approx(
+        [0.45714286, 0.28517008, 0.84074895]
+    )
+
+
+def test_macd_analyzer_accepts_custom_periods_and_calculation_days() -> None:
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 10, 12, 11, 14, 15]],
+        columns=["code", "name", "d1", "d2", "d3", "d4", "d5"],
+    )
+    analyzer = MACDAnalyzer()
+    analyzer.set_close_prices(close_prices)
+
+    dif, signal, histogram = analyzer.build(
+        history_days=2,
+        fast_period=2,
+        slow_period=3,
+        signal_period=2,
+        calculation_days=4,
+    )
+
+    assert dif.columns.tolist() == ["code", "name", "d4", "d5"]
+    assert dif.loc[0, ["d4", "d5"]].tolist() == pytest.approx(
+        [0.36111111, 0.49537037]
+    )
+    assert signal.loc[0, ["d4", "d5"]].tolist() == pytest.approx(
+        [0.20370370, 0.39814815]
+    )
+    assert histogram.loc[0, ["d4", "d5"]].tolist() == pytest.approx(
+        [0.31481481, 0.19444444]
+    )
+
+
+@pytest.mark.parametrize(
+    ("fast", "slow", "signal", "calculation_days"),
+    [(0, 13, 4, 60), (5, 5, 4, 60), (5, 13, 0, 60), (5, 13, 4, 0)],
+)
+def test_macd_analyzer_validates_periods_and_calculation_days(
+    fast: int,
+    slow: int,
+    signal: int,
+    calculation_days: int,
+) -> None:
+    analyzer = MACDAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame(
+            [["2330", "TSMC", 10, 11]],
+            columns=["code", "name", "d1", "d2"],
+        )
+    )
+
+    with pytest.raises(ValueError):
+        analyzer.build(1, fast, slow, signal, calculation_days)
+
+
+def test_macd_analyzer_requires_close_prices_and_valid_history() -> None:
+    with pytest.raises(ValueError, match="must be set"):
+        MACDAnalyzer().build(history_days=5)
+
+    analyzer = MACDAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame([["2330", "TSMC", 10]], columns=["code", "name", "d1"])
+    )
+    with pytest.raises(ValueError, match="duration must be positive"):
+        analyzer.build(history_days=0)
+
+
+def test_macd_analyzer_rejects_missing_stock_metadata() -> None:
+    analyzer = MACDAnalyzer()
+    analyzer.set_close_prices(pd.DataFrame({"d1": [10]}))
+
+    with pytest.raises(ValueError, match="missing required columns"):
+        analyzer.build(history_days=1)
 
 
 def test_rsi_compute_handles_empty_gain_and_loss_cases() -> None:

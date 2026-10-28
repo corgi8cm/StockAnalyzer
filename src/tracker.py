@@ -1,4 +1,5 @@
 import logging
+import math
 from collections import Counter
 from collections.abc import Sequence
 from enum import Enum
@@ -202,3 +203,182 @@ class TopPullback(Tracker):
         ):
             return Vote.SELL
         return Vote.HOLD
+
+
+class MACDTracker(Tracker):
+    """Track MACD crossovers, histogram reversals, and time-based exits."""
+
+    NAME: str = "MACD Short Swing"
+    ZERO_AXIS_ABSOLUTE_LIMIT = 0.5
+    ZERO_AXIS_PRICE_RATIO = 0.01
+    MAX_HOLDING_DAYS = 20
+
+    def __init__(
+        self,
+        confirmation_days: int = 3,
+        opposite_signal_cooldown_days: int = 3,
+    ) -> None:
+        if confirmation_days <= 0:
+            raise ValueError("MACD confirmation days must be positive.")
+        if opposite_signal_cooldown_days < 0:
+            raise ValueError(
+                "MACD opposite signal cooldown days cannot be negative."
+            )
+        self.confirmation_days = confirmation_days
+        self.opposite_signal_cooldown_days = opposite_signal_cooldown_days
+        self.opposite_signal_cooldown_remaining = 0
+        self.cooldown_just_expired = False
+        self.previous_dif: float | None = None
+        self.previous_signal: float | None = None
+        self.previous_histogram: float | None = None
+        self.two_days_ago_histogram: float | None = None
+        self.dif: float | None = None
+        self.signal: float | None = None
+        self.histogram: float | None = None
+        self.close: float | None = None
+        self.holding_days = 0
+        self.in_position = False
+        self.current_vote = Vote.HOLD
+        self.last_signal: Vote | None = None
+        self.previous_side: int | None = None
+        self.bullish_streak = 0
+        self.bearish_streak = 0
+
+    def update(
+        self,
+        dif: float,
+        signal: float,
+        histogram: float,
+        close: float,
+    ) -> None:
+        """Advance the strategy by one trading session."""
+        self.current_vote = Vote.HOLD
+        opposite_cooldown_active = (
+            self.opposite_signal_cooldown_remaining > 0
+        )
+        cooldown_ended_this_session = (
+            self.cooldown_just_expired and not opposite_cooldown_active
+        )
+        if opposite_cooldown_active:
+            self.opposite_signal_cooldown_remaining -= 1
+            if self.opposite_signal_cooldown_remaining == 0:
+                self.cooldown_just_expired = True
+
+        values = (dif, signal, histogram, close)
+        if not all(math.isfinite(value) for value in values) or close <= 0:
+            self.previous_dif = None
+            self.previous_signal = None
+            self.previous_histogram = None
+            self.two_days_ago_histogram = None
+            self.previous_side = None
+            self.bullish_streak = 0
+            self.bearish_streak = 0
+            return
+
+        current_side = 1 if dif > signal else -1 if dif < signal else 0
+        if cooldown_ended_this_session and self.last_signal == Vote.BUY:
+            self.previous_histogram = None
+            self.two_days_ago_histogram = None
+
+        if self.previous_side is None:
+            self.bullish_streak = 0
+            self.bearish_streak = 0
+        elif current_side == self.previous_side:
+            if current_side > 0 and self.bullish_streak > 0:
+                self.bullish_streak += 1
+            elif current_side < 0 and self.bearish_streak > 0:
+                self.bearish_streak += 1
+        elif current_side > 0:
+            self.bullish_streak = 1
+            self.bearish_streak = 0
+        elif current_side < 0:
+            self.bearish_streak = 1
+            self.bullish_streak = 0
+        else:
+            self.bullish_streak = 0
+            self.bearish_streak = 0
+
+        confirmed_up = self.bullish_streak == self.confirmation_days
+        confirmed_down = self.bearish_streak == self.confirmation_days
+        if self.last_signal == Vote.BUY:
+            opposite_side = -1
+        elif self.last_signal == Vote.SELL:
+            opposite_side = 1
+        else:
+            opposite_side = None
+        if opposite_cooldown_active and opposite_side == current_side:
+            if current_side > 0:
+                self.bullish_streak = 0
+            elif current_side < 0:
+                self.bearish_streak = 0
+            confirmed_up = False
+            confirmed_down = False
+        elif not opposite_cooldown_active and self.cooldown_just_expired:
+            if current_side == opposite_side:
+                if current_side > 0:
+                    self.bullish_streak = 1
+                    confirmed_up = self.confirmation_days == 1
+                elif current_side < 0:
+                    self.bearish_streak = 1
+                    confirmed_down = self.confirmation_days == 1
+            self.cooldown_just_expired = False
+
+        near_zero_or_below = dif <= 0 or (
+            abs(dif) <= self.ZERO_AXIS_ABSOLUTE_LIMIT
+            or abs(dif) < close * self.ZERO_AXIS_PRICE_RATIO
+        )
+
+        if self.in_position:
+            self.holding_days += 1
+            histogram_reversed = (
+                self.two_days_ago_histogram is not None
+                and self.previous_histogram is not None
+                and histogram < self.previous_histogram
+                and self.previous_histogram < self.two_days_ago_histogram
+                and histogram < 0
+            )
+            if not opposite_cooldown_active and (
+                (
+                    confirmed_down
+                    and self.last_signal != Vote.SELL
+                )
+                or histogram_reversed
+                or self.holding_days >= self.MAX_HOLDING_DAYS
+            ):
+                if self.last_signal != Vote.SELL:
+                    self.current_vote = Vote.SELL
+                    self.last_signal = Vote.SELL
+                    self.opposite_signal_cooldown_remaining = (
+                        self.opposite_signal_cooldown_days
+                    )
+                    self.cooldown_just_expired = False
+                    self.in_position = False
+                    self.holding_days = 0
+        elif (
+            not opposite_cooldown_active
+            and confirmed_up
+            and near_zero_or_below
+            and self.last_signal != Vote.BUY
+        ):
+            self.current_vote = Vote.BUY
+            self.last_signal = Vote.BUY
+            self.opposite_signal_cooldown_remaining = (
+                self.opposite_signal_cooldown_days
+            )
+            self.cooldown_just_expired = False
+            self.in_position = True
+            self.holding_days = 1
+
+        self.previous_side = current_side
+        self.two_days_ago_histogram = self.previous_histogram
+        self.previous_histogram = histogram
+        self.previous_dif = dif
+        self.previous_signal = signal
+        self.dif = dif
+        self.signal = signal
+        self.histogram = histogram
+        self.close = close
+
+    def evaluate(self) -> Vote:
+        """Return the vote calculated by the most recent update."""
+        return self.current_vote

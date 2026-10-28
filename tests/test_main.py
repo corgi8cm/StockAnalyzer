@@ -298,6 +298,11 @@ def test_gui_full_analysis_runs_commands_in_order(
         bottom_rebound_price_change_min=0.5,
         bottom_rebound_rsi_change_min=-8,
         top_pullback_rsi_limit=68,
+        macd_fast_period=3,
+        macd_slow_period=10,
+        macd_signal_period=3,
+        macd_history_days=90,
+        macd_opposite_signal_cooldown_days=5,
     )
 
     assert [
@@ -318,6 +323,11 @@ def test_gui_full_analysis_runs_commands_in_order(
         bottom_rebound_price_change_min=0.5,
         bottom_rebound_rsi_change_min=-8,
         top_pullback_rsi_limit=68,
+        macd_fast_period=3,
+        macd_slow_period=10,
+        macd_signal_period=3,
+        macd_history_days=90,
+        macd_opposite_signal_cooldown_days=5,
     )
     assert next(
         event
@@ -381,6 +391,18 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
         [["2330", "TSMC", 0.1, 0.2]],
         columns=["code", "name", "2026-10-14", "2026-10-15"],
     )
+    macd_dif = pd.DataFrame(
+        [["2330", "TSMC", 0.1, 0.2]],
+        columns=["code", "name", "2026-10-14", "2026-10-15"],
+    )
+    macd_signal = pd.DataFrame(
+        [["2330", "TSMC", 0.0, 0.1]],
+        columns=["code", "name", "2026-10-14", "2026-10-15"],
+    )
+    macd_histogram = pd.DataFrame(
+        [["2330", "TSMC", 0.2, 0.2]],
+        columns=["code", "name", "2026-10-14", "2026-10-15"],
+    )
 
     def read_excel(path: str, sheet_name: str) -> pd.DataFrame:
         if sheet_name == "Close Prices":
@@ -389,6 +411,12 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
             return long_rsi
         if sheet_name == "Short Bias Ratios":
             return short_bias
+        if sheet_name == "MACD DIF":
+            return macd_dif
+        if sheet_name == "MACD Signal":
+            return macd_signal
+        if sheet_name == "MACD Histogram":
+            return macd_histogram
         raise AssertionError(f"Unexpected workbook sheet: {sheet_name}")
 
     captured: dict[str, object] = {}
@@ -397,7 +425,8 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
         main,
         "run_analyze",
         lambda _date, _rsi, _bias, closes, *_args, **_kwargs: captured.update(
-            close_prices=closes
+            close_prices=closes,
+            kwargs=_kwargs,
         ),
     )
 
@@ -411,13 +440,16 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
         bottom_rebound_price_change_min=main.AnalysisConfig().bottom_rebound_price_change_min,
         bottom_rebound_rsi_change_min=main.AnalysisConfig().bottom_rebound_rsi_change_min,
         top_pullback_rsi_limit=main.AnalysisConfig().top_pullback_rsi_limit,
-        enabled_trackers=[],
+        enabled_trackers=["MACD Short Swing"],
     )
 
     pd.testing.assert_frame_equal(
         captured["close_prices"],
         close_prices.loc[:, ["code", "name", "2026-10-14", "2026-10-15"]],
     )
+    assert captured["kwargs"]["df_macd_dif"] is macd_dif
+    assert captured["kwargs"]["df_macd_signal"] is macd_signal
+    assert captured["kwargs"]["df_macd_histogram"] is macd_histogram
 
 
 def test_summarize_analyze_report_finds_latest_action_and_close(
@@ -1006,6 +1038,111 @@ def test_build_stock_analysis_series_uses_selected_trackers_and_drawdown_ratio()
     assert result[-1].tolist() == ["--", "--", "buy"]
 
 
+def test_build_stock_analysis_series_adds_macd_tracker_signals() -> None:
+    dates = ["2026-10-05", "2026-10-06", "2026-10-07"]
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 50)}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 0)}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 100)}
+    )
+    macd_dif = pd.Series(
+        {"code": "2330", "name": "TSMC", dates[0]: -0.2, dates[1]: -0.1, dates[2]: -0.3}
+    )
+    macd_signal = pd.Series(
+        {"code": "2330", "name": "TSMC", dates[0]: -0.1, dates[1]: -0.2, dates[2]: -0.2}
+    )
+    macd_histogram = pd.Series(
+        {"code": "2330", "name": "TSMC", dates[0]: -0.2, dates[1]: 0.2, dates[2]: -0.2}
+    )
+
+    result = main._build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=main.AnalysisConfig(
+            macd_confirmation_days=1,
+            macd_opposite_signal_cooldown_days=0,
+        ),
+        enabled_trackers=["MACD Short Swing"],
+        macd_dif_data=macd_dif,
+        macd_signal_data=macd_signal,
+        macd_histogram_data=macd_histogram,
+    )
+    rows_by_description = {
+        series.name[2]: series.tolist() for series in result
+    }
+
+    assert rows_by_description["MACD Short Swing"] == ["--", "buy", "sell"]
+    assert rows_by_description["Evaluation"] == ["--", "buy", "sell"]
+
+
+def test_build_stock_analysis_series_requires_macd_data_when_enabled() -> None:
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-05": 50}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-05": 0}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-05": 100}
+    )
+
+    with pytest.raises(ValueError, match="必須提供 DIF、Signal 與 Histogram"):
+        main._build_stock_analysis_series(
+            long_rsi,
+            short_bias,
+            close_prices,
+            enabled_trackers=["MACD Short Swing"],
+        )
+
+
+def test_macd_exit_overrides_a_conflicting_buy_vote() -> None:
+    dates = ["2026-10-05", "2026-10-06", "2026-10-07"]
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 30)}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [0, 1, 2]))}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [100, 101, 102]))}
+    )
+    macd_dif = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [-0.2, -0.1, -0.3]))}
+    )
+    macd_signal = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [-0.1, -0.2, -0.2]))}
+    )
+    macd_histogram = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [-0.2, 0.2, -0.2]))}
+    )
+
+    result = main._build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=main.AnalysisConfig(
+            macd_confirmation_days=1,
+            macd_opposite_signal_cooldown_days=0,
+        ),
+        enabled_trackers=["Bottom Rebound", "MACD Short Swing"],
+        macd_dif_data=macd_dif,
+        macd_signal_data=macd_signal,
+        macd_histogram_data=macd_histogram,
+    )
+    rows_by_description = {
+        series.name[2]: series.tolist() for series in result
+    }
+
+    assert rows_by_description["Bottom Rebound"] == ["--", "buy", "buy"]
+    assert rows_by_description["MACD Short Swing"] == ["--", "buy", "sell"]
+    assert rows_by_description["Evaluation"] == ["--", "buy", "sell"]
+
+
 def test_drawdown_refill_uses_first_close_as_reference_without_bottom_rebound() -> None:
     long_rsi = pd.Series(
         {"code": "2330", "name": "台積電", "2026-10-06": 50, "2026-10-07": 50}
@@ -1075,6 +1212,9 @@ def test_run_calculate_wires_analyzers_and_report_builder(
     moving_average = pd.DataFrame({"code": ["2330"]})
     bias = pd.DataFrame({"code": ["2330"]})
     increase_rate = pd.DataFrame({"code": ["2330"]})
+    macd_dif = pd.DataFrame({"code": ["2330"]})
+    macd_signal = pd.DataFrame({"code": ["2330"]})
+    macd_histogram = pd.DataFrame({"code": ["2330"]})
 
     class FakeRSIAnalyzer:
         def set_close_prices(self, data: pd.DataFrame) -> None:
@@ -1112,6 +1252,31 @@ def test_run_calculate_wires_analyzers_and_report_builder(
             assert duration == 30
             return increase_rate
 
+    class FakeMACDAnalyzer:
+        FAST_PERIOD = 5
+        SLOW_PERIOD = 13
+        SIGNAL_PERIOD = 4
+
+        def set_close_prices(self, data: pd.DataFrame) -> None:
+            assert data is close_prices
+
+        def build(
+            self,
+            history_days: int,
+            fast_period: int,
+            slow_period: int,
+            signal_period: int,
+            calculation_days: int,
+        ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+            assert history_days == 30
+            assert (fast_period, slow_period, signal_period, calculation_days) == (
+                3,
+                10,
+                3,
+                90,
+            )
+            return macd_dif, macd_signal, macd_histogram
+
     class FakeReportBuilder:
         def __init__(self) -> None:
             self.sheets: dict[str, pd.DataFrame] = {}
@@ -1128,12 +1293,17 @@ def test_run_calculate_wires_analyzers_and_report_builder(
     monkeypatch.setattr(main, "MovingAverageAnalyzer", FakeMovingAverageAnalyzer)
     monkeypatch.setattr(main, "BiasAnalyzer", FakeBiasAnalyzer)
     monkeypatch.setattr(main, "IncreaseRateAnalyzer", FakeIncreaseRateAnalyzer)
+    monkeypatch.setattr(main, "MACDAnalyzer", FakeMACDAnalyzer)
     monkeypatch.setattr(main, "CalculationReportBuilder", lambda: builder)
 
     config = main.AnalysisConfig(
         rsi_short_term_range=8,
         rsi_long_term_range=18,
         ma_short_term_range=10,
+        macd_fast_period=3,
+        macd_slow_period=10,
+        macd_signal_period=3,
+        macd_history_days=90,
     )
     main.run_calculate(
         30, "2026-10-07", fundamentals, close_prices, config=config
@@ -1144,6 +1314,9 @@ def test_run_calculate_wires_analyzers_and_report_builder(
         "Short Term RSI": short_rsi,
         "Long Term RSI": long_rsi,
         "Short Bias Ratios": bias,
+        "MACD DIF": macd_dif,
+        "MACD Signal": macd_signal,
+        "MACD Histogram": macd_histogram,
         "Increase Rate": increase_rate,
     }
     assert builder.date == "2026-10-07"

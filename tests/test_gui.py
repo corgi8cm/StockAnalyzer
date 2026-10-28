@@ -41,6 +41,18 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         for tracker_fields in TRACKER_PARAMETER_FIELDS.values()
         for field in tracker_fields
     }
+    assert gui_module.MACDTracker in gui_module.TRACKERS
+    assert {
+        field.key
+        for field in TRACKER_PARAMETER_FIELDS[gui_module.MACDTracker.NAME]
+    } == {
+        "macd_fast_period",
+        "macd_slow_period",
+        "macd_signal_period",
+        "macd_history_days",
+        "macd_confirmation_days",
+        "macd_opposite_signal_cooldown_days",
+    }
     assert all(
         action_fields <= available_fields
         for action_fields in fields_by_action.values()
@@ -58,6 +70,10 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         "rsi_short_term_range",
         "rsi_long_term_range",
         "ma_short_term_range",
+        "macd_fast_period",
+        "macd_slow_period",
+        "macd_signal_period",
+        "macd_history_days",
     }
     assert fields_by_action["analyze"] == {
         "date",
@@ -69,6 +85,8 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         "bottom_rebound_price_change_min",
         "bottom_rebound_rsi_change_min",
         "top_pullback_rsi_limit",
+        "macd_confirmation_days",
+        "macd_opposite_signal_cooldown_days",
     }
 
 

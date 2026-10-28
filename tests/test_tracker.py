@@ -4,6 +4,7 @@ from src.tracker import (
     BottomRebound,
     DrawdownRefill,
     EvaluationVote,
+    MACDTracker,
     TopPullback,
     Vote,
 )
@@ -193,3 +194,219 @@ def test_top_pullback_threshold_boundaries(
     tracker.update(long_rsi, current_bias)
 
     assert tracker.evaluate() is expected_vote
+
+
+def test_macd_tracker_buys_on_near_zero_golden_cross_and_sells_on_death_cross() -> None:
+    tracker = MACDTracker(
+        confirmation_days=1, opposite_signal_cooldown_days=0
+    )
+    tracker.update(-0.2, -0.1, -0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+
+    tracker.update(-0.1, -0.2, 0.2, 100)
+    assert tracker.evaluate() is Vote.BUY
+    assert tracker.in_position is True
+
+    tracker.update(-0.3, -0.2, -0.2, 100)
+    assert tracker.evaluate() is Vote.SELL
+    assert tracker.in_position is False
+
+
+@pytest.mark.parametrize(
+    ("dif", "signal", "expected_vote"),
+    [
+        (0.5, 0.4, Vote.BUY),
+        (0.99, 0.8, Vote.BUY),
+        (1.0, 0.9, Vote.HOLD),
+    ],
+)
+def test_macd_tracker_buy_zero_axis_threshold(
+    dif: float,
+    signal: float,
+    expected_vote: Vote,
+) -> None:
+    tracker = MACDTracker(
+        confirmation_days=1, opposite_signal_cooldown_days=0
+    )
+    tracker.update(0.3, 0.4, -0.2, 100)
+
+    tracker.update(dif, signal, 0.2, 100)
+
+    assert tracker.evaluate() is expected_vote
+
+
+def test_macd_tracker_allows_golden_cross_below_zero_axis() -> None:
+    tracker = MACDTracker(
+        confirmation_days=1, opposite_signal_cooldown_days=0
+    )
+    tracker.update(-2.2, -2.1, -0.2, 100)
+
+    tracker.update(-2.0, -2.1, 0.2, 100)
+
+    assert tracker.evaluate() is Vote.BUY
+
+
+def test_macd_tracker_sells_after_histogram_shrinks_and_turns_negative() -> None:
+    tracker = MACDTracker(
+        confirmation_days=1, opposite_signal_cooldown_days=0
+    )
+    tracker.update(-0.2, -0.1, 1.0, 100)
+    tracker.update(-0.1, -0.2, 1.0, 100)
+    assert tracker.evaluate() is Vote.BUY
+
+    tracker.update(0.1, 0, 0.6, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(0.1, 0, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(0.1, 0, -0.1, 100)
+
+    assert tracker.evaluate() is Vote.SELL
+    assert tracker.in_position is False
+
+
+def test_macd_tracker_exits_after_twenty_sessions() -> None:
+    tracker = MACDTracker(
+        confirmation_days=1, opposite_signal_cooldown_days=0
+    )
+    tracker.update(-0.2, -0.1, 1.0, 100)
+    tracker.update(-0.1, -0.2, 1.0, 100)
+    assert tracker.evaluate() is Vote.BUY
+
+    for _ in range(18):
+        tracker.update(0.1, 0, 1.0, 100)
+        assert tracker.evaluate() is Vote.HOLD
+    assert tracker.holding_days == 19
+
+    tracker.update(0.1, 0, 1.0, 100)
+
+    assert tracker.evaluate() is Vote.SELL
+    assert tracker.in_position is False
+
+
+def test_macd_tracker_requires_consecutive_cross_confirmation_days() -> None:
+    tracker = MACDTracker(
+        confirmation_days=3, opposite_signal_cooldown_days=0
+    )
+    tracker.update(-0.2, -0.1, -0.2, 100)
+    tracker.update(-0.1, -0.2, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(-0.2, -0.1, -0.2, 100)
+    tracker.update(-0.1, -0.2, 0.2, 100)
+    tracker.update(-0.05, -0.15, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(-0.02, -0.12, 0.2, 100)
+
+    assert tracker.evaluate() is Vote.BUY
+
+    tracker.update(-0.2, -0.1, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(-0.3, -0.1, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(-0.4, -0.1, 0.2, 100)
+
+    assert tracker.evaluate() is Vote.SELL
+
+
+def test_macd_tracker_does_not_repeat_same_signal_until_opposite_signal() -> None:
+    tracker = MACDTracker(
+        confirmation_days=2, opposite_signal_cooldown_days=0
+    )
+    tracker.update(-0.2, -0.1, -0.2, 100)
+    tracker.update(-0.1, -0.2, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(-0.05, -0.15, 0.2, 100)
+    assert tracker.evaluate() is Vote.BUY
+
+    for _ in range(5):
+        tracker.update(-0.04, -0.14, 0.2, 100)
+        assert tracker.evaluate() is Vote.HOLD
+
+    tracker.update(-0.2, -0.1, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(-0.3, -0.1, 0.2, 100)
+    assert tracker.evaluate() is Vote.SELL
+
+    for _ in range(4):
+        tracker.update(-0.4, -0.1, 0.2, 100)
+        assert tracker.evaluate() is Vote.HOLD
+
+
+def test_macd_tracker_requires_positive_confirmation_days() -> None:
+    with pytest.raises(ValueError, match="must be positive"):
+        MACDTracker(confirmation_days=0)
+
+
+def test_macd_tracker_waits_for_cooldown_before_confirming_opposite_signal() -> None:
+    tracker = MACDTracker(
+        confirmation_days=2, opposite_signal_cooldown_days=3
+    )
+    tracker.update(-0.2, -0.1, 0.2, 100)
+    tracker.update(-0.1, -0.2, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(-0.05, -0.15, 0.2, 100)
+    assert tracker.evaluate() is Vote.BUY
+
+    tracker.update(0.1, 0.2, 0.1, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(0.1, 0.2, 0.0, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(0.1, 0.2, -0.1, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    assert tracker.in_position is True
+
+    tracker.update(0.1, 0.2, 0.2, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(0.1, 0.2, 0.2, 100)
+
+    assert tracker.evaluate() is Vote.SELL
+
+
+def test_macd_tracker_blocks_histogram_exit_during_opposite_cooldown() -> None:
+    tracker = MACDTracker(
+        confirmation_days=1, opposite_signal_cooldown_days=3
+    )
+    tracker.update(-0.2, -0.1, 1.0, 100)
+    tracker.update(-0.1, -0.2, 1.0, 100)
+    assert tracker.evaluate() is Vote.BUY
+
+    tracker.update(-0.1, -0.2, 0.8, 100)
+    tracker.update(-0.1, -0.2, 0.4, 100)
+    tracker.update(-0.1, -0.2, -0.1, 100)
+    tracker.update(-0.1, -0.2, -0.2, 100)
+
+    assert tracker.evaluate() is Vote.HOLD
+    assert tracker.in_position is True
+
+    tracker.update(-0.1, -0.2, -0.3, 100)
+    assert tracker.evaluate() is Vote.HOLD
+    tracker.update(-0.1, -0.2, -0.4, 100)
+
+    assert tracker.evaluate() is Vote.SELL
+
+
+def test_macd_tracker_blocks_buy_until_cooldown_after_sell_expires() -> None:
+    tracker = MACDTracker(
+        confirmation_days=1, opposite_signal_cooldown_days=3
+    )
+    tracker.update(-0.2, -0.1, 1.0, 100)
+    tracker.update(-0.1, -0.2, 1.0, 100)
+    assert tracker.evaluate() is Vote.BUY
+
+    for _ in range(3):
+        tracker.update(0.1, 0.2, 1.0, 100)
+        assert tracker.evaluate() is Vote.HOLD
+    tracker.update(0.1, 0.2, 1.0, 100)
+    assert tracker.evaluate() is Vote.SELL
+
+    for _ in range(3):
+        tracker.update(-0.1, -0.2, 1.0, 100)
+        assert tracker.evaluate() is Vote.HOLD
+        assert tracker.in_position is False
+    tracker.update(-0.1, -0.2, 1.0, 100)
+
+    assert tracker.evaluate() is Vote.BUY
+
+
+def test_macd_tracker_rejects_negative_opposite_cooldown_days() -> None:
+    with pytest.raises(ValueError, match="cannot be negative"):
+        MACDTracker(opposite_signal_cooldown_days=-1)

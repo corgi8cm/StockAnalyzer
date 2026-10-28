@@ -25,6 +25,9 @@ from src.constants import (
     SHEET_FUNDAMENTALS,
     SHEET_INCREASE_RATE,
     SHEET_LONG_TERM_RSI,
+    SHEET_MACD_DIF,
+    SHEET_MACD_HISTOGRAM,
+    SHEET_MACD_SIGNAL,
     SHEET_SHORT_BIAS_RATIOS,
     SHEET_SHORT_TERM_RSI,
     SHEET_VOLUME,
@@ -45,6 +48,7 @@ from src.parser import (
     BiasAnalyzer, 
     VolumeAnalyzer,
     IncreaseRateAnalyzer,
+    MACDAnalyzer,
 )
 from src.retriever import Retriever
 from src.report_generator import (
@@ -66,6 +70,7 @@ from src.tracker import (
     DrawdownRefill,
     BottomRebound,
     TopPullback,
+    MACDTracker,
     Vote,
 )
 
@@ -95,6 +100,13 @@ def _validate_analysis_config(config: AnalysisConfig) -> None:
         config.rsi_short_term_range <= 0
         or config.rsi_long_term_range <= 0
         or config.ma_short_term_range <= 0
+        or config.macd_fast_period <= 0
+        or config.macd_slow_period <= 0
+        or config.macd_signal_period <= 0
+        or config.macd_history_days <= 0
+        or config.macd_confirmation_days <= 0
+        or config.macd_opposite_signal_cooldown_days < 0
+        or config.macd_fast_period >= config.macd_slow_period
         or not math.isfinite(config.drawdown_refill_trigger_ratio)
         or not 0 < config.drawdown_refill_trigger_ratio <= 1
         or not all(math.isfinite(value) for value in tracker_thresholds)
@@ -103,7 +115,8 @@ def _validate_analysis_config(config: AnalysisConfig) -> None:
         or not 0 <= config.top_pullback_rsi_limit <= 100
     ):
         raise ValueError(
-            "技術指標週期須為正整數；拉回比例須介於 0（不含）與 1；"
+            "技術指標週期及計算回溯天數須為正整數，且 MACD 快線週期須小於慢線週期；"
+            "拉回比例須介於 0（不含）與 1；"
             "RSI 門檻須介於 0 與 100；策略變化門檻須為有限數值。"
         )
 
@@ -115,6 +128,9 @@ def _build_stock_analysis_series(
     is_vip: bool = False,
     config: AnalysisConfig | None = None,
     enabled_trackers: list[str] | None = None,
+    macd_dif_data: pd.Series | None = None,
+    macd_signal_data: pd.Series | None = None,
+    macd_histogram_data: pd.Series | None = None,
 ) -> list[pd.Series]:
     """Build the analysis rows for one stock."""
     config = config or AnalysisConfig()
@@ -146,16 +162,39 @@ def _build_stock_analysis_series(
     )
     top_pullback_tracker = TopPullback()
     top_pullback_tracker.long_rsi_restriction = config.top_pullback_rsi_limit
+    macd_data = (
+        macd_dif_data,
+        macd_signal_data,
+        macd_histogram_data,
+    )
+    if any(data is not None for data in macd_data) and not all(
+        data is not None for data in macd_data
+    ):
+        raise ValueError("MACD 分析資料必須同時提供 DIF、Signal 與 Histogram。")
+    macd_tracker = MACDTracker(
+        config.macd_confirmation_days,
+        config.macd_opposite_signal_cooldown_days,
+    )
     trackers_by_name = {
         tracker.NAME: tracker
         for tracker in (
             drawdown_refill_tracker,
             bottom_rebound_tracker,
             top_pullback_tracker,
+            macd_tracker,
         )
     }
     selected_names = (
-        list(trackers_by_name)
+        [
+            DrawdownRefill.NAME,
+            BottomRebound.NAME,
+            TopPullback.NAME,
+            *(
+                [MACDTracker.NAME]
+                if all(data is not None for data in macd_data)
+                else []
+            ),
+        ]
         if enabled_trackers is None
         else enabled_trackers
     )
@@ -166,6 +205,10 @@ def _build_stock_analysis_series(
         )
     if len(selected_names) != len(set(selected_names)):
         raise ValueError("買賣策略清單不可包含重複項目。")
+    if MACDTracker.NAME in selected_names and not all(
+        data is not None for data in macd_data
+    ):
+        raise ValueError("啟用 MACD 策略時必須提供 DIF、Signal 與 Histogram。")
     active_trackers = [trackers_by_name[name] for name in selected_names]
     has_drawdown_refill = drawdown_refill_tracker.NAME in selected_names
     has_bottom_rebound = bottom_rebound_tracker.NAME in selected_names
@@ -181,6 +224,7 @@ def _build_stock_analysis_series(
                 bottom_rebound_tracker.NAME,
                 drawdown_refill_tracker.NAME,
                 top_pullback_tracker.NAME,
+                macd_tracker.NAME,
             )
             if name in selected_names
         },
@@ -209,8 +253,25 @@ def _build_stock_analysis_series(
                     long_rsi_data[column],
                     short_bias_data[column],
                 )
+            elif tracker is macd_tracker:
+                assert (
+                    macd_dif_data is not None
+                    and macd_signal_data is not None
+                    and macd_histogram_data is not None
+                )
+                macd_tracker.update(
+                    float(macd_dif_data[column]),
+                    float(macd_signal_data[column]),
+                    float(macd_histogram_data[column]),
+                    float(close_prices_data[column]),
+                )
 
         evaluation = evaluation_vote.evaluate()
+        if (
+            MACDTracker.NAME in selected_names
+            and macd_tracker.evaluate() is Vote.SELL
+        ):
+            evaluation = Vote.SELL
         result_dicts["Evaluation"][column] = evaluation.value
         result_dicts["Close"][column] = close_prices_data[column]
         for tracker in active_trackers:
@@ -299,6 +360,9 @@ def run_analyze(
     df_vip: pd.DataFrame | None = None,
     config: AnalysisConfig | None = None,
     enabled_trackers: list[str] | None = None,
+    df_macd_dif: pd.DataFrame | None = None,
+    df_macd_signal: pd.DataFrame | None = None,
+    df_macd_histogram: pd.DataFrame | None = None,
 ) -> None:
     """Evaluate selected trackers and write analysis and signal reports."""
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
@@ -319,6 +383,45 @@ def run_analyze(
         expected_codes=set(long_rsi_rows),
         expected_dates=date_columns,
     )
+    macd_frames = (df_macd_dif, df_macd_signal, df_macd_histogram)
+    if any(frame is not None for frame in macd_frames) and not all(
+        frame is not None for frame in macd_frames
+    ):
+        raise ValueError("MACD 分析資料必須同時提供 DIF、Signal 與 Histogram。")
+    if MACDTracker.NAME in (enabled_trackers or []) and not all(
+        frame is not None for frame in macd_frames
+    ):
+        raise ValueError("啟用 MACD 策略時必須提供 DIF、Signal 與 Histogram。")
+    macd_rows: tuple[
+        dict[str, pd.Series],
+        dict[str, pd.Series],
+        dict[str, pd.Series],
+    ] | None = None
+    if (
+        df_macd_dif is not None
+        and df_macd_signal is not None
+        and df_macd_histogram is not None
+    ):
+        macd_rows = (
+            _rows_by_stock_code(
+                df_macd_dif,
+                "MACD DIF",
+                expected_codes=set(long_rsi_rows),
+                expected_dates=date_columns,
+            )[0],
+            _rows_by_stock_code(
+                df_macd_signal,
+                "MACD Signal",
+                expected_codes=set(long_rsi_rows),
+                expected_dates=date_columns,
+            )[0],
+            _rows_by_stock_code(
+                df_macd_histogram,
+                "MACD Histogram",
+                expected_codes=set(long_rsi_rows),
+                expected_dates=date_columns,
+            )[0],
+        )
     if df_vip is not None:
         if "code" not in df_vip.columns:
             raise ValueError("VIP 股票清單缺少 code 欄位。")
@@ -347,6 +450,9 @@ def run_analyze(
                 is_vip=code in vip_codes,
                 config=config,
                 enabled_trackers=enabled_trackers,
+                macd_dif_data=macd_rows[0][code] if macd_rows else None,
+                macd_signal_data=macd_rows[1][code] if macd_rows else None,
+                macd_histogram_data=macd_rows[2][code] if macd_rows else None,
             )
         )
 
@@ -906,6 +1012,38 @@ def run_calculate(
     df_bias_short = bias_analyzer.build()
 
     logger.info(
+        "計算 MACD：快線 EMA=%s、慢線 EMA=%s、訊號線 EMA=%s；"
+        "MACD 回溯=%s 日、輸出=%s 日",
+        analysis_config.macd_fast_period,
+        analysis_config.macd_slow_period,
+        analysis_config.macd_signal_period,
+        analysis_config.macd_history_days,
+        duration,
+    )
+    macd_analyzer = MACDAnalyzer()
+    macd_analyzer.set_close_prices(df_close_prices)
+    available_macd_days = len(
+        [
+            column
+            for column in df_close_prices.columns
+            if column not in {"code", "name"}
+        ]
+    )
+    if available_macd_days < analysis_config.macd_history_days:
+        logger.warning(
+            "MACD 設定回溯 %s 日，但輸入只有 %s 日 K 線；將使用全部可用資料",
+            analysis_config.macd_history_days,
+            available_macd_days,
+        )
+    df_macd_dif, df_macd_signal, df_macd_histogram = macd_analyzer.build(
+        history_days=duration,
+        fast_period=analysis_config.macd_fast_period,
+        slow_period=analysis_config.macd_slow_period,
+        signal_period=analysis_config.macd_signal_period,
+        calculation_days=analysis_config.macd_history_days,
+    )
+
+    logger.info(
         "計算 %s 日漲勢比率",
         analysis_config.increase_rate_duration,
     )
@@ -923,6 +1061,9 @@ def run_calculate(
     # builder.register_sheet("Long MA", df_long_ma)
     # builder.register_sheet("MA Crossovers", df_ma_crossovers)
     builder.register_sheet(SHEET_SHORT_BIAS_RATIOS, df_bias_short)
+    builder.register_sheet(SHEET_MACD_DIF, df_macd_dif)
+    builder.register_sheet(SHEET_MACD_SIGNAL, df_macd_signal)
+    builder.register_sheet(SHEET_MACD_HISTOGRAM, df_macd_histogram)
     # builder.register_sheet("Long Bias Ratios", df_long_bias)
     builder.register_sheet(SHEET_INCREASE_RATE, df_increase_rate)
     builder.build(date_obj.strftime('%Y-%m-%d'))
@@ -1100,6 +1241,19 @@ def _launch_gui() -> None:
         short_bias = pd.read_excel(
             calculate_report, sheet_name=SHEET_SHORT_BIAS_RATIOS
         )
+        macd_data: dict[str, pd.DataFrame] = {}
+        if MACDTracker.NAME in enabled_trackers:
+            macd_data = {
+                "df_macd_dif": pd.read_excel(
+                    calculate_report, sheet_name=SHEET_MACD_DIF
+                ),
+                "df_macd_signal": pd.read_excel(
+                    calculate_report, sheet_name=SHEET_MACD_SIGNAL
+                ),
+                "df_macd_histogram": pd.read_excel(
+                    calculate_report, sheet_name=SHEET_MACD_HISTOGRAM
+                ),
+            }
         analysis_dates = [
             column
             for column in long_rsi.columns
@@ -1117,6 +1271,7 @@ def _launch_gui() -> None:
             vip_data,
             config=config,
             enabled_trackers=enabled_trackers,
+            **macd_data,
         )
 
     def build_analysis_config(
@@ -1130,6 +1285,12 @@ def _launch_gui() -> None:
         bottom_rebound_price_change_min: float | None = None,
         bottom_rebound_rsi_change_min: float | None = None,
         top_pullback_rsi_limit: float | None = None,
+        macd_fast_period: int | None = None,
+        macd_slow_period: int | None = None,
+        macd_signal_period: int | None = None,
+        macd_history_days: int | None = None,
+        macd_confirmation_days: int | None = None,
+        macd_opposite_signal_cooldown_days: int | None = None,
     ) -> AnalysisConfig:
         defaults = AnalysisConfig()
         return AnalysisConfig(
@@ -1183,6 +1344,36 @@ def _launch_gui() -> None:
                 if top_pullback_rsi_limit is None
                 else top_pullback_rsi_limit
             ),
+            macd_fast_period=(
+                defaults.macd_fast_period
+                if macd_fast_period is None
+                else macd_fast_period
+            ),
+            macd_slow_period=(
+                defaults.macd_slow_period
+                if macd_slow_period is None
+                else macd_slow_period
+            ),
+            macd_signal_period=(
+                defaults.macd_signal_period
+                if macd_signal_period is None
+                else macd_signal_period
+            ),
+            macd_history_days=(
+                defaults.macd_history_days
+                if macd_history_days is None
+                else macd_history_days
+            ),
+            macd_confirmation_days=(
+                defaults.macd_confirmation_days
+                if macd_confirmation_days is None
+                else macd_confirmation_days
+            ),
+            macd_opposite_signal_cooldown_days=(
+                defaults.macd_opposite_signal_cooldown_days
+                if macd_opposite_signal_cooldown_days is None
+                else macd_opposite_signal_cooldown_days
+            ),
         )
 
     def download_only(
@@ -1206,11 +1397,19 @@ def _launch_gui() -> None:
         rsi_short_term_range: int,
         rsi_long_term_range: int,
         ma_short_term_range: int,
+        macd_fast_period: int = AnalysisConfig().macd_fast_period,
+        macd_slow_period: int = AnalysisConfig().macd_slow_period,
+        macd_signal_period: int = AnalysisConfig().macd_signal_period,
+        macd_history_days: int = AnalysisConfig().macd_history_days,
     ) -> None:
         config = build_analysis_config(
             rsi_short_term_range=rsi_short_term_range,
             rsi_long_term_range=rsi_long_term_range,
             ma_short_term_range=ma_short_term_range,
+            macd_fast_period=macd_fast_period,
+            macd_slow_period=macd_slow_period,
+            macd_signal_period=macd_signal_period,
+            macd_history_days=macd_history_days,
         )
         logger.info("步驟 2/3：計算技術指標；歷史=%s 日", calculate_duration)
         calculate_report(
@@ -1228,6 +1427,10 @@ def _launch_gui() -> None:
         bottom_rebound_rsi_change_min: float,
         top_pullback_rsi_limit: float,
         enabled_trackers: list[str],
+        macd_confirmation_days: int = AnalysisConfig().macd_confirmation_days,
+        macd_opposite_signal_cooldown_days: int = (
+            AnalysisConfig().macd_opposite_signal_cooldown_days
+        ),
     ) -> None:
         config = build_analysis_config(
             drawdown_refill_trigger_ratio=drawdown_refill_trigger_ratio,
@@ -1237,6 +1440,10 @@ def _launch_gui() -> None:
             bottom_rebound_price_change_min=bottom_rebound_price_change_min,
             bottom_rebound_rsi_change_min=bottom_rebound_rsi_change_min,
             top_pullback_rsi_limit=top_pullback_rsi_limit,
+            macd_confirmation_days=macd_confirmation_days,
+            macd_opposite_signal_cooldown_days=(
+                macd_opposite_signal_cooldown_days
+            ),
         )
         logger.info(
             "步驟 3/3：分析買賣訊號；VIP 清單=%s、啟用策略=%s",
@@ -1309,6 +1516,14 @@ def _launch_gui() -> None:
         bottom_rebound_price_change_min: float | None = None,
         bottom_rebound_rsi_change_min: float | None = None,
         top_pullback_rsi_limit: float | None = None,
+        macd_confirmation_days: int = AnalysisConfig().macd_confirmation_days,
+        macd_fast_period: int = AnalysisConfig().macd_fast_period,
+        macd_slow_period: int = AnalysisConfig().macd_slow_period,
+        macd_signal_period: int = AnalysisConfig().macd_signal_period,
+        macd_history_days: int = AnalysisConfig().macd_history_days,
+        macd_opposite_signal_cooldown_days: int = (
+            AnalysisConfig().macd_opposite_signal_cooldown_days
+        ),
     ) -> None:
         config = build_analysis_config(
             rsi_short_term_range=rsi_short_term_range,
@@ -1321,6 +1536,14 @@ def _launch_gui() -> None:
             bottom_rebound_price_change_min=bottom_rebound_price_change_min,
             bottom_rebound_rsi_change_min=bottom_rebound_rsi_change_min,
             top_pullback_rsi_limit=top_pullback_rsi_limit,
+            macd_confirmation_days=macd_confirmation_days,
+            macd_opposite_signal_cooldown_days=(
+                macd_opposite_signal_cooldown_days
+            ),
+            macd_fast_period=macd_fast_period,
+            macd_slow_period=macd_slow_period,
+            macd_signal_period=macd_signal_period,
+            macd_history_days=macd_history_days,
         )
         stock_data = f"{date}{STOCK_DATA_FILENAME_SUFFIX}"
         calculation_report = f"{date}{CALCULATION_REPORT_FILENAME_SUFFIX}"

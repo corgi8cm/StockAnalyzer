@@ -27,6 +27,12 @@ class AnalysisConfig:
     bottom_rebound_price_change_min: float = 0.0
     bottom_rebound_rsi_change_min: float = -10.0
     top_pullback_rsi_limit: float = 70.0
+    macd_fast_period: int = 5
+    macd_slow_period: int = 13
+    macd_signal_period: int = 4
+    macd_history_days: int = 60
+    macd_confirmation_days: int = 3
+    macd_opposite_signal_cooldown_days: int = 3
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
     increase_rate_duration: int = 30

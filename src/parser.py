@@ -142,6 +142,83 @@ class RSIAnalyzer:
         return round(rsi, 2)
 
 
+class MACDAnalyzer:
+    """Calculate MACD indicators for each stock from close-price history."""
+
+    FAST_PERIOD = 5
+    SLOW_PERIOD = 13
+    SIGNAL_PERIOD = 4
+
+    def __init__(self) -> None:
+        self.close_prices: pd.DataFrame | None = None
+
+    def set_close_prices(self, close_prices: pd.DataFrame) -> None:
+        self.close_prices = close_prices
+
+    def build(
+        self,
+        history_days: int,
+        fast_period: int = FAST_PERIOD,
+        slow_period: int = SLOW_PERIOD,
+        signal_period: int = SIGNAL_PERIOD,
+        calculation_days: int = 60,
+    ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        if self.close_prices is None:
+            raise ValueError("Close prices must be set before building MACD.")
+        if history_days <= 0:
+            raise ValueError("MACD history duration must be positive.")
+        if min(fast_period, slow_period, signal_period, calculation_days) <= 0:
+            raise ValueError("MACD periods and calculation duration must be positive.")
+        if fast_period >= slow_period:
+            raise ValueError("MACD fast period must be shorter than slow period.")
+        required_columns = {"code", "name"}
+        missing_columns = required_columns.difference(self.close_prices.columns)
+        if missing_columns:
+            raise ValueError(
+                "Close prices are missing required columns: "
+                + ", ".join(sorted(missing_columns))
+            )
+        date_columns = [
+            column
+            for column in self.close_prices.columns
+            if column not in required_columns
+        ]
+        if not date_columns:
+            raise ValueError("Close prices contain no date columns for MACD.")
+
+        selected_dates = date_columns[-history_days:]
+        calculation_dates = date_columns[-min(len(date_columns), calculation_days):]
+        records: list[list[list[object]]] = [[], [], []]
+        for _, row in self.close_prices.iterrows():
+            closes = pd.to_numeric(
+                row[calculation_dates], errors="coerce"
+            ).astype(float)
+            fast_ema = closes.ewm(
+                span=fast_period, adjust=False
+            ).mean()
+            slow_ema = closes.ewm(
+                span=slow_period, adjust=False
+            ).mean()
+            dif = fast_ema - slow_ema
+            signal = dif.ewm(
+                span=signal_period, adjust=False
+            ).mean()
+            histogram = (dif - signal) * 2
+            for output, values in zip(
+                records, (dif, signal, histogram)
+            ):
+                output.append(
+                    [row["code"], row["name"], *values[selected_dates].tolist()]
+                )
+
+        columns = ["code", "name", *selected_dates]
+        return (
+            pd.DataFrame(records[0], columns=columns),
+            pd.DataFrame(records[1], columns=columns),
+            pd.DataFrame(records[2], columns=columns),
+        )
+
+
 class MovingAverageAnalyzer:
     """
     Moving Average Analyzer.
