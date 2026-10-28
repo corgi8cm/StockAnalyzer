@@ -42,6 +42,7 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         for field in tracker_fields
     }
     assert gui_module.MACDTracker in gui_module.TRACKERS
+    assert gui_module.VolumeChipOscillationTracker in gui_module.TRACKERS
     assert {
         field.key
         for field in TRACKER_PARAMETER_FIELDS[gui_module.MACDTracker.NAME]
@@ -52,6 +53,24 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         "macd_history_days",
         "macd_confirmation_days",
         "macd_opposite_signal_cooldown_days",
+    }
+    assert {
+        field.key
+        for field in TRACKER_PARAMETER_FIELDS[
+            gui_module.VolumeChipOscillationTracker.NAME
+        ]
+    } == {
+        "volume_chip_ma_days",
+        "volume_chip_low_days",
+        "volume_chip_low_mild_days",
+        "volume_chip_surge_ratio",
+        "volume_chip_volume_mild_ratio",
+        "volume_chip_volume_high_score",
+        "volume_chip_volume_mild_score",
+        "volume_chip_low_high_score",
+        "volume_chip_low_mild_score",
+        "volume_chip_reversal_score",
+        "volume_chip_buy_score_threshold",
     }
     assert all(
         action_fields <= available_fields
@@ -74,6 +93,7 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         "macd_slow_period",
         "macd_signal_period",
         "macd_history_days",
+        "volume_chip_ma_days",
     }
     assert fields_by_action["analyze"] == {
         "date",
@@ -87,7 +107,30 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         "top_pullback_rsi_limit",
         "macd_confirmation_days",
         "macd_opposite_signal_cooldown_days",
+        "volume_chip_ma_days",
+        "volume_chip_low_days",
+        "volume_chip_low_mild_days",
+        "volume_chip_surge_ratio",
+        "volume_chip_volume_mild_ratio",
+        "volume_chip_volume_high_score",
+        "volume_chip_volume_mild_score",
+        "volume_chip_low_high_score",
+        "volume_chip_low_mild_score",
+        "volume_chip_reversal_score",
+        "volume_chip_buy_score_threshold",
     }
+
+
+def test_volume_chip_score_fields_allow_zero_weight() -> None:
+    weight_field = next(
+        field
+        for field in TRACKER_PARAMETER_FIELDS[
+            gui_module.VolumeChipOscillationTracker.NAME
+        ]
+        if field.key == "volume_chip_reversal_score"
+    )
+
+    assert _parse_field_value(weight_field, "0") == 0.0
 
 
 def test_form_mousewheel_binding_scrolls_from_nested_widgets() -> None:

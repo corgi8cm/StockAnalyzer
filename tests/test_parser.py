@@ -11,6 +11,7 @@ from src.parser import (
     MovingAverageAnalyzer,
     RSIAnalyzer,
     VolumeAnalyzer,
+    VolumeMovingAverageAnalyzer,
 )
 from src.retriever import KbarsData
 
@@ -240,6 +241,31 @@ def test_volume_analyzer_update_stores_single_day_ratio() -> None:
     analyzer.update("2330", 3)
 
     assert analyzer.volume_ratios["2330"] == pytest.approx(2.0)
+
+
+def test_volume_moving_average_calculates_selected_history() -> None:
+    volume = pd.DataFrame(
+        {
+            "code": ["2330"],
+            "name": ["TSMC"],
+            "2024-01-01": [10],
+            "2024-01-02": [20],
+            "2024-01-03": [30],
+            "2024-01-04": [40],
+        }
+    )
+    analyzer = VolumeMovingAverageAnalyzer().set_volume(volume)
+
+    result = analyzer.build(window_days=3, history_days=2)
+
+    assert result.columns.tolist() == [
+        "code",
+        "name",
+        "2024-01-03",
+        "2024-01-04",
+    ]
+    assert result.loc[0, "2024-01-03"] == pytest.approx(20)
+    assert result.loc[0, "2024-01-04"] == pytest.approx(30)
 
 
 def test_increase_rate_calculate_and_build() -> None:

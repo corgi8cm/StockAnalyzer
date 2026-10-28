@@ -6,6 +6,7 @@ from src.tracker import (
     EvaluationVote,
     MACDTracker,
     TopPullback,
+    VolumeChipOscillationTracker,
     Vote,
 )
 
@@ -410,3 +411,133 @@ def test_macd_tracker_blocks_buy_until_cooldown_after_sell_expires() -> None:
 def test_macd_tracker_rejects_negative_opposite_cooldown_days() -> None:
     with pytest.raises(ValueError, match="cannot be negative"):
         MACDTracker(opposite_signal_cooldown_days=-1)
+
+
+def _volume_chip_tracker_vote(
+    last_open: float,
+    last_high: float,
+    last_low: float,
+    last_close: float,
+    last_volume: float,
+    volume_ma: float = 100,
+    buy_score_threshold: float = 3.0,
+) -> Vote:
+    tracker = VolumeChipOscillationTracker(
+        low_days=3,
+        volume_surge_ratio=1.5,
+        buy_score_threshold=buy_score_threshold,
+    )
+    for open_price, high_price, low_price, close_price, volume in (
+        (12, 12.5, 11.5, 12, 100),
+        (11, 11.5, 10.5, 11, 100),
+        (
+            last_open,
+            last_high,
+            last_low,
+            last_close,
+            last_volume,
+        ),
+    ):
+        tracker.update(
+            open_price,
+            high_price,
+            low_price,
+            close_price,
+            volume,
+            volume_ma,
+        )
+    return tracker.evaluate()
+
+
+def test_volume_chip_oscillation_buys_on_recent_low_volume_surge_and_green_candle() -> None:
+    assert _volume_chip_tracker_vote(
+        9.5, 10.5, 9.0, 10, 181
+    ) is Vote.BUY
+
+
+def test_volume_chip_oscillation_awards_mild_volume_score_at_surge_boundary() -> None:
+    tracker = VolumeChipOscillationTracker(low_days=3)
+    for data in (
+        (12, 12.5, 11.5, 12, 100),
+        (11, 11.5, 10.5, 11, 100),
+        (9.5, 10.5, 9, 10, 150),
+    ):
+        tracker.update(*data, 100)
+
+    assert tracker.score == 4
+    assert tracker.evaluate() is Vote.BUY
+
+
+def test_volume_chip_oscillation_requires_recent_close_low() -> None:
+    assert _volume_chip_tracker_vote(
+        11.5, 12.5, 11.0, 12, 300, buy_score_threshold=4
+    ) is Vote.HOLD
+
+
+def test_volume_chip_oscillation_buy_uses_score_threshold_not_and_logic() -> None:
+    tracker = VolumeChipOscillationTracker(low_days=3)
+    for data in (
+        (12, 12.5, 11.5, 12, 100),
+        (11, 11.5, 10.5, 11, 100),
+        (10.5, 11, 10, 10, 300),
+    ):
+        tracker.update(*data, 100)
+
+    assert tracker.score == 4
+    assert tracker.evaluate() is Vote.BUY
+
+
+def test_volume_chip_oscillation_assigns_one_point_for_second_low() -> None:
+    tracker = VolumeChipOscillationTracker(
+        low_days=10,
+        low_mild_days=15,
+        volume_mild_ratio=1.3,
+        buy_score_threshold=3,
+    )
+    prior_closes = [20, 19, 18, 17, 16, 1, 15, 14, 13, 12, 11, 10, 9, 8]
+    for close in prior_closes:
+        tracker.update(close, close + 1, close * 0.9, close, 100, 100)
+    tracker.update(7.5, 8.5, 7, 8, 140, 100)
+
+    assert tracker.score == 3
+    assert tracker.evaluate() is Vote.BUY
+
+
+def test_volume_chip_tracker_uses_updated_defaults() -> None:
+    tracker = VolumeChipOscillationTracker()
+
+    assert tracker.low_mild_days == 13
+    assert tracker.volume_surge_ratio == 1.5
+    assert tracker.volume_mild_ratio == 1.3
+    assert tracker.buy_score_threshold == 3.0
+
+
+def test_volume_chip_oscillation_accepts_lower_wick_reversal() -> None:
+    assert _volume_chip_tracker_vote(
+        11, 11.5, 9, 10, 181
+    ) is Vote.BUY
+
+
+def test_volume_chip_oscillation_rejects_red_candle_without_lower_wick() -> None:
+    assert _volume_chip_tracker_vote(
+        11, 11.5, 10, 10, 181
+    ) is Vote.BUY
+
+
+def test_volume_chip_oscillation_is_buy_only() -> None:
+    tracker = VolumeChipOscillationTracker(low_days=1)
+    tracker.update(9.5, 10.5, 9, 10, 200, 100)
+    assert tracker.evaluate() is Vote.BUY
+    tracker.update(10, 10.5, 9.5, 9.5, 100, 100)
+    assert tracker.evaluate() is Vote.HOLD
+
+
+def test_volume_chip_oscillation_validates_parameters() -> None:
+    with pytest.raises(ValueError, match="low period must be positive"):
+        VolumeChipOscillationTracker(low_days=0)
+    with pytest.raises(ValueError, match="positive finite number"):
+        VolumeChipOscillationTracker(volume_surge_ratio=float("inf"))
+    with pytest.raises(ValueError, match="at least the primary period"):
+        VolumeChipOscillationTracker(low_days=16, low_mild_days=15)
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        VolumeChipOscillationTracker(volume_high_score=-1)

@@ -28,10 +28,17 @@ from src.tracker import (
     DrawdownRefill,
     MACDTracker,
     TopPullback,
+    VolumeChipOscillationTracker,
 )
 from src.trading import OrderRecommendation, OrderSession, OrderSetup
 
-TRACKERS = (DrawdownRefill, BottomRebound, TopPullback, MACDTracker)
+TRACKERS = (
+    DrawdownRefill,
+    BottomRebound,
+    TopPullback,
+    MACDTracker,
+    VolumeChipOscillationTracker,
+)
 
 
 @dataclass(frozen=True)
@@ -139,6 +146,82 @@ TRACKER_PARAMETER_FIELDS = {
             "MACD 訊號後反向冷卻天數",
             "number",
             default=str(AnalysisConfig().macd_opposite_signal_cooldown_days),
+        ),
+    ),
+    VolumeChipOscillationTracker.NAME: (
+        Field(
+            "volume_chip_ma_days",
+            "成交量均線週期",
+            "number",
+            default=str(AnalysisConfig().volume_chip_ma_days),
+        ),
+        Field(
+            "volume_chip_low_days",
+            "近期低點回溯天數",
+            "number",
+            default=str(AnalysisConfig().volume_chip_low_days),
+        ),
+        Field(
+            "volume_chip_low_mild_days",
+            "次低回溯天數",
+            "number",
+            default=str(AnalysisConfig().volume_chip_low_mild_days),
+        ),
+        Field(
+            "volume_chip_surge_ratio",
+            "成交量放大倍數",
+            "decimal",
+            default=str(AnalysisConfig().volume_chip_surge_ratio),
+            minimum=0.000001,
+        ),
+        Field(
+            "volume_chip_volume_mild_ratio",
+            "一般放量倍數",
+            "decimal",
+            default=str(AnalysisConfig().volume_chip_volume_mild_ratio),
+            minimum=0.000001,
+        ),
+        Field(
+            "volume_chip_volume_high_score",
+            "大量能分數",
+            "decimal",
+            default=str(AnalysisConfig().volume_chip_volume_high_score),
+            minimum=0.0,
+        ),
+        Field(
+            "volume_chip_volume_mild_score",
+            "一般量能分數",
+            "decimal",
+            default=str(AnalysisConfig().volume_chip_volume_mild_score),
+            minimum=0.0,
+        ),
+        Field(
+            "volume_chip_low_high_score",
+            "創近期新低分數",
+            "decimal",
+            default=str(AnalysisConfig().volume_chip_low_high_score),
+            minimum=0.0,
+        ),
+        Field(
+            "volume_chip_low_mild_score",
+            "近期次低分數",
+            "decimal",
+            default=str(AnalysisConfig().volume_chip_low_mild_score),
+            minimum=0.0,
+        ),
+        Field(
+            "volume_chip_reversal_score",
+            "K 線反轉型態分數",
+            "decimal",
+            default=str(AnalysisConfig().volume_chip_reversal_score),
+            minimum=0.0,
+        ),
+        Field(
+            "volume_chip_buy_score_threshold",
+            "買進總分門檻",
+            "decimal",
+            default=str(AnalysisConfig().volume_chip_buy_score_threshold),
+            minimum=0.0,
         ),
     ),
 }
@@ -263,6 +346,11 @@ def _parse_field_value(
             and number <= 0
         ):
             raise ValueError(f"「{field.label}」必須大於 0。")
+        if field.key in {
+            "volume_chip_surge_ratio",
+            "volume_chip_volume_mild_ratio",
+        } and number <= 0:
+            raise ValueError(f"「{field.label}」必須大於 0。")
         return number
     if field.kind == "date":
         try:
@@ -385,6 +473,7 @@ FORMS = (
                     "macd_slow_period",
                     "macd_signal_period",
                     "macd_history_days",
+                    "volume_chip_ma_days",
                 ),
             ),
             (
@@ -402,6 +491,17 @@ FORMS = (
                     "top_pullback_rsi_limit",
                     "macd_confirmation_days",
                     "macd_opposite_signal_cooldown_days",
+                    "volume_chip_ma_days",
+                    "volume_chip_low_days",
+                    "volume_chip_low_mild_days",
+                    "volume_chip_surge_ratio",
+                    "volume_chip_volume_mild_ratio",
+                    "volume_chip_volume_high_score",
+                    "volume_chip_volume_mild_score",
+                    "volume_chip_low_high_score",
+                    "volume_chip_low_mild_score",
+                    "volume_chip_reversal_score",
+                    "volume_chip_buy_score_threshold",
                 ),
             ),
         ),
@@ -790,6 +890,23 @@ class StockAnalyzerGUI:
                     columnspan=2,
                     sticky=tk.W,
                     padx=(16, 0),
+                )
+            elif tracker is VolumeChipOscillationTracker:
+                ttk.Label(
+                    strategy_frame,
+                    text=(
+                        "僅產生買進訊號：收盤創近期低點、成交量高於均量倍數，"
+                        "且收紅或出現下影線。"
+                    ),
+                    foreground="#334155",
+                    wraplength=520,
+                ).grid(
+                    row=len(TRACKER_PARAMETER_FIELDS[tracker.NAME]) + 1,
+                    column=0,
+                    columnspan=4,
+                    sticky=tk.W,
+                    padx=(0, 0),
+                    pady=(4, 0),
                 )
         self.strategy_vars[action] = variables
         return parameter_fields

@@ -33,6 +33,17 @@ class AnalysisConfig:
     macd_history_days: int = 60
     macd_confirmation_days: int = 3
     macd_opposite_signal_cooldown_days: int = 3
+    volume_chip_ma_days: int = 20
+    volume_chip_low_days: int = 10
+    volume_chip_low_mild_days: int = 13
+    volume_chip_surge_ratio: float = 1.5
+    volume_chip_volume_mild_ratio: float = 1.3
+    volume_chip_volume_high_score: float = 2.0
+    volume_chip_volume_mild_score: float = 1.0
+    volume_chip_low_high_score: float = 2.0
+    volume_chip_low_mild_score: float = 1.0
+    volume_chip_reversal_score: float = 1.0
+    volume_chip_buy_score_threshold: float = 3.0
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
     increase_rate_duration: int = 30

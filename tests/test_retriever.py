@@ -43,16 +43,26 @@ def test_series_maps_sort_dates_and_keep_values_aligned() -> None:
                 pd.Timestamp("2024-01-01").value,
                 pd.Timestamp("2024-01-02").value,
             ],
+            Open=[29, 9, 19],
+            High=[31, 11, 21],
+            Low=[28, 8, 18],
         )
     }
 
     close = retriever.get_close_series_map(kbars)["2330"]
     volume = retriever.get_volume_series_map(kbars)["2330"]
+    opening = retriever.get_open_series_map(kbars)["2330"]
+    high = retriever.get_high_series_map(kbars)["2330"]
+    low = retriever.get_low_series_map(kbars)["2330"]
 
     assert close.index.tolist() == ["20240101", "20240102", "20240103"]
     assert close.tolist() == [10, 20, 30]
     assert volume.index.tolist() == close.index.tolist()
     assert volume.tolist() == [100, 200, 300]
+    assert opening.index.tolist() == close.index.tolist()
+    assert opening.tolist() == [9, 19, 29]
+    assert high.tolist() == [11, 21, 31]
+    assert low.tolist() == [8, 18, 28]
 
 
 def test_get_kbars_computes_range_and_warns_on_stale_data(
@@ -243,7 +253,12 @@ def test_retrieve_kbars_calls_api_and_converts_response(
 ) -> None:
     api = Mock()
     api.kbars.return_value = SimpleNamespace(
-        Close=[10, 11], Volume=[100, 120], ts=[1, 2]
+        Open=[9, 10],
+        High=[11, 12],
+        Low=[8, 9],
+        Close=[10, 11],
+        Volume=[100, 120],
+        ts=[1, 2],
     )
     retriever = Retriever(
         SimpleNamespace(Contracts=SimpleNamespace(Stocks={"2330": "stock"}))
@@ -256,7 +271,14 @@ def test_retrieve_kbars_calls_api_and_converts_response(
         "stock", datetime.date(2024, 1, 1), datetime.date(2024, 1, 2)
     )
 
-    assert result == KbarsData(Close=[10, 11], Volume=[100, 120], ts=[1, 2])
+    assert result == KbarsData(
+        Open=[9, 10],
+        High=[11, 12],
+        Low=[8, 9],
+        Close=[10, 11],
+        Volume=[100, 120],
+        ts=[1, 2],
+    )
     api.kbars.assert_called_once_with(
         "stock", start="2024-01-01", end="2024-01-02"
     )

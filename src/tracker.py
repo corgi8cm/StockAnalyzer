@@ -1,6 +1,6 @@
 import logging
 import math
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Sequence
 from enum import Enum
 from typing import Protocol
@@ -381,4 +381,119 @@ class MACDTracker(Tracker):
 
     def evaluate(self) -> Vote:
         """Return the vote calculated by the most recent update."""
+        return self.current_vote
+
+
+class VolumeChipOscillationTracker(Tracker):
+    """Buy on a low-price reversal accompanied by a volume surge."""
+
+    NAME: str = "Volume & Chip Oscillation"
+
+    def __init__(
+        self,
+        low_days: int = 10,
+        volume_surge_ratio: float = 1.5,
+        low_mild_days: int = 13,
+        volume_mild_ratio: float = 1.3,
+        volume_high_score: float = 2.0,
+        volume_mild_score: float = 1.0,
+        low_high_score: float = 2.0,
+        low_mild_score: float = 1.0,
+        reversal_score: float = 1.0,
+        buy_score_threshold: float = 3.0,
+    ) -> None:
+        if low_days <= 0:
+            raise ValueError("Volume-chip low period must be positive.")
+        if low_mild_days < low_days:
+            raise ValueError(
+                "Volume-chip secondary low period must be at least the primary period."
+            )
+        if not math.isfinite(volume_surge_ratio) or volume_surge_ratio <= 0:
+            raise ValueError("Volume surge ratio must be a positive finite number.")
+        if not math.isfinite(volume_mild_ratio) or volume_mild_ratio <= 0:
+            raise ValueError(
+                "Mild volume ratio must be a positive finite number."
+            )
+        scores = (
+            volume_high_score,
+            volume_mild_score,
+            low_high_score,
+            low_mild_score,
+            reversal_score,
+            buy_score_threshold,
+        )
+        if not all(math.isfinite(score) and score >= 0 for score in scores):
+            raise ValueError("Volume-chip scores must be finite and non-negative.")
+        if volume_mild_ratio >= volume_surge_ratio:
+            raise ValueError(
+                "Mild volume ratio must be lower than the surge ratio."
+            )
+        self.low_days = low_days
+        self.low_mild_days = low_mild_days
+        self.volume_surge_ratio = volume_surge_ratio
+        self.volume_mild_ratio = volume_mild_ratio
+        self.volume_high_score = volume_high_score
+        self.volume_mild_score = volume_mild_score
+        self.low_high_score = low_high_score
+        self.low_mild_score = low_mild_score
+        self.reversal_score = reversal_score
+        self.buy_score_threshold = buy_score_threshold
+        self.score = 0.0
+        self.recent_closes: deque[float] = deque(maxlen=low_mild_days)
+        self.current_vote = Vote.HOLD
+
+    def update(
+        self,
+        open_price: float,
+        high_price: float,
+        low_price: float,
+        close_price: float,
+        volume: float,
+        volume_moving_average: float,
+    ) -> None:
+        """Evaluate one OHLCV session against the configured volume average."""
+        self.current_vote = Vote.HOLD
+        self.score = 0.0
+        ohlcv = (open_price, high_price, low_price, close_price, volume)
+        if (
+            not all(math.isfinite(value) for value in ohlcv)
+            or min(open_price, high_price, low_price, close_price) <= 0
+            or volume < 0
+            or low_price > min(open_price, close_price)
+            or high_price < max(open_price, close_price)
+        ):
+            self.recent_closes.clear()
+            return
+
+        self.recent_closes.append(close_price)
+        if math.isfinite(volume_moving_average) and volume_moving_average > 0:
+            volume_ratio = volume / volume_moving_average
+            if volume_ratio > self.volume_surge_ratio:
+                self.score += self.volume_high_score
+            elif volume_ratio > self.volume_mild_ratio:
+                self.score += self.volume_mild_score
+
+        if len(self.recent_closes) >= self.low_days:
+            if close_price <= min(list(self.recent_closes)[-self.low_days:]):
+                self.score += self.low_high_score
+            elif len(self.recent_closes) >= self.low_mild_days:
+                ordered_closes = sorted(self.recent_closes)
+                if (
+                    len(ordered_closes) >= 2
+                    and ordered_closes[0] < close_price
+                    and close_price == ordered_closes[1]
+                ):
+                    self.score += self.low_mild_score
+
+        bullish_reversal = (
+            close_price > open_price
+            or (low_price < open_price and close_price > low_price)
+        )
+        if bullish_reversal:
+            self.score += self.reversal_score
+        if self.score >= self.buy_score_threshold:
+            self.current_vote = Vote.BUY
+
+    def evaluate(self) -> Vote:
+        """Return the current buy-only strategy vote."""
         return self.current_vote

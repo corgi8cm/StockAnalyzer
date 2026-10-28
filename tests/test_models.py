@@ -15,6 +15,10 @@ def test_analysis_config_defaults_and_maximum() -> None:
     config = AnalysisConfig()
 
     assert config.rsi_long_term_range == 14
+    assert config.volume_chip_low_mild_days == 13
+    assert config.volume_chip_surge_ratio == 1.5
+    assert config.volume_chip_volume_mild_ratio == 1.3
+    assert config.volume_chip_buy_score_threshold == 3.0
     assert config.get_max_value() == 75
 
 

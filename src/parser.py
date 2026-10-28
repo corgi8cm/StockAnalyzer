@@ -310,6 +310,52 @@ class MovingAverageAnalyzer:
         return ma_series
 
 
+class VolumeMovingAverageAnalyzer:
+    """Calculate rolling volume averages for each stock."""
+
+    def __init__(self) -> None:
+        self.volume: pd.DataFrame | None = None
+
+    def set_volume(self, volume: pd.DataFrame) -> "VolumeMovingAverageAnalyzer":
+        self.volume = volume
+        return self
+
+    def build(self, window_days: int, history_days: int) -> pd.DataFrame:
+        if self.volume is None:
+            raise ValueError("Volume data must be set before building averages.")
+        if window_days <= 0 or history_days <= 0:
+            raise ValueError("Volume moving-average periods must be positive.")
+        if not {"code", "name"}.issubset(self.volume.columns):
+            raise ValueError("Volume data must contain code and name columns.")
+
+        date_columns = [
+            column for column in self.volume.columns
+            if column not in {"code", "name"}
+        ]
+        if not date_columns:
+            raise ValueError("Volume data contains no date columns.")
+
+        output_dates = date_columns[-history_days:]
+        records: list[dict[str, object]] = []
+        for _, row in self.volume.iterrows():
+            volumes = pd.to_numeric(
+                row[date_columns], errors="coerce"
+            )
+            averages = volumes.rolling(
+                window=window_days,
+                min_periods=window_days,
+            ).mean()
+            record: dict[str, object] = {
+                "code": row["code"],
+                "name": row["name"],
+            }
+            record.update(averages.loc[output_dates].to_dict())
+            records.append(record)
+        return pd.DataFrame(
+            records, columns=["code", "name", *output_dates]
+        )
+
+
 class BiasAnalyzer:
     """BIAS (Bias Ratio) Analyzer."""
     

@@ -167,8 +167,14 @@ def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
     retriever.get_kbars.side_effect = [kbars, None]
     close_series_map = {"2330": pd.Series([100])}
     volume_series_map = {"2330": pd.Series([20])}
+    open_series_map = {"2330": pd.Series([99])}
+    high_series_map = {"2330": pd.Series([101])}
+    low_series_map = {"2330": pd.Series([98])}
     retriever.get_close_series_map.return_value = close_series_map
     retriever.get_volume_series_map.return_value = volume_series_map
+    retriever.get_open_series_map.return_value = open_series_map
+    retriever.get_high_series_map.return_value = high_series_map
+    retriever.get_low_series_map.return_value = low_series_map
     monkeypatch.setattr(main, "Retriever", lambda _: retriever)
 
     report_builder = Mock()
@@ -187,6 +193,9 @@ def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
     ]
     retriever.get_close_series_map.assert_called_once_with({"2330": kbars})
     retriever.get_volume_series_map.assert_called_once_with({"2330": kbars})
+    retriever.get_open_series_map.assert_called_once_with({"2330": kbars})
+    retriever.get_high_series_map.assert_called_once_with({"2330": kbars})
+    retriever.get_low_series_map.assert_called_once_with({"2330": kbars})
     report_builder.set_code_name_map.assert_called_once_with(
         {"2330": "TSMC", "2317": "Hon Hai"}
     )
@@ -194,6 +203,9 @@ def test_run_get_data_requests_full_duration_once_per_stock_and_skips_failures(
         call("Fundamentals", df_codes),
         call("Close Prices", close_series_map),
         call("Volume", volume_series_map),
+        call("Open Prices", open_series_map),
+        call("High Prices", high_series_map),
+        call("Low Prices", low_series_map),
     ]
     report_builder.build.assert_called_once_with("2024-01-08")
 
@@ -266,8 +278,8 @@ def test_gui_full_analysis_runs_commands_in_order(
     monkeypatch.setattr(
         main,
         "run_calculate",
-        lambda duration, data_date, fundamentals, close_prices, config=None: events.append(
-            ("calculate", duration, data_date, config)
+        lambda duration, data_date, fundamentals, close_prices, config=None, df_volume=None: events.append(
+            ("calculate", duration, data_date, config, df_volume)
         ),
     )
     monkeypatch.setattr(
@@ -303,6 +315,17 @@ def test_gui_full_analysis_runs_commands_in_order(
         macd_signal_period=3,
         macd_history_days=90,
         macd_opposite_signal_cooldown_days=5,
+        volume_chip_ma_days=15,
+        volume_chip_low_days=7,
+        volume_chip_surge_ratio=2.2,
+        volume_chip_low_mild_days=12,
+        volume_chip_volume_mild_ratio=1.4,
+        volume_chip_volume_high_score=2.5,
+        volume_chip_volume_mild_score=0.8,
+        volume_chip_low_high_score=1.5,
+        volume_chip_low_mild_score=0.7,
+        volume_chip_reversal_score=1.2,
+        volume_chip_buy_score_threshold=4.5,
     )
 
     assert [
@@ -328,6 +351,17 @@ def test_gui_full_analysis_runs_commands_in_order(
         macd_signal_period=3,
         macd_history_days=90,
         macd_opposite_signal_cooldown_days=5,
+        volume_chip_ma_days=15,
+        volume_chip_low_days=7,
+        volume_chip_surge_ratio=2.2,
+        volume_chip_low_mild_days=12,
+        volume_chip_volume_mild_ratio=1.4,
+        volume_chip_volume_high_score=2.5,
+        volume_chip_volume_mild_score=0.8,
+        volume_chip_low_high_score=1.5,
+        volume_chip_low_mild_score=0.7,
+        volume_chip_reversal_score=1.2,
+        volume_chip_buy_score_threshold=4.5,
     )
     assert next(
         event
@@ -403,6 +437,33 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
         [["2330", "TSMC", 0.2, 0.2]],
         columns=["code", "name", "2026-10-14", "2026-10-15"],
     )
+    open_prices = pd.DataFrame(
+        [["2330", "TSMC", 99, 100, 101, 102]],
+        columns=[
+            "code",
+            "name",
+            "2026-10-12",
+            "2026-10-13",
+            "2026-10-14",
+            "2026-10-15",
+        ],
+    )
+    high_prices = pd.DataFrame(
+        [["2330", "TSMC", 101, 102, 103, 104]],
+        columns=open_prices.columns,
+    )
+    low_prices = pd.DataFrame(
+        [["2330", "TSMC", 98, 99, 100, 101]],
+        columns=open_prices.columns,
+    )
+    volume = pd.DataFrame(
+        [["2330", "TSMC", 100, 110, 120, 130]],
+        columns=open_prices.columns,
+    )
+    volume_ma = pd.DataFrame(
+        [["2330", "TSMC", 105, 115]],
+        columns=["code", "name", "2026-10-14", "2026-10-15"],
+    )
 
     def read_excel(path: str, sheet_name: str) -> pd.DataFrame:
         if sheet_name == "Close Prices":
@@ -417,6 +478,16 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
             return macd_signal
         if sheet_name == "MACD Histogram":
             return macd_histogram
+        if sheet_name == "Open Prices":
+            return open_prices
+        if sheet_name == "High Prices":
+            return high_prices
+        if sheet_name == "Low Prices":
+            return low_prices
+        if sheet_name == "Volume":
+            return volume
+        if sheet_name == "Volume Moving Average":
+            return volume_ma
         raise AssertionError(f"Unexpected workbook sheet: {sheet_name}")
 
     captured: dict[str, object] = {}
@@ -440,7 +511,10 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
         bottom_rebound_price_change_min=main.AnalysisConfig().bottom_rebound_price_change_min,
         bottom_rebound_rsi_change_min=main.AnalysisConfig().bottom_rebound_rsi_change_min,
         top_pullback_rsi_limit=main.AnalysisConfig().top_pullback_rsi_limit,
-        enabled_trackers=["MACD Short Swing"],
+        enabled_trackers=[
+            "MACD Short Swing",
+            "Volume & Chip Oscillation",
+        ],
     )
 
     pd.testing.assert_frame_equal(
@@ -450,6 +524,17 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
     assert captured["kwargs"]["df_macd_dif"] is macd_dif
     assert captured["kwargs"]["df_macd_signal"] is macd_signal
     assert captured["kwargs"]["df_macd_histogram"] is macd_histogram
+    for key, frame in (
+        ("df_open_prices", open_prices),
+        ("df_high_prices", high_prices),
+        ("df_low_prices", low_prices),
+        ("df_volume", volume),
+        ("df_volume_moving_average", volume_ma),
+    ):
+        pd.testing.assert_frame_equal(
+            captured["kwargs"][key],
+            frame.loc[:, ["code", "name", "2026-10-14", "2026-10-15"]],
+        )
 
 
 def test_summarize_analyze_report_finds_latest_action_and_close(
@@ -1080,6 +1165,60 @@ def test_build_stock_analysis_series_adds_macd_tracker_signals() -> None:
     assert rows_by_description["Evaluation"] == ["--", "buy", "sell"]
 
 
+def test_build_stock_analysis_series_adds_volume_chip_buy_signal() -> None:
+    dates = ["2026-10-05", "2026-10-06", "2026-10-07"]
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 50)}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 0)}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [12, 11, 10]))}
+    )
+    open_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [12, 11, 9.5]))}
+    )
+    high_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [12.5, 11.5, 10.5]))}
+    )
+    low_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [11.5, 10.5, 9]))}
+    )
+    volumes = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [100, 100, 181]))}
+    )
+    volume_ma = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 100)}
+    )
+
+    result = main._build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=main.AnalysisConfig(
+            volume_chip_low_days=3,
+            volume_chip_surge_ratio=1.5,
+        ),
+        enabled_trackers=["Volume & Chip Oscillation"],
+        open_prices_data=open_prices,
+        high_prices_data=high_prices,
+        low_prices_data=low_prices,
+        volume_data=volumes,
+        volume_moving_average_data=volume_ma,
+    )
+    rows_by_description = {
+        series.name[2]: series.tolist() for series in result
+    }
+
+    assert rows_by_description["Volume & Chip Oscillation"] == [
+        "--",
+        "--",
+        "buy",
+    ]
+    assert rows_by_description["Evaluation"] == ["--", "--", "buy"]
+
+
 def test_build_stock_analysis_series_requires_macd_data_when_enabled() -> None:
     long_rsi = pd.Series(
         {"code": "2330", "name": "TSMC", "2026-10-05": 50}
@@ -1206,6 +1345,15 @@ def test_run_calculate_wires_analyzers_and_report_builder(
 ) -> None:
     caplog.set_level("INFO")
     close_prices = pd.DataFrame({"code": ["2330"], "2026-10-06": [100]})
+    volume = pd.DataFrame(
+        {
+            "code": ["2330"],
+            "name": ["TSMC"],
+            "2026-10-05": [10],
+            "2026-10-06": [20],
+            "2026-10-07": [30],
+        }
+    )
     fundamentals = pd.DataFrame({"code": ["2330"]})
     long_rsi = pd.DataFrame({"code": ["2330"]})
     short_rsi = pd.DataFrame({"code": ["2330"]})
@@ -1304,21 +1452,40 @@ def test_run_calculate_wires_analyzers_and_report_builder(
         macd_slow_period=10,
         macd_signal_period=3,
         macd_history_days=90,
+        volume_chip_ma_days=2,
     )
     main.run_calculate(
-        30, "2026-10-07", fundamentals, close_prices, config=config
+        30,
+        "2026-10-07",
+        fundamentals,
+        close_prices,
+        config=config,
+        df_volume=volume,
     )
 
-    assert builder.sheets == {
-        "Fundamentals": fundamentals,
-        "Short Term RSI": short_rsi,
-        "Long Term RSI": long_rsi,
-        "Short Bias Ratios": bias,
-        "MACD DIF": macd_dif,
-        "MACD Signal": macd_signal,
-        "MACD Histogram": macd_histogram,
-        "Increase Rate": increase_rate,
+    assert builder.sheets.keys() == {
+        "Fundamentals",
+        "Short Term RSI",
+        "Long Term RSI",
+        "Short Bias Ratios",
+        "MACD DIF",
+        "MACD Signal",
+        "MACD Histogram",
+        "Volume Moving Average",
+        "Increase Rate",
     }
+    pd.testing.assert_frame_equal(
+        builder.sheets["Volume Moving Average"],
+        pd.DataFrame(
+            {
+                "code": ["2330"],
+                "name": ["TSMC"],
+                "2026-10-05": [float("nan")],
+                "2026-10-06": [15.0],
+                "2026-10-07": [25.0],
+            }
+        ),
+    )
     assert builder.date == "2026-10-07"
     assert "短期=8 日、長期=18 日、歷史=30 日" in caplog.text
     assert "計算 10 日移動平均；歷史=30 日" in caplog.text

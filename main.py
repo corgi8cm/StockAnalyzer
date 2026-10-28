@@ -24,13 +24,17 @@ from src.constants import (
     SHEET_CLOSE_PRICES,
     SHEET_FUNDAMENTALS,
     SHEET_INCREASE_RATE,
+    SHEET_HIGH_PRICES,
+    SHEET_LOW_PRICES,
     SHEET_LONG_TERM_RSI,
     SHEET_MACD_DIF,
     SHEET_MACD_HISTOGRAM,
     SHEET_MACD_SIGNAL,
+    SHEET_OPEN_PRICES,
     SHEET_SHORT_BIAS_RATIOS,
     SHEET_SHORT_TERM_RSI,
     SHEET_VOLUME,
+    SHEET_VOLUME_MOVING_AVERAGE,
     SIGNAL_CHARTS_FILENAME_SUFFIX,
     STOCK_DATA_FILENAME_SUFFIX,
 )
@@ -49,6 +53,7 @@ from src.parser import (
     VolumeAnalyzer,
     IncreaseRateAnalyzer,
     MACDAnalyzer,
+    VolumeMovingAverageAnalyzer,
 )
 from src.retriever import Retriever
 from src.report_generator import (
@@ -71,10 +76,11 @@ from src.tracker import (
     BottomRebound,
     TopPullback,
     MACDTracker,
+    VolumeChipOscillationTracker,
     Vote,
 )
 
-APP_VERSION = "3.8.0"
+APP_VERSION = "4.0.0"
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +112,31 @@ def _validate_analysis_config(config: AnalysisConfig) -> None:
         or config.macd_history_days <= 0
         or config.macd_confirmation_days <= 0
         or config.macd_opposite_signal_cooldown_days < 0
+        or config.volume_chip_ma_days <= 0
+        or config.volume_chip_low_days <= 0
+        or config.volume_chip_low_mild_days < config.volume_chip_low_days
+        or not math.isfinite(config.volume_chip_surge_ratio)
+        or config.volume_chip_surge_ratio <= 0
+        or not math.isfinite(config.volume_chip_volume_mild_ratio)
+        or config.volume_chip_volume_mild_ratio <= 0
+        or config.volume_chip_volume_mild_ratio >= config.volume_chip_surge_ratio
+        or not all(
+            math.isfinite(score) and score >= 0
+            for score in (
+                config.volume_chip_volume_high_score,
+                config.volume_chip_volume_mild_score,
+                config.volume_chip_low_high_score,
+                config.volume_chip_low_mild_score,
+                config.volume_chip_reversal_score,
+                config.volume_chip_buy_score_threshold,
+            )
+        )
+        or config.volume_chip_buy_score_threshold
+        > (
+            config.volume_chip_volume_high_score
+            + config.volume_chip_low_high_score
+            + config.volume_chip_reversal_score
+        )
         or config.macd_fast_period >= config.macd_slow_period
         or not math.isfinite(config.drawdown_refill_trigger_ratio)
         or not 0 < config.drawdown_refill_trigger_ratio <= 1
@@ -115,7 +146,8 @@ def _validate_analysis_config(config: AnalysisConfig) -> None:
         or not 0 <= config.top_pullback_rsi_limit <= 100
     ):
         raise ValueError(
-            "技術指標週期及計算回溯天數須為正整數，且 MACD 快線週期須小於慢線週期；"
+            "技術指標週期及計算回溯天數須為正整數，"
+            "成交量放大倍數須為正數，且 MACD 快線週期須小於慢線週期；"
             "拉回比例須介於 0（不含）與 1；"
             "RSI 門檻須介於 0 與 100；策略變化門檻須為有限數值。"
         )
@@ -131,6 +163,11 @@ def _build_stock_analysis_series(
     macd_dif_data: pd.Series | None = None,
     macd_signal_data: pd.Series | None = None,
     macd_histogram_data: pd.Series | None = None,
+    open_prices_data: pd.Series | None = None,
+    high_prices_data: pd.Series | None = None,
+    low_prices_data: pd.Series | None = None,
+    volume_data: pd.Series | None = None,
+    volume_moving_average_data: pd.Series | None = None,
 ) -> list[pd.Series]:
     """Build the analysis rows for one stock."""
     config = config or AnalysisConfig()
@@ -175,6 +212,31 @@ def _build_stock_analysis_series(
         config.macd_confirmation_days,
         config.macd_opposite_signal_cooldown_days,
     )
+    volume_chip_tracker = VolumeChipOscillationTracker(
+        config.volume_chip_low_days,
+        config.volume_chip_surge_ratio,
+        config.volume_chip_low_mild_days,
+        config.volume_chip_volume_mild_ratio,
+        config.volume_chip_volume_high_score,
+        config.volume_chip_volume_mild_score,
+        config.volume_chip_low_high_score,
+        config.volume_chip_low_mild_score,
+        config.volume_chip_reversal_score,
+        config.volume_chip_buy_score_threshold,
+    )
+    volume_chip_data = (
+        open_prices_data,
+        high_prices_data,
+        low_prices_data,
+        volume_data,
+        volume_moving_average_data,
+    )
+    if any(data is not None for data in volume_chip_data) and not all(
+        data is not None for data in volume_chip_data
+    ):
+        raise ValueError(
+            "成交量與籌碼震盪分析資料必須同時提供 Open、High、Low、Volume 與 Volume MA。"
+        )
     trackers_by_name = {
         tracker.NAME: tracker
         for tracker in (
@@ -182,6 +244,7 @@ def _build_stock_analysis_series(
             bottom_rebound_tracker,
             top_pullback_tracker,
             macd_tracker,
+            volume_chip_tracker,
         )
     }
     selected_names = (
@@ -192,6 +255,11 @@ def _build_stock_analysis_series(
             *(
                 [MACDTracker.NAME]
                 if all(data is not None for data in macd_data)
+                else []
+            ),
+            *(
+                [VolumeChipOscillationTracker.NAME]
+                if all(data is not None for data in volume_chip_data)
                 else []
             ),
         ]
@@ -209,6 +277,13 @@ def _build_stock_analysis_series(
         data is not None for data in macd_data
     ):
         raise ValueError("啟用 MACD 策略時必須提供 DIF、Signal 與 Histogram。")
+    if (
+        VolumeChipOscillationTracker.NAME in selected_names
+        and not all(data is not None for data in volume_chip_data)
+    ):
+        raise ValueError(
+            "啟用成交量與籌碼震盪策略時必須提供 Open、High、Low、Volume 與 Volume MA。"
+        )
     active_trackers = [trackers_by_name[name] for name in selected_names]
     has_drawdown_refill = drawdown_refill_tracker.NAME in selected_names
     has_bottom_rebound = bottom_rebound_tracker.NAME in selected_names
@@ -225,6 +300,7 @@ def _build_stock_analysis_series(
                 drawdown_refill_tracker.NAME,
                 top_pullback_tracker.NAME,
                 macd_tracker.NAME,
+                volume_chip_tracker.NAME,
             )
             if name in selected_names
         },
@@ -264,6 +340,22 @@ def _build_stock_analysis_series(
                     float(macd_signal_data[column]),
                     float(macd_histogram_data[column]),
                     float(close_prices_data[column]),
+                )
+            elif tracker is volume_chip_tracker:
+                assert (
+                    open_prices_data is not None
+                    and high_prices_data is not None
+                    and low_prices_data is not None
+                    and volume_data is not None
+                    and volume_moving_average_data is not None
+                )
+                volume_chip_tracker.update(
+                    float(open_prices_data[column]),
+                    float(high_prices_data[column]),
+                    float(low_prices_data[column]),
+                    float(close_prices_data[column]),
+                    float(volume_data[column]),
+                    float(volume_moving_average_data[column]),
                 )
 
         evaluation = evaluation_vote.evaluate()
@@ -331,25 +423,36 @@ def _align_close_prices_to_analysis_dates(
     analysis_dates: list[object],
 ) -> pd.DataFrame:
     """Keep only close-price dates present in the technical analysis report."""
+    return _align_market_data_to_analysis_dates(
+        close_prices, "收盤價", analysis_dates
+    )
+
+
+def _align_market_data_to_analysis_dates(
+    market_data: pd.DataFrame,
+    label: str,
+    analysis_dates: list[object],
+) -> pd.DataFrame:
+    """Keep only market-data dates present in the technical analysis report."""
     required_columns = {"code", "name"}
-    missing_columns = required_columns.difference(close_prices.columns)
+    missing_columns = required_columns.difference(market_data.columns)
     if missing_columns:
         raise ValueError(
-            "收盤價缺少必要欄位：" + "、".join(sorted(missing_columns))
+            f"{label}缺少必要欄位：" + "、".join(sorted(missing_columns))
         )
 
     missing_dates = [
         date_column
         for date_column in analysis_dates
-        if date_column not in close_prices.columns
+        if date_column not in market_data.columns
     ]
     if missing_dates:
         raise ValueError(
-            "收盤價缺少分析期間日期欄位："
+            f"{label}缺少分析期間日期欄位："
             + "、".join(str(date_column) for date_column in missing_dates)
         )
 
-    return close_prices.loc[:, ["code", "name", *analysis_dates]]
+    return market_data.loc[:, ["code", "name", *analysis_dates]]
 
 
 def run_analyze(
@@ -363,6 +466,11 @@ def run_analyze(
     df_macd_dif: pd.DataFrame | None = None,
     df_macd_signal: pd.DataFrame | None = None,
     df_macd_histogram: pd.DataFrame | None = None,
+    df_open_prices: pd.DataFrame | None = None,
+    df_high_prices: pd.DataFrame | None = None,
+    df_low_prices: pd.DataFrame | None = None,
+    df_volume: pd.DataFrame | None = None,
+    df_volume_moving_average: pd.DataFrame | None = None,
 ) -> None:
     """Evaluate selected trackers and write analysis and signal reports."""
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
@@ -383,6 +491,45 @@ def run_analyze(
         expected_codes=set(long_rsi_rows),
         expected_dates=date_columns,
     )
+    volume_chip_frames = (
+        df_open_prices,
+        df_high_prices,
+        df_low_prices,
+        df_volume,
+        df_volume_moving_average,
+    )
+    if any(frame is not None for frame in volume_chip_frames) and not all(
+        frame is not None for frame in volume_chip_frames
+    ):
+        raise ValueError(
+            "成交量與籌碼震盪分析資料必須同時提供 Open、High、Low、Volume 與 Volume MA。"
+        )
+    if (
+        VolumeChipOscillationTracker.NAME in (enabled_trackers or [])
+        and not all(frame is not None for frame in volume_chip_frames)
+    ):
+        raise ValueError(
+            "啟用成交量與籌碼震盪策略時必須提供 Open、High、Low、Volume 與 Volume MA。"
+        )
+    volume_chip_rows: tuple[dict[str, pd.Series], ...] | None = None
+    if all(frame is not None for frame in volume_chip_frames):
+        labels = (
+            "開盤價",
+            "最高價",
+            "最低價",
+            "成交量",
+            "成交量均線",
+        )
+        volume_chip_rows = tuple(
+            _rows_by_stock_code(
+                frame,
+                label,
+                expected_codes=set(long_rsi_rows),
+                expected_dates=date_columns,
+            )[0]
+            for frame, label in zip(volume_chip_frames, labels)
+            if frame is not None
+        )
     macd_frames = (df_macd_dif, df_macd_signal, df_macd_histogram)
     if any(frame is not None for frame in macd_frames) and not all(
         frame is not None for frame in macd_frames
@@ -453,6 +600,21 @@ def run_analyze(
                 macd_dif_data=macd_rows[0][code] if macd_rows else None,
                 macd_signal_data=macd_rows[1][code] if macd_rows else None,
                 macd_histogram_data=macd_rows[2][code] if macd_rows else None,
+                open_prices_data=(
+                    volume_chip_rows[0][code] if volume_chip_rows else None
+                ),
+                high_prices_data=(
+                    volume_chip_rows[1][code] if volume_chip_rows else None
+                ),
+                low_prices_data=(
+                    volume_chip_rows[2][code] if volume_chip_rows else None
+                ),
+                volume_data=(
+                    volume_chip_rows[3][code] if volume_chip_rows else None
+                ),
+                volume_moving_average_data=(
+                    volume_chip_rows[4][code] if volume_chip_rows else None
+                ),
             )
         )
 
@@ -914,7 +1076,7 @@ def run_get_data(
     retriever = Retriever(api)
     logger.info(f"Updating {len(df_codes)} kbars stock code data for {duration} days...")
 
-    # Collect close price and volume series per stock (keyed by string stock code)
+    # Collect each OHLCV series per stock, keyed by string stock code.
     kbars_dict = {}
     for c in tqdm(df_codes["code"]):
         code_str = str(c)
@@ -928,6 +1090,9 @@ def run_get_data(
     # Convert nanosecond timestamps to date strings
     close_series_map = retriever.get_close_series_map(kbars_dict)
     volume_series_map = retriever.get_volume_series_map(kbars_dict)
+    open_series_map = retriever.get_open_series_map(kbars_dict)
+    high_series_map = retriever.get_high_series_map(kbars_dict)
+    low_series_map = retriever.get_low_series_map(kbars_dict)
 
     # Build DataFrames with stocks as rows (aligned to df_ranked) and dates as columns
     if len(close_series_map) == 0 or len(volume_series_map) == 0:
@@ -942,6 +1107,9 @@ def run_get_data(
     stock_report_builder.register_sheet(SHEET_FUNDAMENTALS, df_codes)
     stock_report_builder.register_sheet(SHEET_CLOSE_PRICES, close_series_map)
     stock_report_builder.register_sheet(SHEET_VOLUME, volume_series_map)
+    stock_report_builder.register_sheet(SHEET_OPEN_PRICES, open_series_map)
+    stock_report_builder.register_sheet(SHEET_HIGH_PRICES, high_series_map)
+    stock_report_builder.register_sheet(SHEET_LOW_PRICES, low_series_map)
     stock_report_builder.build(date.strftime("%Y-%m-%d"))
     return True
 
@@ -952,6 +1120,7 @@ def run_calculate(
     df_fundamentals: pd.DataFrame,
     df_close_prices: pd.DataFrame,
     config: AnalysisConfig | None = None,
+    df_volume: pd.DataFrame | None = None,
 ) -> None:
     """Run technical analysis and generate report.
     
@@ -1064,6 +1233,17 @@ def run_calculate(
     builder.register_sheet(SHEET_MACD_DIF, df_macd_dif)
     builder.register_sheet(SHEET_MACD_SIGNAL, df_macd_signal)
     builder.register_sheet(SHEET_MACD_HISTOGRAM, df_macd_histogram)
+    if df_volume is not None:
+        logger.info(
+            "計算 %s 日成交量均量",
+            analysis_config.volume_chip_ma_days,
+        )
+        volume_ma_analyzer = VolumeMovingAverageAnalyzer()
+        df_volume_ma = volume_ma_analyzer.set_volume(df_volume).build(
+            window_days=analysis_config.volume_chip_ma_days,
+            history_days=duration,
+        )
+        builder.register_sheet(SHEET_VOLUME_MOVING_AVERAGE, df_volume_ma)
     # builder.register_sheet("Long Bias Ratios", df_long_bias)
     builder.register_sheet(SHEET_INCREASE_RATE, df_increase_rate)
     builder.build(date_obj.strftime('%Y-%m-%d'))
@@ -1215,11 +1395,17 @@ def _launch_gui() -> None:
         close_prices = pd.read_excel(
             stock_data, sheet_name=SHEET_CLOSE_PRICES
         )
+        volume = pd.read_excel(stock_data, sheet_name=SHEET_VOLUME)
         if close_prices.empty:
             raise ValueError("股票資料沒有任何股票，無法計算技術指標。")
         date_str = os.path.basename(stock_data).split("_")[0]
         run_calculate(
-            duration, date_str, fundamentals, close_prices, config=config
+            duration,
+            date_str,
+            fundamentals,
+            close_prices,
+            config=config,
+            df_volume=volume,
         )
 
     def analyze_stocks(
@@ -1242,6 +1428,7 @@ def _launch_gui() -> None:
             calculate_report, sheet_name=SHEET_SHORT_BIAS_RATIOS
         )
         macd_data: dict[str, pd.DataFrame] = {}
+        volume_chip_data: dict[str, pd.DataFrame] = {}
         if MACDTracker.NAME in enabled_trackers:
             macd_data = {
                 "df_macd_dif": pd.read_excel(
@@ -1254,6 +1441,25 @@ def _launch_gui() -> None:
                     calculate_report, sheet_name=SHEET_MACD_HISTOGRAM
                 ),
             }
+        if VolumeChipOscillationTracker.NAME in enabled_trackers:
+            volume_chip_data = {
+                "df_open_prices": pd.read_excel(
+                    stock_data, sheet_name=SHEET_OPEN_PRICES
+                ),
+                "df_high_prices": pd.read_excel(
+                    stock_data, sheet_name=SHEET_HIGH_PRICES
+                ),
+                "df_low_prices": pd.read_excel(
+                    stock_data, sheet_name=SHEET_LOW_PRICES
+                ),
+                "df_volume": pd.read_excel(
+                    stock_data, sheet_name=SHEET_VOLUME
+                ),
+                "df_volume_moving_average": pd.read_excel(
+                    calculate_report,
+                    sheet_name=SHEET_VOLUME_MOVING_AVERAGE,
+                ),
+            }
         analysis_dates = [
             column
             for column in long_rsi.columns
@@ -1262,6 +1468,22 @@ def _launch_gui() -> None:
         close_prices = _align_close_prices_to_analysis_dates(
             close_prices, analysis_dates
         )
+        for key in (
+            "df_open_prices",
+            "df_high_prices",
+            "df_low_prices",
+            "df_volume",
+        ):
+            if key in volume_chip_data:
+                sheet_label = {
+                    "df_open_prices": "開盤價",
+                    "df_high_prices": "最高價",
+                    "df_low_prices": "最低價",
+                    "df_volume": "成交量",
+                }[key]
+                volume_chip_data[key] = _align_market_data_to_analysis_dates(
+                    volume_chip_data[key], sheet_label, analysis_dates
+                )
         date_str = os.path.basename(stock_data).split("_")[0]
         run_analyze(
             date_str,
@@ -1272,6 +1494,7 @@ def _launch_gui() -> None:
             config=config,
             enabled_trackers=enabled_trackers,
             **macd_data,
+            **volume_chip_data,
         )
 
     def build_analysis_config(
@@ -1291,6 +1514,17 @@ def _launch_gui() -> None:
         macd_history_days: int | None = None,
         macd_confirmation_days: int | None = None,
         macd_opposite_signal_cooldown_days: int | None = None,
+        volume_chip_ma_days: int | None = None,
+        volume_chip_low_days: int | None = None,
+        volume_chip_surge_ratio: float | None = None,
+        volume_chip_low_mild_days: int | None = None,
+        volume_chip_volume_mild_ratio: float | None = None,
+        volume_chip_volume_high_score: float | None = None,
+        volume_chip_volume_mild_score: float | None = None,
+        volume_chip_low_high_score: float | None = None,
+        volume_chip_low_mild_score: float | None = None,
+        volume_chip_reversal_score: float | None = None,
+        volume_chip_buy_score_threshold: float | None = None,
     ) -> AnalysisConfig:
         defaults = AnalysisConfig()
         return AnalysisConfig(
@@ -1374,6 +1608,61 @@ def _launch_gui() -> None:
                 if macd_opposite_signal_cooldown_days is None
                 else macd_opposite_signal_cooldown_days
             ),
+            volume_chip_ma_days=(
+                defaults.volume_chip_ma_days
+                if volume_chip_ma_days is None
+                else volume_chip_ma_days
+            ),
+            volume_chip_low_days=(
+                defaults.volume_chip_low_days
+                if volume_chip_low_days is None
+                else volume_chip_low_days
+            ),
+            volume_chip_surge_ratio=(
+                defaults.volume_chip_surge_ratio
+                if volume_chip_surge_ratio is None
+                else volume_chip_surge_ratio
+            ),
+            volume_chip_low_mild_days=(
+                defaults.volume_chip_low_mild_days
+                if volume_chip_low_mild_days is None
+                else volume_chip_low_mild_days
+            ),
+            volume_chip_volume_mild_ratio=(
+                defaults.volume_chip_volume_mild_ratio
+                if volume_chip_volume_mild_ratio is None
+                else volume_chip_volume_mild_ratio
+            ),
+            volume_chip_volume_high_score=(
+                defaults.volume_chip_volume_high_score
+                if volume_chip_volume_high_score is None
+                else volume_chip_volume_high_score
+            ),
+            volume_chip_volume_mild_score=(
+                defaults.volume_chip_volume_mild_score
+                if volume_chip_volume_mild_score is None
+                else volume_chip_volume_mild_score
+            ),
+            volume_chip_low_high_score=(
+                defaults.volume_chip_low_high_score
+                if volume_chip_low_high_score is None
+                else volume_chip_low_high_score
+            ),
+            volume_chip_low_mild_score=(
+                defaults.volume_chip_low_mild_score
+                if volume_chip_low_mild_score is None
+                else volume_chip_low_mild_score
+            ),
+            volume_chip_reversal_score=(
+                defaults.volume_chip_reversal_score
+                if volume_chip_reversal_score is None
+                else volume_chip_reversal_score
+            ),
+            volume_chip_buy_score_threshold=(
+                defaults.volume_chip_buy_score_threshold
+                if volume_chip_buy_score_threshold is None
+                else volume_chip_buy_score_threshold
+            ),
         )
 
     def download_only(
@@ -1401,6 +1690,7 @@ def _launch_gui() -> None:
         macd_slow_period: int = AnalysisConfig().macd_slow_period,
         macd_signal_period: int = AnalysisConfig().macd_signal_period,
         macd_history_days: int = AnalysisConfig().macd_history_days,
+        volume_chip_ma_days: int = AnalysisConfig().volume_chip_ma_days,
     ) -> None:
         config = build_analysis_config(
             rsi_short_term_range=rsi_short_term_range,
@@ -1410,6 +1700,7 @@ def _launch_gui() -> None:
             macd_slow_period=macd_slow_period,
             macd_signal_period=macd_signal_period,
             macd_history_days=macd_history_days,
+            volume_chip_ma_days=volume_chip_ma_days,
         )
         logger.info("步驟 2/3：計算技術指標；歷史=%s 日", calculate_duration)
         calculate_report(
@@ -1431,6 +1722,35 @@ def _launch_gui() -> None:
         macd_opposite_signal_cooldown_days: int = (
             AnalysisConfig().macd_opposite_signal_cooldown_days
         ),
+        volume_chip_ma_days: int = AnalysisConfig().volume_chip_ma_days,
+        volume_chip_low_days: int = AnalysisConfig().volume_chip_low_days,
+        volume_chip_low_mild_days: int = (
+            AnalysisConfig().volume_chip_low_mild_days
+        ),
+        volume_chip_surge_ratio: float = (
+            AnalysisConfig().volume_chip_surge_ratio
+        ),
+        volume_chip_volume_mild_ratio: float = (
+            AnalysisConfig().volume_chip_volume_mild_ratio
+        ),
+        volume_chip_volume_high_score: float = (
+            AnalysisConfig().volume_chip_volume_high_score
+        ),
+        volume_chip_volume_mild_score: float = (
+            AnalysisConfig().volume_chip_volume_mild_score
+        ),
+        volume_chip_low_high_score: float = (
+            AnalysisConfig().volume_chip_low_high_score
+        ),
+        volume_chip_low_mild_score: float = (
+            AnalysisConfig().volume_chip_low_mild_score
+        ),
+        volume_chip_reversal_score: float = (
+            AnalysisConfig().volume_chip_reversal_score
+        ),
+        volume_chip_buy_score_threshold: float = (
+            AnalysisConfig().volume_chip_buy_score_threshold
+        ),
     ) -> None:
         config = build_analysis_config(
             drawdown_refill_trigger_ratio=drawdown_refill_trigger_ratio,
@@ -1444,6 +1764,17 @@ def _launch_gui() -> None:
             macd_opposite_signal_cooldown_days=(
                 macd_opposite_signal_cooldown_days
             ),
+            volume_chip_ma_days=volume_chip_ma_days,
+            volume_chip_low_days=volume_chip_low_days,
+            volume_chip_low_mild_days=volume_chip_low_mild_days,
+            volume_chip_surge_ratio=volume_chip_surge_ratio,
+            volume_chip_volume_mild_ratio=volume_chip_volume_mild_ratio,
+            volume_chip_volume_high_score=volume_chip_volume_high_score,
+            volume_chip_volume_mild_score=volume_chip_volume_mild_score,
+            volume_chip_low_high_score=volume_chip_low_high_score,
+            volume_chip_low_mild_score=volume_chip_low_mild_score,
+            volume_chip_reversal_score=volume_chip_reversal_score,
+            volume_chip_buy_score_threshold=volume_chip_buy_score_threshold,
         )
         logger.info(
             "步驟 3/3：分析買賣訊號；VIP 清單=%s、啟用策略=%s",
@@ -1524,6 +1855,35 @@ def _launch_gui() -> None:
         macd_opposite_signal_cooldown_days: int = (
             AnalysisConfig().macd_opposite_signal_cooldown_days
         ),
+        volume_chip_ma_days: int = AnalysisConfig().volume_chip_ma_days,
+        volume_chip_low_days: int = AnalysisConfig().volume_chip_low_days,
+        volume_chip_low_mild_days: int = (
+            AnalysisConfig().volume_chip_low_mild_days
+        ),
+        volume_chip_surge_ratio: float = (
+            AnalysisConfig().volume_chip_surge_ratio
+        ),
+        volume_chip_volume_mild_ratio: float = (
+            AnalysisConfig().volume_chip_volume_mild_ratio
+        ),
+        volume_chip_volume_high_score: float = (
+            AnalysisConfig().volume_chip_volume_high_score
+        ),
+        volume_chip_volume_mild_score: float = (
+            AnalysisConfig().volume_chip_volume_mild_score
+        ),
+        volume_chip_low_high_score: float = (
+            AnalysisConfig().volume_chip_low_high_score
+        ),
+        volume_chip_low_mild_score: float = (
+            AnalysisConfig().volume_chip_low_mild_score
+        ),
+        volume_chip_reversal_score: float = (
+            AnalysisConfig().volume_chip_reversal_score
+        ),
+        volume_chip_buy_score_threshold: float = (
+            AnalysisConfig().volume_chip_buy_score_threshold
+        ),
     ) -> None:
         config = build_analysis_config(
             rsi_short_term_range=rsi_short_term_range,
@@ -1540,6 +1900,17 @@ def _launch_gui() -> None:
             macd_opposite_signal_cooldown_days=(
                 macd_opposite_signal_cooldown_days
             ),
+            volume_chip_ma_days=volume_chip_ma_days,
+            volume_chip_low_days=volume_chip_low_days,
+            volume_chip_low_mild_days=volume_chip_low_mild_days,
+            volume_chip_surge_ratio=volume_chip_surge_ratio,
+            volume_chip_volume_mild_ratio=volume_chip_volume_mild_ratio,
+            volume_chip_volume_high_score=volume_chip_volume_high_score,
+            volume_chip_volume_mild_score=volume_chip_volume_mild_score,
+            volume_chip_low_high_score=volume_chip_low_high_score,
+            volume_chip_low_mild_score=volume_chip_low_mild_score,
+            volume_chip_reversal_score=volume_chip_reversal_score,
+            volume_chip_buy_score_threshold=volume_chip_buy_score_threshold,
             macd_fast_period=macd_fast_period,
             macd_slow_period=macd_slow_period,
             macd_signal_period=macd_signal_period,

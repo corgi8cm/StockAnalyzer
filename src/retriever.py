@@ -7,7 +7,7 @@ import shioaji as sj
 import pandas as pd
 
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 from shioaji.data import Kbars
@@ -23,6 +23,9 @@ class KbarsData:
     Close: List[float]
     Volume: List[float]
     ts: List[float]
+    Open: List[float] = field(default_factory=list)
+    High: List[float] = field(default_factory=list)
+    Low: List[float] = field(default_factory=list)
 
 
 class Retriever:
@@ -76,25 +79,46 @@ class Retriever:
     
     def get_close_series_map(self, kbars: Dict[str, KbarsData]) -> Optional[Dict[str, pd.Series]]:
         """Return the close price series map for all stocks."""
-        close_series_map: Dict[str, pd.Series] = {}
-        for code_str, kbars in kbars.items():
-            # Convert nanosecond timestamps to date strings
-            dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
-            close_series_map[code_str] = pd.Series(
-                data=kbars.Close, index=dates
-            ).sort_index()
-        return close_series_map
+        return self._get_series_map(kbars, "Close")
 
     def get_volume_series_map(self, kbars: Dict[str, KbarsData]) -> Optional[Dict[str, pd.Series]]:
-        """Return the volume series map for all stocks."""
-        volume_series_map: Dict[str, pd.Series] = {}
-        for code_str, kbars in kbars.items():
-            # Convert nanosecond timestamps to date strings
+        return self._get_series_map(kbars, "Volume")
+
+    def get_open_series_map(
+        self, kbars: Dict[str, KbarsData]
+    ) -> Optional[Dict[str, pd.Series]]:
+        return self._get_series_map(kbars, "Open")
+
+    def get_high_series_map(
+        self, kbars: Dict[str, KbarsData]
+    ) -> Optional[Dict[str, pd.Series]]:
+        return self._get_series_map(kbars, "High")
+
+    def get_low_series_map(
+        self, kbars: Dict[str, KbarsData]
+    ) -> Optional[Dict[str, pd.Series]]:
+        return self._get_series_map(kbars, "Low")
+
+    @staticmethod
+    def _get_series_map(
+        kbars_by_code: Dict[str, KbarsData],
+        attribute: str,
+    ) -> Dict[str, pd.Series]:
+        series_map: Dict[str, pd.Series] = {}
+        for code_str, kbars in kbars_by_code.items():
+            values = getattr(kbars, attribute)
+            if not values and not kbars.ts:
+                series_map[code_str] = pd.Series(dtype=float)
+                continue
+            if len(values) != len(kbars.ts):
+                raise ValueError(
+                    f"{attribute} and timestamp counts do not match for {code_str}."
+                )
             dates = pd.to_datetime(kbars.ts, unit="ns").strftime("%Y%m%d")
-            volume_series_map[code_str] = pd.Series(
-                data=kbars.Volume, index=dates
+            series_map[code_str] = pd.Series(
+                data=values, index=dates
             ).sort_index()
-        return volume_series_map
+        return series_map
 
     def get_kbars(
         self, 
@@ -151,7 +175,10 @@ class Retriever:
             combined_kbars = KbarsData(
                 Close=[item for chunk in kbars_list for item in chunk.Close],
                 Volume=[item for chunk in kbars_list for item in chunk.Volume],
-                ts=[item for chunk in kbars_list for item in chunk.ts]
+                ts=[item for chunk in kbars_list for item in chunk.ts],
+                Open=[item for chunk in kbars_list for item in chunk.Open],
+                High=[item for chunk in kbars_list for item in chunk.High],
+                Low=[item for chunk in kbars_list for item in chunk.Low],
             )
             kbars = combined_kbars
         else:
@@ -300,6 +327,9 @@ class Retriever:
             Close=[cached_close_by_date[trade_date] for trade_date in dates],
             Volume=kbars.Volume,
             ts=kbars.ts,
+            Open=kbars.Open,
+            High=kbars.High,
+            Low=kbars.Low,
         )
 
     def retrieve_kbars(
@@ -328,6 +358,9 @@ class Retriever:
         )
         time.sleep(0.1)  # To avoid hitting API rate limits
         return KbarsData(
+            Open=kbars.Open,
+            High=kbars.High,
+            Low=kbars.Low,
             Close=kbars.Close, 
             Volume=kbars.Volume,
             ts=kbars.ts
