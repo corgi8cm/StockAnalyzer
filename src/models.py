@@ -58,7 +58,12 @@ class AnalysisConfig:
 
 @dataclass(frozen=True)
 class TradeSummary:
-    """A long trade matched from a BUY signal to its SELL or latest mark."""
+    """A long trade built from the BUYs before a SELL, closed at that SELL
+    or marked at the latest close.
+
+    ``entry_date`` is the first BUY's date and ``entry_price`` the average
+    close of all ``buy_count`` BUYs (equal shares per BUY).
+    """
 
     code: str
     name: str
@@ -69,6 +74,7 @@ class TradeSummary:
     end_price: float
     return_percent: float
     holding_sessions: int
+    buy_count: int = 1
 
 
 @dataclass(frozen=True)

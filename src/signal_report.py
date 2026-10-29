@@ -36,6 +36,7 @@ def generate_signal_html_report(
 
     report = analyze_results.reset_index()
     pages: list[str] = []
+    all_trades: list[TradeSummary] = []
     stock_groups = report.groupby(["Code", "Name"], sort=False, dropna=True)
     for (code, name), stock_rows in stock_groups:
         evaluations = stock_rows.loc[
@@ -69,6 +70,30 @@ def generate_signal_html_report(
             continue
         if not prices:
             raise ValueError(f"股票 {code} 有買賣訊號，但沒有可繪製的收盤價。")
+
+        code_text = normalize_stock_code(code) or str(code)
+        tradable = [(event_date, price) for event_date, price in prices if price > 0]
+        trades = (
+            _pair_long_trades(
+                code_text,
+                name,
+                [
+                    (event_date, price, signal.upper())
+                    for event_date, price, signal, _ in markers
+                    if price > 0
+                ],
+                [event_date for event_date, _ in tradable],
+                tradable[-1],
+            )
+            if tradable
+            else []
+        )
+        all_trades.extend(trades)
+        exit_returns = {
+            trade.end_date: net_return_percent(trade)
+            for trade in trades
+            if trade.status == "已平倉"
+        }
 
         left, right, top, bottom = 92, 736, 24, 260
         price_values = [price for _, price in prices]
@@ -117,10 +142,19 @@ def generate_signal_html_report(
             color = "#16803c" if signal == "buy" else "#c0392b"
             label = "BUY" if signal == "buy" else "SELL"
             strategy_text = html.escape("、".join(strategies) or "—")
+            exit_return = (
+                exit_returns.get(event_date.isoformat()) if signal == "sell" else None
+            )
+            return_text = (
+                "" if exit_return is None else f"｜淨報酬 {exit_return:+.2f}%"
+            )
+            if exit_return is not None:
+                label = f"SELL {exit_return:+.1f}%"
             # <title> gives each marker a native hover tooltip.
             signal_markers.append(
                 f'<g class="signal-marker"><title>{event_date.isoformat()} '
-                f"{label}｜收盤 {format_price(price)}｜策略：{strategy_text}"
+                f"{'BUY' if signal == 'buy' else 'SELL'}｜收盤 {format_price(price)}"
+                f"{return_text}｜策略：{strategy_text}"
                 "</title>"
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="6" '
                 f'fill="{color}" stroke="white" stroke-width="2"/>'
@@ -130,13 +164,11 @@ def generate_signal_html_report(
             )
             signal_rows.append(
                 f'<tr><td>{event_date.isoformat()}</td>'
-                f'<td class="{signal}">{label}</td>'
+                f'<td class="{signal}">{signal.upper()}</td>'
                 f'<td class="num">{format_price(price)}</td>'
                 f"<td>{strategy_text}</td></tr>"
             )
-        title = html.escape(
-            f"{normalize_stock_code(code) or code} | {name}", quote=True
-        )
+        title = html.escape(f"{code_text} | {name}", quote=True)
         first_label = date_columns[0][0].isoformat()
         last_label = date_columns[-1][0].isoformat()
         pages.append(
@@ -157,10 +189,15 @@ def generate_signal_html_report(
             f'font-size="11">{last_label}</text></svg>'
             '<table class="signals"><thead><tr><th>日期</th><th>訊號</th>'
             '<th class="num">收盤價</th><th>判斷策略</th></tr></thead>'
-            f'<tbody>{"".join(signal_rows)}</tbody></table></section>'
+            f'<tbody>{"".join(signal_rows)}</tbody></table>'
+            f"{_stock_performance_html(trades)}</section>"
         )
 
-    content = "".join(pages) or "<p>此分析結果沒有買入或賣出訊號。</p>"
+    content = (
+        _overall_performance_html(all_trades) + "".join(pages)
+        if pages
+        else "<p>此分析結果沒有買入或賣出訊號。</p>"
+    )
     document = (
         "<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
@@ -179,6 +216,10 @@ def generate_signal_html_report(
         "table.signals .num{text-align:right;font-variant-numeric:tabular-nums}"
         "table.signals .buy{color:#16803c;font-weight:bold}"
         "table.signals .sell{color:#c0392b;font-weight:bold}"
+        "h3{font-size:15px;margin:16px 0 4px}"
+        ".gain{color:#c0392b}.loss{color:#16803c}"
+        ".summary{margin:4px 0;color:#202733}"
+        ".method{font-size:13px;color:#586174;padding-left:20px}"
         "</style></head><body><h1>買賣訊號圖表</h1>"
         "<p>綠色 BUY 與紅色 SELL 標記代表訊號發生日收盤價；"
         "將滑鼠移到標記上，或查看圖表下方明細，可看到判斷出該訊號的策略。</p>"
@@ -187,6 +228,83 @@ def generate_signal_html_report(
     path = Path(output_file)
     path.write_text(document, encoding="utf-8")
     return path
+
+
+def _percent_html(value: float) -> str:
+    """Format a return; gains are red and losses green (Taiwan convention)."""
+    css = "gain" if value > 0 else "loss" if value < 0 else ""
+    return f'<span class="{css}">{value:+.2f}%</span>'
+
+
+def _closed_trade_stats(trades: list[TradeSummary]) -> tuple[int, int]:
+    """Return ``(closed trades, winning closed trades)`` by net return."""
+    closed = [trade for trade in trades if trade.status == "已平倉"]
+    return len(closed), sum(1 for trade in closed if net_return_percent(trade) > 0)
+
+
+def _win_rate_text(closed: int, wins: int) -> str:
+    return f"{wins / closed * 100:.1f}%（{wins}/{closed}）" if closed else "—"
+
+
+def _stock_performance_html(trades: list[TradeSummary]) -> str:
+    """Per-stock trade table with compounded net return and win rate."""
+    if not trades:
+        return "<h3>交易績效</h3><p class=\"summary\">沒有完整的買進交易（僅有空手時的賣出訊號）。</p>"
+    net_returns = [net_return_percent(trade) for trade in trades]
+    closed, wins = _closed_trade_stats(trades)
+    rows = "".join(
+        f"<tr><td>{trade.entry_date}</td>"
+        f'<td class="num">{trade.buy_count}</td>'
+        f'<td class="num">{trade.entry_price:,.2f}</td>'
+        f"<td>{trade.end_date}</td>"
+        f'<td class="num">{trade.end_price:,.2f}</td>'
+        f"<td>{'已平倉' if trade.status == '已平倉' else '持倉中（未實現）'}</td>"
+        f'<td class="num">{trade.holding_sessions}</td>'
+        f'<td class="num">{_percent_html(trade.return_percent)}</td>'
+        f'<td class="num">{_percent_html(net_return)}</td></tr>'
+        for trade, net_return in zip(trades, net_returns)
+    )
+    return (
+        "<h3>交易績效</h3>"
+        f'<p class="summary">交易 {len(trades)} 筆｜已平倉勝率 '
+        f"{_win_rate_text(closed, wins)}｜累計淨報酬（複利）"
+        f"{_percent_html(compounded_return_percent(net_returns))}</p>"
+        '<table class="signals"><thead><tr><th>首次進場日</th>'
+        '<th class="num">BUY 次數</th>'
+        '<th class="num">平均進場價</th><th>出場／標記日</th>'
+        '<th class="num">出場價</th><th>狀態</th>'
+        '<th class="num">持有交易日</th><th class="num">毛報酬</th>'
+        '<th class="num">淨報酬</th></tr></thead>'
+        f"<tbody>{rows}</tbody></table>"
+    )
+
+
+def _overall_performance_html(trades: list[TradeSummary]) -> str:
+    """Report-wide trade statistics and how returns are calculated."""
+    closed, wins = _closed_trade_stats(trades)
+    net_returns = [net_return_percent(trade) for trade in trades]
+    average = (
+        _percent_html(sum(net_returns) / len(net_returns)) if net_returns else "—"
+    )
+    stocks = len({trade.code for trade in trades})
+    return (
+        "<section><h2>整體績效</h2>"
+        f'<p class="summary">{stocks} 檔股票、{len(trades)} 筆交易'
+        f"（已平倉 {closed}、持倉中 {len(trades) - closed}）｜"
+        f"已平倉勝率 {_win_rate_text(closed, wins)}｜平均每筆淨報酬 {average}</p>"
+        '<ul class="method">'
+        "<li>只做多：SELL 之前的每個 BUY 都以當日收盤價買進相同股數，"
+        "進場價為這些 BUY 收盤價的平均；第一個 SELL 以當日收盤價全數出場，"
+        "空手時的 SELL 忽略。</li>"
+        "<li>持倉中的部位以最新收盤價計算未實現報酬。</li>"
+        f"<li>淨報酬扣除買賣手續費各 {BROKER_FEE_RATE * 100:.4g}%（未計折扣與最低手續費）"
+        f"及賣出證交稅（股票 {STOCK_TRANSACTION_TAX_RATE * 100:g}%、"
+        f"代號 00 開頭的 ETF {ETF_TRANSACTION_TAX_RATE * 100:g}%）；"
+        "毛報酬未扣成本。</li>"
+        "<li>個股累計報酬為逐筆淨報酬複利；勝率只計已平倉交易。</li>"
+        "<li>以訊號當日收盤價成交為理想情境，實際成交價可能不同。</li>"
+        "</ul></section>"
+    )
 
 
 def _strategies_voting(
@@ -333,54 +451,111 @@ def summarize_analyze_report(
             if event_date == latest_date
         )
 
-        open_position: tuple[datetime.date, float] | None = None
+        events: list[tuple[datetime.date, float, str]] = []
         for event_date, column in date_columns:
             signal = _signal_label(stock.evaluation[column])
-            if signal not in {"BUY", "SELL"}:
-                continue
-            price = _require_signal_price(
-                stock.code, event_date, signal, prices, column
-            )
-            if signal == "BUY":
-                if open_position is None:
-                    open_position = (event_date, price)
-                continue
-            if open_position is None:
-                logger.warning(
-                    "Ignoring unmatched SELL signal for stock %s on %s",
-                    code,
-                    event_date,
+            if signal in {"BUY", "SELL"}:
+                price = _require_signal_price(
+                    stock.code, event_date, signal, prices, column
                 )
-                continue
-            summaries.append(
-                _trade_summary(
-                    code, stock.name, trading_dates,
-                    open_position, (event_date, price), "已平倉",
-                )
+                events.append((event_date, price, signal))
+        summaries.extend(
+            _pair_long_trades(
+                code, stock.name, events, trading_dates, (latest_date, latest_price)
             )
-            open_position = None
-
-        if open_position is not None:
-            summaries.append(
-                _trade_summary(
-                    code, stock.name, trading_dates,
-                    open_position, (latest_date, latest_price), "持倉中",
-                )
-            )
+        )
 
     return summaries
+
+
+def _pair_long_trades(
+    code: str,
+    name: object,
+    events: list[tuple[datetime.date, float, str]],
+    trading_dates: list[datetime.date],
+    latest: tuple[datetime.date, float],
+) -> list[TradeSummary]:
+    """Pair date-ordered BUY/SELL ``events`` into long round trips.
+
+    Every BUY while flat or holding adds the same number of shares at its
+    close, so the entry price is the average close of those BUYs. The first
+    SELL after them closes the whole position; a SELL while flat is ignored
+    (no shorting). A position still open at the end is marked at ``latest``
+    with status 持倉中.
+    """
+    trades: list[TradeSummary] = []
+    buys: list[tuple[datetime.date, float]] = []
+    for event_date, price, signal in events:
+        if signal == "BUY":
+            buys.append((event_date, price))
+            continue
+        if not buys:
+            logger.warning(
+                "Ignoring unmatched SELL signal for stock %s on %s", code, event_date
+            )
+            continue
+        trades.append(
+            _trade_summary(
+                code, name, trading_dates, buys, (event_date, price), "已平倉"
+            )
+        )
+        buys = []
+
+    if buys:
+        trades.append(_trade_summary(code, name, trading_dates, buys, latest, "持倉中"))
+    return trades
+
+
+# Taiwan cash-equity trading costs. The broker fee is the statutory maximum
+# (no discount) on both sides; the NT$20 minimum fee is ignored because the
+# report has no order quantity.
+BROKER_FEE_RATE = 0.001425
+STOCK_TRANSACTION_TAX_RATE = 0.003
+ETF_TRANSACTION_TAX_RATE = 0.001
+
+
+def transaction_tax_rate(code: str) -> float:
+    """Securities transaction tax on a sale: 0.1% for ETFs (codes starting
+    with ``00``), 0.3% for other stocks."""
+    return ETF_TRANSACTION_TAX_RATE if code.startswith("00") else STOCK_TRANSACTION_TAX_RATE
+
+
+def net_return_percent(trade: TradeSummary) -> float:
+    """Return of ``trade`` after buy/sell broker fees and the sale tax.
+
+    Open positions are valued as if sold at their mark price, so the same
+    selling costs apply.
+    """
+    cost = trade.entry_price * (1 + BROKER_FEE_RATE)
+    proceeds = trade.end_price * (
+        1 - BROKER_FEE_RATE - transaction_tax_rate(trade.code)
+    )
+    return (proceeds / cost - 1) * 100
+
+
+def compounded_return_percent(returns_percent: list[float]) -> float:
+    """Chain sequential per-trade returns: ``prod(1 + r) - 1``."""
+    growth = 1.0
+    for value in returns_percent:
+        growth *= 1 + value / 100
+    return (growth - 1) * 100
 
 
 def _trade_summary(
     code: str,
     name: object,
     trading_dates: list[datetime.date],
-    entry: tuple[datetime.date, float],
+    buys: list[tuple[datetime.date, float]],
     end: tuple[datetime.date, float],
     status: str,
 ) -> TradeSummary:
-    """Summarize a long trade; sessions count trading dates inclusively."""
-    (entry_date, entry_price), (end_date, end_price) = entry, end
+    """Summarize a long trade entered by ``buys`` (equal shares each).
+
+    Sessions count trading dates inclusively from the first BUY to the end.
+    """
+    entry_date = buys[0][0]
+    entry_price = sum(price for _, price in buys) / len(buys)
+    end_date, end_price = end
     return TradeSummary(
         code=code,
         name=str(name),
@@ -393,6 +568,7 @@ def _trade_summary(
         holding_sessions=sum(
             1 for session_date in trading_dates if entry_date <= session_date <= end_date
         ),
+        buy_count=len(buys),
     )
 
 

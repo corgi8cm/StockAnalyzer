@@ -1000,3 +1000,15 @@ def test_gui_window_builds_with_real_tk_and_workflow_handlers() -> None:
     finally:
         logging.getLogger().removeHandler(gui.log_handler)
         gui.root.destroy()
+
+
+def test_download_defaults_to_one_year_of_kbars() -> None:
+    (data_duration,) = [
+        field
+        for form in FORMS
+        for field in form.fields
+        if field.key == "data_duration"
+    ]
+
+    assert data_duration.default == "365"
+    assert _field_validation_error(data_duration, data_duration.default) is None
