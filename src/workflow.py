@@ -37,7 +37,7 @@ from src.constants import (
     SHEET_VOLUME_MOVING_AVERAGE,
     STOCK_DATA_FILENAME_SUFFIX,
 )
-from src.data_processor import normalize_stock_code
+from src.data_processor import DateCalculator, normalize_stock_code
 from src.models import AnalysisConfig, FilteringConfig
 from src.parser import (
     BiasAnalyzer,
@@ -62,6 +62,12 @@ from src.trading import (
     build_order_recommendations,
     connect_order_session,
     submit_stock_limit_order,
+)
+from src.us_market import (
+    UsMarketMove,
+    fetch_us_market_history,
+    fetch_us_market_moves,
+    headline,
 )
 
 logger = logging.getLogger(__name__)
@@ -452,6 +458,19 @@ def _analyze(
             calculation_report, sheet_name=SHEET_VOLUME_MOVING_AVERAGE
         )
 
+    # One fetch covers the previous US session of every analysis date.
+    report_date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
+    signal_dates = [
+        parsed
+        for parsed in (DateCalculator.parse_date(str(column)) for column in analysis_dates)
+        if parsed is not None
+    ]
+    us_market_history = fetch_us_market_history(
+        min(signal_dates, default=report_date), report_date
+    )
+    us_market_moves = us_market_history.moves_before(report_date)
+    logger.info("前一交易日%s", headline(us_market_moves))
+
     run_analyze(
         date,
         long_rsi,
@@ -460,8 +479,20 @@ def _analyze(
         vip_data,
         config=config,
         enabled_trackers=enabled_trackers,
+        us_market_moves=us_market_moves,
+        us_market_history=us_market_history,
         **optional_data,
     )
+
+
+def us_market(taiwan_date: str | None = None) -> list[UsMarketMove]:
+    """Previous-US-session index moves for ``taiwan_date`` (default today)."""
+    target = (
+        datetime.datetime.strptime(taiwan_date, "%Y-%m-%d").date()
+        if taiwan_date
+        else datetime.date.today()
+    )
+    return fetch_us_market_moves(target)
 
 
 def download_data(
@@ -556,4 +587,5 @@ def build_handlers() -> dict[str, Callable[..., object]]:
         "order_setup": prepare_orders,
         "place_order": place_order,
         "logout_order_session": logout_order_session,
+        "us_market": us_market,
     }

@@ -1012,3 +1012,110 @@ def test_download_defaults_to_one_year_of_kbars() -> None:
 
     assert data_duration.default == "365"
     assert _field_validation_error(data_duration, data_duration.default) is None
+
+
+
+# --- US market banner -------------------------------------------------------
+
+def _us_market_app() -> StockAnalyzerGUI:
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.us_market_status_var = Mock()
+    app.us_market_refresh_button = Mock()
+    app.us_market_values = Mock(winfo_children=Mock(return_value=[]))
+    app.messages = queue.Queue()
+    return app
+
+
+def test_us_market_banner_starts_background_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[tuple[object, tuple[object, ...]]] = []
+
+    class ThreadSpy:
+        def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool) -> None:
+            assert daemon
+            started.append((target, args))
+
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
+    handler = Mock()
+    app = _us_market_app()
+    app.handlers = {"us_market": handler}
+
+    app._load_us_market()
+
+    app.us_market_status_var.set.assert_called_once_with("載入中…")
+    app.us_market_refresh_button.configure.assert_called_once_with(state=gui_module.tk.DISABLED)
+    assert started == [(app._run_us_market, (handler,))]
+
+
+def test_us_market_banner_without_handler_shows_notice() -> None:
+    app = _us_market_app()
+    app.handlers = {}
+
+    app._load_us_market()
+
+    app.us_market_status_var.set.assert_called_once_with("未設定美股資料來源")
+
+
+def test_us_market_worker_queues_result_or_error() -> None:
+    app = _us_market_app()
+    moves = [object()]
+
+    app._run_us_market(lambda: moves)
+    app._run_us_market(Mock(side_effect=RuntimeError("timeout")))
+
+    assert app.messages.get_nowait() == ("us_market", moves)
+    assert app.messages.get_nowait() == ("us_market_error", "timeout")
+
+
+def test_show_us_market_colors_rises_red_and_falls_green(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import datetime
+
+    from src.us_market import UsMarketMove
+
+    labels: list[dict[str, object]] = []
+
+    class LabelSpy:
+        def __init__(self, parent: object, **kwargs: object) -> None:
+            labels.append(kwargs)
+
+        def pack(self, **_kwargs: object) -> None:
+            pass
+
+    monkeypatch.setattr(gui_module.ttk, "Label", LabelSpy)
+    old_label = Mock()
+    app = _us_market_app()
+    app.us_market_values.winfo_children.return_value = [old_label]
+    session = datetime.date(2026, 10, 28)
+
+    app._show_us_market(
+        [
+            UsMarketMove("^GSPC", "S&P 500", session, 103.0, 100.0),
+            UsMarketMove("^SOX", "費城半導體", session, 95.0, 100.0),
+            UsMarketMove("TSM", "台積電 ADR", session, 100.0, 100.0),
+        ]
+    )
+
+    old_label.destroy.assert_called_once_with()
+    app.us_market_status_var.set.assert_called_once_with("美股 2026-10-28：S&P 500 上漲 3.00%")
+    assert [label["foreground"] for label in labels] == ["#c0392b", "#16803c", "#334155"]
+    assert labels[0]["text"] == "S&P 500 103.00 ▲ +3.00 (+3.00%)"
+    app.us_market_refresh_button.configure.assert_called_once_with(state=gui_module.tk.NORMAL)
+
+
+def test_drain_messages_routes_us_market_results() -> None:
+    app = _us_market_app()
+    app.root = Mock()
+    app._show_us_market = Mock()
+    moves = [object()]
+    app.messages.put(("us_market", moves))
+    app.messages.put(("us_market_error", "offline"))
+
+    app._drain_messages()
+
+    app._show_us_market.assert_called_once_with(moves)
+    app.us_market_status_var.set.assert_called_once_with("無法取得美股資料：offline")
+    app.us_market_refresh_button.configure.assert_called_once_with(state=gui_module.tk.NORMAL)

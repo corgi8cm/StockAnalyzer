@@ -12,6 +12,13 @@ import pandas as pd
 from src.constants import SHEET_ANALYZE_RESULT
 from src.data_processor import DateCalculator, normalize_stock_code
 from src.models import TradeSignal, TradeSummary
+from src.us_market import (
+    SHORT_NAMES,
+    UsMarketHistory,
+    UsMarketMove,
+    compact_summary,
+    headline,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -19,8 +26,16 @@ logger = logging.getLogger(__name__)
 def generate_signal_html_report(
     analyze_results: pd.DataFrame,
     output_file: str | Path,
+    us_market_moves: list[UsMarketMove] | None = None,
+    us_market_history: UsMarketHistory | None = None,
 ) -> Path:
-    """Write a dependency-free HTML report with close-price signal markers."""
+    """Write a dependency-free HTML report with close-price signal markers.
+
+    ``us_market_moves`` adds a previous-US-session section at the top; an
+    empty list notes that the data could not be loaded, ``None`` omits it.
+    ``us_market_history`` adds, to every signal's tooltip and table row, the
+    US session before that signal's date.
+    """
     required_index_names = {"Code", "Name", "Description"}
     if not required_index_names.issubset(analyze_results.index.names):
         raise ValueError("分析結果索引必須包含 Code、Name 與 Description。")
@@ -150,11 +165,19 @@ def generate_signal_html_report(
             )
             if exit_return is not None:
                 label = f"SELL {exit_return:+.1f}%"
+            us_moves = (
+                None
+                if us_market_history is None
+                else us_market_history.moves_before(event_date)
+            )
+            us_tooltip = (
+                "" if us_moves is None else "\n" + html.escape(compact_summary(us_moves))
+            )
             # <title> gives each marker a native hover tooltip.
             signal_markers.append(
                 f'<g class="signal-marker"><title>{event_date.isoformat()} '
                 f"{'BUY' if signal == 'buy' else 'SELL'}｜收盤 {format_price(price)}"
-                f"{return_text}｜策略：{strategy_text}"
+                f"{return_text}｜策略：{strategy_text}{us_tooltip}"
                 "</title>"
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="6" '
                 f'fill="{color}" stroke="white" stroke-width="2"/>'
@@ -166,8 +189,10 @@ def generate_signal_html_report(
                 f'<tr><td>{event_date.isoformat()}</td>'
                 f'<td class="{signal}">{signal.upper()}</td>'
                 f'<td class="num">{format_price(price)}</td>'
-                f"<td>{strategy_text}</td></tr>"
+                f"<td>{strategy_text}</td>"
+                f"{'' if us_moves is None else _us_market_cell(us_moves)}</tr>"
             )
+        us_header = "" if us_market_history is None else "<th>前一交易日美股</th>"
         title = html.escape(f"{code_text} | {name}", quote=True)
         first_label = date_columns[0][0].isoformat()
         last_label = date_columns[-1][0].isoformat()
@@ -188,12 +213,12 @@ def generate_signal_html_report(
             f'<text x="736" y="286" text-anchor="end" fill="#586174" '
             f'font-size="11">{last_label}</text></svg>'
             '<table class="signals"><thead><tr><th>日期</th><th>訊號</th>'
-            '<th class="num">收盤價</th><th>判斷策略</th></tr></thead>'
+            f'<th class="num">收盤價</th><th>判斷策略</th>{us_header}</tr></thead>'
             f'<tbody>{"".join(signal_rows)}</tbody></table>'
             f"{_stock_performance_html(trades)}</section>"
         )
 
-    content = (
+    content = _us_market_html(us_market_moves) + (
         _overall_performance_html(all_trades) + "".join(pages)
         if pages
         else "<p>此分析結果沒有買入或賣出訊號。</p>"
@@ -216,13 +241,15 @@ def generate_signal_html_report(
         "table.signals .num{text-align:right;font-variant-numeric:tabular-nums}"
         "table.signals .buy{color:#16803c;font-weight:bold}"
         "table.signals .sell{color:#c0392b;font-weight:bold}"
+        "table.signals .us-market{font-size:13px}"
         "h3{font-size:15px;margin:16px 0 4px}"
         ".gain{color:#c0392b}.loss{color:#16803c}"
         ".summary{margin:4px 0;color:#202733}"
         ".method{font-size:13px;color:#586174;padding-left:20px}"
         "</style></head><body><h1>買賣訊號圖表</h1>"
         "<p>綠色 BUY 與紅色 SELL 標記代表訊號發生日收盤價；"
-        "將滑鼠移到標記上，或查看圖表下方明細，可看到判斷出該訊號的策略。</p>"
+        "將滑鼠移到標記上，或查看圖表下方明細，可看到判斷出該訊號的策略"
+        "及訊號日前一交易日的美股漲跌。</p>"
         f"{content}</body></html>"
     )
     path = Path(output_file)
@@ -234,6 +261,47 @@ def _percent_html(value: float) -> str:
     """Format a return; gains are red and losses green (Taiwan convention)."""
     css = "gain" if value > 0 else "loss" if value < 0 else ""
     return f'<span class="{css}">{value:+.2f}%</span>'
+
+
+def _us_market_cell(moves: list[UsMarketMove]) -> str:
+    """Table cell: US session date plus each index's colored change."""
+    if not moves:
+        return '<td class="us-market">—</td>'
+    parts = " ".join(
+        f"{html.escape(SHORT_NAMES.get(move.symbol, move.name))} "
+        f"{_percent_html(move.change_percent)}"
+        for move in moves
+    )
+    session = moves[0].session_date
+    return f'<td class="us-market">{session.month}/{session.day}　{parts}</td>'
+
+
+def _us_market_html(moves: list[UsMarketMove] | None) -> str:
+    """Section with each US index's move in the previous US session."""
+    if moves is None:
+        return ""
+    if not moves:
+        return (
+            "<section><h2>前一交易日美股</h2>"
+            f'<p class="summary">{headline(moves)}（請稍後重新分析或檢查網路連線）。</p>'
+            "</section>"
+        )
+    rows = "".join(
+        f"<tr><td>{html.escape(move.name)}</td>"
+        f"<td>{move.session_date.isoformat()}</td>"
+        f'<td class="num">{move.close:,.2f}</td>'
+        f'<td class="num">{move.change:+,.2f}</td>'
+        f'<td class="num">{_percent_html(move.change_percent)}</td></tr>'
+        for move in moves
+    )
+    return (
+        "<section><h2>前一交易日美股</h2>"
+        f'<p class="summary">{html.escape(headline(moves))}</p>'
+        '<table class="signals"><thead><tr><th>指數</th><th>美股交易日</th>'
+        '<th class="num">收盤</th><th class="num">漲跌</th>'
+        '<th class="num">漲跌幅</th></tr></thead>'
+        f"<tbody>{rows}</tbody></table></section>"
+    )
 
 
 def _closed_trade_stats(trades: list[TradeSummary]) -> tuple[int, int]:

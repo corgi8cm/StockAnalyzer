@@ -881,3 +881,109 @@ def test_signal_html_report_uses_average_entry_for_exit_label_and_table(
     )
     assert '<span class="gain">+10.00%</span>' in trade_row
     assert "進場價為這些 BUY 收盤價的平均" in _section(content, "整體績效")
+
+
+
+# --- Previous US session section -------------------------------------------
+
+def _us_moves() -> list:
+    from src.us_market import UsMarketMove
+
+    session = datetime.date(2026, 10, 28)
+    return [
+        UsMarketMove("^GSPC", "S&P 500", session, 7743.98, 7722.60),
+        UsMarketMove("^SOX", "費城半導體", session, 11000.0, 11200.0),
+    ]
+
+
+def test_signal_html_report_shows_previous_us_session(tmp_path: Path) -> None:
+    content = signal_report.generate_signal_html_report(
+        _profit_results(["buy", "--"], [100, 101]),
+        tmp_path / "chart.html",
+        us_market_moves=_us_moves(),
+    ).read_text(encoding="utf-8")
+    section = _section(content, "前一交易日美股")
+
+    assert content.index("<h2>前一交易日美股</h2>") < content.index("<h2>整體績效</h2>")
+    assert "美股 2026-10-28：S&amp;P 500 上漲 0.28%" in section
+    sp500, sox = section.split("<tbody>", 1)[1].split("</tr>")[:2]
+    assert "<td>S&amp;P 500</td><td>2026-10-28</td>" in sp500
+    assert '<td class="num">7,743.98</td><td class="num">+21.38</td>' in sp500
+    assert '<span class="gain">+0.28%</span>' in sp500
+    assert '<span class="loss">-1.79%</span>' in sox
+
+
+def test_signal_html_report_notes_unavailable_us_market(tmp_path: Path) -> None:
+    content = signal_report.generate_signal_html_report(
+        _profit_results(["--", "--"], [100, 101]),
+        tmp_path / "chart.html",
+        us_market_moves=[],
+    ).read_text(encoding="utf-8")
+
+    assert "無法取得前一交易日美股資料" in _section(content, "前一交易日美股")
+    assert "此分析結果沒有買入或賣出訊號" in content
+
+
+def test_signal_html_report_omits_us_market_by_default(tmp_path: Path) -> None:
+    content = _write_report(tmp_path, _profit_results(["buy", "--"], [100, 101]))
+
+    assert "前一交易日美股" not in content
+
+
+def _history() -> object:
+    from src.us_market import UsMarketHistory
+
+    return UsMarketHistory(
+        {
+            "^GSPC": [
+                (datetime.date(2026, 10, 1), 100.0),
+                (datetime.date(2026, 10, 2), 102.0),   # Fri: +2%
+                (datetime.date(2026, 10, 5), 101.0),   # Mon: -0.98%
+            ],
+            "^SOX": [
+                (datetime.date(2026, 10, 1), 200.0),
+                (datetime.date(2026, 10, 2), 190.0),   # Fri: -5%
+                (datetime.date(2026, 10, 5), 199.5),   # Mon: +5%
+            ],
+        }
+    )
+
+
+def test_each_signal_shows_us_session_before_its_own_date(tmp_path: Path) -> None:
+    # Signals on Mon 10-05 (-> US Fri 10-02) and Tue 10-06 (-> US Mon 10-05).
+    content = signal_report.generate_signal_html_report(
+        _profit_results(["buy", "sell"], [100, 103]),
+        tmp_path / "chart.html",
+        us_market_history=_history(),
+    ).read_text(encoding="utf-8")
+    buy_row, sell_row = _signal_table_rows(content)
+
+    assert "<title>2026-10-05 BUY｜收盤 100｜策略：—\n美股 2026-10-02：S&amp;P +2.00%、費半 -5.00%</title>" in content
+    assert "\n美股 2026-10-05：S&amp;P -0.98%、費半 +5.00%</title>" in content
+    assert buy_row.endswith(
+        '<td class="us-market">10/2　S&amp;P <span class="gain">+2.00%</span> '
+        '費半 <span class="loss">-5.00%</span></td>'
+    )
+    assert '<td class="us-market">10/5　S&amp;P <span class="loss">-0.98%</span>' in sell_row
+    assert "<th>判斷策略</th><th>前一交易日美股</th></tr>" in content
+
+
+def test_signal_us_cell_shows_dash_without_prior_us_data(tmp_path: Path) -> None:
+    from src.us_market import UsMarketHistory
+
+    content = signal_report.generate_signal_html_report(
+        _profit_results(["buy", "--"], [100, 101]),
+        tmp_path / "chart.html",
+        us_market_history=UsMarketHistory({}),
+    ).read_text(encoding="utf-8")
+
+    (row,) = _signal_table_rows(content)
+    assert row.endswith('<td class="us-market">—</td>')
+    assert "\n前一交易日美股：無資料</title>" in content
+
+
+def test_signal_rows_have_no_us_column_without_history(tmp_path: Path) -> None:
+    content = _write_report(tmp_path, _profit_results(["buy", "--"], [100, 101]))
+
+    assert "前一交易日美股" not in content
+    assert 'class="us-market"' not in content

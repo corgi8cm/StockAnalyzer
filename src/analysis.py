@@ -25,6 +25,7 @@ from src.tracker import (
     VolumeChipOscillationTracker,
     Vote,
 )
+from src.us_market import UsMarketHistory, UsMarketMove
 
 logger = logging.getLogger(__name__)
 
@@ -422,8 +423,15 @@ def run_analyze(
     df_volume: pd.DataFrame | None = None,
     df_volume_moving_average: pd.DataFrame | None = None,
     df_short_rsi: pd.DataFrame | None = None,
+    us_market_moves: list[UsMarketMove] | None = None,
+    us_market_history: UsMarketHistory | None = None,
 ) -> None:
-    """Evaluate selected trackers and write analysis and signal reports."""
+    """Evaluate selected trackers and write analysis and signal reports.
+
+    ``us_market_moves`` is shown at the top of the HTML signal report and
+    ``us_market_history`` next to every signal (see
+    :func:`generate_signal_html_report`).
+    """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     config = config or AnalysisConfig()
     validate_analysis_config(config)
@@ -593,5 +601,10 @@ def run_analyze(
 
     logger.info(f"Saved technical analysis report to {filename}")
     chart_filename = f"{date_obj}{SIGNAL_CHARTS_FILENAME_SUFFIX}"
-    generate_signal_html_report(df_analyze_result, chart_filename)
+    generate_signal_html_report(
+        df_analyze_result,
+        chart_filename,
+        us_market_moves=us_market_moves,
+        us_market_history=us_market_history,
+    )
     logger.info("Saved buy/sell signal charts to %s", chart_filename)

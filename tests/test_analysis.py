@@ -41,7 +41,7 @@ def test_run_analyze_aligns_input_rows_by_stock_code(
     monkeypatch.setattr(
         analysis,
         "generate_signal_html_report",
-        lambda results, _path: captured.setdefault("results", results),
+        lambda results, _path, **_kwargs: captured.setdefault("results", results),
     )
     columns = ["code", "name", "2026-10-12"]
     long_rsi = pd.DataFrame(
@@ -455,7 +455,7 @@ def test_run_analyze_passes_short_rsi_rows_to_bottom_rebound(
     monkeypatch.setattr(
         analysis,
         "generate_signal_html_report",
-        lambda results, _path: captured.setdefault("results", results),
+        lambda results, _path, **_kwargs: captured.setdefault("results", results),
     )
 
     analysis.run_analyze(
@@ -496,7 +496,7 @@ def test_run_analyze_matches_numeric_and_text_stock_codes(
     tmp_path: Path,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(analysis, "generate_signal_html_report", lambda *_: None)
+    monkeypatch.setattr(analysis, "generate_signal_html_report", lambda *_, **__: None)
     columns = ["code", "name", "2026-10-07"]
 
     analysis.run_analyze(
@@ -508,3 +508,30 @@ def test_run_analyze_matches_numeric_and_text_stock_codes(
     )
 
     assert (tmp_path / "2026-10-07_analyze_result.xlsx").exists()
+
+
+
+def test_run_analyze_forwards_us_market_data_to_html_report(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    received: dict[str, object] = {}
+    monkeypatch.setattr(
+        analysis,
+        "generate_signal_html_report",
+        lambda results, path, **kwargs: received.update(kwargs),
+    )
+    columns = ["code", "name", "2026-10-07"]
+    frame = pd.DataFrame([["2330", "TSMC", 50]], columns=columns)
+    moves = [object()]
+    history = object()
+
+    analysis.run_analyze(
+        "2026-10-07", frame, frame, frame,
+        enabled_trackers=["Top Pullback"],
+        us_market_moves=moves,
+        us_market_history=history,
+    )
+
+    assert received == {"us_market_moves": moves, "us_market_history": history}

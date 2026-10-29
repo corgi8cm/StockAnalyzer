@@ -33,6 +33,7 @@ from src.tracker import (
     VolumeChipOscillationTracker,
 )
 from src.trading import OrderRecommendation, OrderSession, OrderSetup
+from src.us_market import UsMarketMove, format_move, headline
 
 
 @dataclass
@@ -144,6 +145,7 @@ class StockAnalyzerGUI:
         )
         logging.getLogger().addHandler(self.log_handler)
         self.root.after(100, self._drain_messages)
+        self._load_us_market()
 
     def run(self) -> None:
         self.root.mainloop()
@@ -235,7 +237,8 @@ class StockAnalyzerGUI:
             text="選擇工作流程、指定檔案後執行。處理期間仍可查看即時紀錄。",
             foreground="#334155",
             font=("Segoe UI", 12),
-        ).pack(anchor=tk.W, pady=(2, 18))
+        ).pack(anchor=tk.W, pady=(2, 12))
+        self._add_us_market_banner(container)
 
         self.notebook = ttk.Notebook(container)
         self.notebook.pack(fill=tk.BOTH, expand=True)
@@ -269,6 +272,59 @@ class StockAnalyzerGUI:
             font=("Consolas", 10),
         )
         self.log_widget.pack(fill=tk.BOTH, expand=False)
+
+    def _add_us_market_banner(self, parent: ttk.Frame) -> None:
+        """Row showing how the main US indices moved in the previous session."""
+        banner = ttk.LabelFrame(parent, text="前一交易日美股", padding=(14, 8))
+        banner.pack(fill=tk.X, pady=(0, 14))
+        banner.columnconfigure(0, weight=1)
+        self.us_market_status_var = tk.StringVar(value="載入中…")
+        ttk.Label(
+            banner,
+            textvariable=self.us_market_status_var,
+            font=("Segoe UI", 12, "bold"),
+        ).grid(row=0, column=0, sticky=tk.W)
+        self.us_market_refresh_button = ttk.Button(
+            banner, text="重新整理", command=self._load_us_market
+        )
+        self.us_market_refresh_button.grid(row=0, column=1, rowspan=2, sticky=tk.E)
+        self.us_market_values = ttk.Frame(banner)
+        self.us_market_values.grid(row=1, column=0, sticky=tk.W, pady=(4, 0))
+
+    def _load_us_market(self) -> None:
+        handler = self.handlers.get("us_market")
+        if handler is None:
+            self.us_market_status_var.set("未設定美股資料來源")
+            return
+        self.us_market_status_var.set("載入中…")
+        self.us_market_refresh_button.configure(state=tk.DISABLED)
+        threading.Thread(
+            target=self._run_us_market, args=(handler,), daemon=True
+        ).start()
+
+    def _run_us_market(self, handler: Callable[..., object]) -> None:
+        try:
+            moves = handler()
+        except Exception as error:
+            logging.getLogger(__name__).exception("US market load failed")
+            self.messages.put(("us_market_error", str(error)))
+        else:
+            self.messages.put(("us_market", moves))
+
+    def _show_us_market(self, moves: list[UsMarketMove]) -> None:
+        for child in self.us_market_values.winfo_children():
+            child.destroy()
+        self.us_market_status_var.set(headline(moves))
+        for move in moves:
+            # Taiwan convention: rises in red, falls in green.
+            color = "#c0392b" if move.change > 0 else "#16803c" if move.change < 0 else "#334155"
+            ttk.Label(
+                self.us_market_values,
+                text=format_move(move),
+                foreground=color,
+                font=("Segoe UI", 11),
+            ).pack(side=tk.LEFT, padx=(0, 18))
+        self.us_market_refresh_button.configure(state=tk.NORMAL)
 
     def _add_form(self, form: Form) -> None:
         action = form.action
@@ -1522,6 +1578,11 @@ class StockAnalyzerGUI:
                 break
             if kind == "log":
                 self._append_log(str(message))
+            elif kind == "us_market":
+                self._show_us_market(message)  # type: ignore[arg-type]
+            elif kind == "us_market_error":
+                self.us_market_status_var.set(f"無法取得美股資料：{message}")
+                self.us_market_refresh_button.configure(state=tk.NORMAL)
             elif kind == "error":
                 self._append_log(f"錯誤：{message}")
                 self._finish("執行失敗")

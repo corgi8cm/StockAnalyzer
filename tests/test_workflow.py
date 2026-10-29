@@ -386,6 +386,7 @@ def test_build_handlers_exposes_every_gui_action() -> None:
         "order_setup",
         "place_order",
         "logout_order_session",
+        "us_market",
     }
 
 
@@ -873,3 +874,74 @@ def test_run_calculate_skips_empty_stock_data(
     )
 
     assert "No stock data to analyze" in caplog.text
+
+
+
+def test_gui_analyze_fetches_us_history_once_for_all_analysis_dates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import datetime
+
+    columns = ["code", "name", "20261013", "20261014", "20261015"]
+    frame = pd.DataFrame([["2330", "TSMC", 30, 31, 32]], columns=columns)
+    monkeypatch.setattr(pd, "read_excel", lambda path, sheet_name: frame)
+    moves = [object()]
+    requested: list[tuple[object, object]] = []
+
+    class FakeHistory:
+        def moves_before(self, date: datetime.date) -> list[object]:
+            assert date == datetime.date(2026, 10, 15)
+            return moves
+
+    history = FakeHistory()
+    monkeypatch.setattr(
+        workflow,
+        "fetch_us_market_history",
+        lambda first, last: (requested.append((first, last)), history)[1],
+    )
+    monkeypatch.setattr(workflow, "headline", lambda received: "headline")
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs))
+
+    workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])
+
+    assert requested == [(datetime.date(2026, 10, 13), datetime.date(2026, 10, 15))]
+    assert captured["us_market_history"] is history
+    assert captured["us_market_moves"] is moves
+
+
+def test_gui_analyze_still_runs_when_us_market_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # conftest makes every US-market request fail as if offline.
+    frame = pd.DataFrame([["2330", "TSMC", 30]], columns=["code", "name", "2026-10-15"])
+    monkeypatch.setattr(pd, "read_excel", lambda path, sheet_name: frame)
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs))
+
+    workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])
+
+    assert captured["us_market_moves"] == []
+    assert captured["us_market_history"].closes == {}
+
+
+@pytest.mark.parametrize(
+    ("argument", "expected_offset"),
+    [("2026-10-15", None), (None, 0)],
+    ids=["explicit-date", "defaults-to-today"],
+)
+def test_us_market_handler_parses_taiwan_date(
+    monkeypatch: pytest.MonkeyPatch,
+    argument: str | None,
+    expected_offset: int | None,
+) -> None:
+    import datetime
+
+    requested: list[datetime.date] = []
+    monkeypatch.setattr(
+        workflow, "fetch_us_market_moves", lambda date: (requested.append(date), ["m"])[1]
+    )
+
+    assert workflow.us_market(argument) == ["m"]
+    expected = datetime.date(2026, 10, 15) if expected_offset is None else datetime.date.today()
+    assert requested == [expected]
