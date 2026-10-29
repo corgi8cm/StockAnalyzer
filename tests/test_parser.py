@@ -477,3 +477,72 @@ def test_analyzers_treat_non_numeric_cells_as_missing() -> None:
     result = averages.build(window_days=2, history_days=2)
 
     assert result.loc[0, ["d2", "d3"]].isna().all()
+
+
+def _expected_macd(closes: list[float], fast: int, slow: int, signal: int) -> pd.Series:
+    series = pd.Series(closes, dtype=float)
+    dif = (
+        series.ewm(span=fast, adjust=False).mean()
+        - series.ewm(span=slow, adjust=False).mean()
+    )
+    return dif, dif.ewm(span=signal, adjust=False).mean()
+
+
+def test_macd_extends_calculation_window_to_cover_longer_output_history(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # Regression: history_days (output) > calculation_days used to raise KeyError.
+    closes = [10, 12, 11, 14, 15, 13, 16, 18]
+    dates = [f"d{index}" for index in range(len(closes))]
+    analyzer = MACDAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame([["2330", "TSMC", *closes]], columns=["code", "name", *dates])
+    )
+
+    dif, signal, histogram = analyzer.build(
+        history_days=6, fast_period=2, slow_period=3, signal_period=2, calculation_days=3
+    )
+
+    assert dif.columns.tolist() == ["code", "name", *dates[-6:]]
+    assert not dif[dates[-6:]].isna().any(axis=None)
+    expected_dif, expected_signal = _expected_macd(closes[-6:], 2, 3, 2)
+    assert dif.loc[0, dates[-6:]].tolist() == pytest.approx(expected_dif.tolist())
+    assert signal.loc[0, dates[-6:]].tolist() == pytest.approx(expected_signal.tolist())
+    assert histogram.loc[0, dates[-6:]].tolist() == pytest.approx(
+        ((expected_dif - expected_signal) * 2).tolist()
+    )
+    assert "MACD 計算回溯 3 日短於輸出 6 日" in caplog.text
+
+
+def test_macd_output_history_longer_than_data_returns_all_dates() -> None:
+    closes = [10, 12, 11, 14]
+    analyzer = MACDAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame([["2330", "TSMC", *closes]], columns=["code", "name", "d1", "d2", "d3", "d4"])
+    )
+
+    dif, _, _ = analyzer.build(history_days=300, calculation_days=60)
+
+    assert dif.columns.tolist() == ["code", "name", "d1", "d2", "d3", "d4"]
+    expected_dif, _ = _expected_macd(closes, 5, 13, 4)
+    assert dif.loc[0, ["d1", "d2", "d3", "d4"]].tolist() == pytest.approx(expected_dif.tolist())
+
+
+def test_macd_keeps_configured_window_when_output_is_shorter(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    closes = [10, 12, 11, 14, 15, 13, 16, 18]
+    dates = [f"d{index}" for index in range(len(closes))]
+    analyzer = MACDAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame([["2330", "TSMC", *closes]], columns=["code", "name", *dates])
+    )
+
+    dif, _, _ = analyzer.build(
+        history_days=2, fast_period=2, slow_period=3, signal_period=2, calculation_days=5
+    )
+
+    # EMAs still start 5 closes back, not at the first output date.
+    expected_dif, _ = _expected_macd(closes[-5:], 2, 3, 2)
+    assert dif.loc[0, dates[-2:]].tolist() == pytest.approx(expected_dif.tolist()[-2:])
+    assert "MACD 計算回溯" not in caplog.text

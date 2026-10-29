@@ -6,6 +6,7 @@ shape limited to the requested history.
 """
 
 import datetime as dt
+import logging
 from collections.abc import Sequence
 
 import numpy as np
@@ -13,6 +14,8 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
 from src.retriever import Retriever
+
+logger = logging.getLogger(__name__)
 
 _LABEL_COLUMNS = ("code", "name")
 
@@ -184,7 +187,8 @@ class MACDAnalyzer:
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
         """Return DIF, Signal and Histogram=(DIF-Signal)*2 for the last dates.
 
-        EMAs start from the most recent ``calculation_days`` closes.
+        EMAs start from the most recent ``calculation_days`` closes, or from
+        the first output date when ``history_days`` is longer.
         """
         if self.close_prices is None:
             raise ValueError("Close prices must be set before building MACD.")
@@ -205,6 +209,16 @@ class MACDAnalyzer:
             raise ValueError("Close prices contain no date columns for MACD.")
 
         selected_dates = date_columns[-history_days:]
+        # The EMAs must cover every output date, so a longer output history
+        # extends the calculation window.
+        if history_days > calculation_days:
+            logger.warning(
+                "MACD 計算回溯 %s 日短於輸出 %s 日，改以 %s 日計算 EMA",
+                calculation_days,
+                history_days,
+                history_days,
+            )
+            calculation_days = history_days
         calculation_dates = date_columns[-min(len(date_columns), calculation_days):]
         # Transpose so each stock is a column and EMAs run along the dates.
         closes = pd.DataFrame(
