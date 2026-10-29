@@ -683,8 +683,14 @@ def test_write_trade_history_report_creates_buy_and_sell_sheets(
 ) -> None:
     output = tmp_path / "history.xlsx"
     signals = [
-        TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5),
-        TradeSignal("2317", "Hon Hai", "SELL", "2026-10-14", 200, -1.25),
+        TradeSignal(
+            "2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5,
+            strategies="Bottom Rebound", us_market="美股 2026-10-10：S&P +0.50%",
+        ),
+        TradeSignal(
+            "2317", "Hon Hai", "SELL", "2026-10-14", 200, -1.25,
+            strategies="Top Pullback、MACD Short Swing", us_market="前一交易日美股：無資料",
+        ),
     ]
 
     _write_trade_history_report(output, signals)
@@ -701,6 +707,8 @@ def test_write_trade_history_report_creates_buy_and_sell_sheets(
             "訊號": "BUY",
             "當日收盤價": 1000,
             "相對最新收盤漲跌幅": 2.5,
+            "判斷策略": "Bottom Rebound",
+            "前一交易日美股": "美股 2026-10-10：S&P +0.50%",
         }
     ]
     assert sells.to_dict(orient="records") == [
@@ -711,6 +719,8 @@ def test_write_trade_history_report_creates_buy_and_sell_sheets(
             "訊號": "SELL",
             "當日收盤價": 200,
             "相對最新收盤漲跌幅": -1.25,
+            "判斷策略": "Top Pullback、MACD Short Swing",
+            "前一交易日美股": "前一交易日美股：無資料",
         }
     ]
 
@@ -825,11 +835,14 @@ def test_drain_messages_finishes_workflow_and_notifies_user(
 def test_history_success_retains_signals_and_enables_export(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from src.trade_report import StockPerformance, TradeHistory
+
     signal = TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5)
+    performance = {"2330": StockPerformance(3, 2, 1, 4.5)}
     app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
     app.root = Mock()
     app.messages = queue.Queue()
-    app.messages.put(("history_success", [signal]))
+    app.messages.put(("history_success", TradeHistory([signal], performance)))
     app.status_var = Mock()
     app.run_buttons = [Mock()]
     app.history_signals = None
@@ -851,7 +864,7 @@ def test_history_success_retains_signals_and_enables_export(
         state=gui_module.tk.NORMAL
     )
     populate.assert_called_once_with(
-        app.closed_history, app.open_history, [signal]
+        app.closed_history, app.open_history, [signal], performance
     )
     notify.assert_called_once()
 
@@ -1119,3 +1132,177 @@ def test_drain_messages_routes_us_market_results() -> None:
     app._show_us_market.assert_called_once_with(moves)
     app.us_market_status_var.set.assert_called_once_with("無法取得美股資料：offline")
     app.us_market_refresh_button.configure.assert_called_once_with(state=gui_module.tk.NORMAL)
+
+
+def test_indicator_history_defaults_to_300_days() -> None:
+    (calculate_duration,) = [
+        field
+        for form in FORMS
+        for field in form.fields
+        if field.key == "calculate_duration"
+    ]
+
+    assert calculate_duration.default == "300"
+    assert _field_validation_error(calculate_duration, calculate_duration.default) is None
+
+
+# --- Buy/sell suggestion tab --------------------------------------------------
+
+def _suggestion_app(path: str = "") -> StockAnalyzerGUI:
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.running = False
+    app.root = Mock()
+    app.messages = queue.Queue()
+    app.suggestion_file_var = SimpleNamespace(get=lambda: path)
+    return app
+
+
+@pytest.mark.parametrize(
+    ("path", "handlers", "title"),
+    [("", {"trade_suggestions": Mock()}, "資料不完整"),
+     ("missing.xlsx", {"trade_suggestions": Mock()}, "找不到檔案"),
+     ("EXISTING", {}, "設定錯誤")],
+    ids=["no-path", "missing-file", "no-handler"],
+)
+def test_load_suggestions_validates_before_starting(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    path: str,
+    handlers: dict[str, object],
+    title: str,
+) -> None:
+    if path == "EXISTING":
+        path = str(tmp_path / "result.xlsx")
+        Path(path).write_text("x", encoding="utf-8")
+    showerror = Mock()
+    monkeypatch.setattr(gui_module.messagebox, "showerror", showerror)
+    app = _suggestion_app(path)
+    app.handlers = handlers
+    app._set_running = Mock()
+
+    app._load_suggestions()
+
+    assert showerror.call_args.args[0] == title
+    app._set_running.assert_not_called()
+
+
+def test_load_suggestions_runs_handler_in_background(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    started: list[tuple[object, tuple[object, ...]]] = []
+
+    class ThreadSpy:
+        def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool) -> None:
+            started.append((target, args))
+
+        def start(self) -> None:
+            pass
+
+    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
+    path = tmp_path / "result.xlsx"
+    path.write_text("x", encoding="utf-8")
+    handler = Mock()
+    app = _suggestion_app(str(path))
+    app.handlers = {"trade_suggestions": handler}
+    app._set_running = Mock()
+
+    app._load_suggestions()
+
+    app._set_running.assert_called_once_with("產生買賣建議…")
+    assert started == [(app._run_suggestions, (handler, str(path)))]
+
+
+def test_run_suggestions_queues_result_or_error() -> None:
+    app = _suggestion_app()
+    result = object()
+
+    app._run_suggestions(lambda path: result, "a.xlsx")
+    app._run_suggestions(Mock(side_effect=ValueError("bad workbook")), "a.xlsx")
+
+    assert app.messages.get_nowait() == ("suggestions_success", result)
+    assert app.messages.get_nowait() == ("error", "bad workbook")
+
+
+def test_show_suggestions_fills_both_tables() -> None:
+    import datetime
+
+    from src.suggestions import BuySuggestion, SellSuggestion, TradeSuggestions
+
+    class FakeTable:
+        def __init__(self) -> None:
+            self.rows: list[tuple[tuple[object, ...], tuple[str, ...]]] = [(("old",), ())]
+
+        def get_children(self) -> tuple[str, ...]:
+            return ("old-row",)
+
+        def delete(self, *items: str) -> None:
+            assert items == ("old-row",)
+            self.rows.clear()
+
+        def insert(self, parent: str, index: str, values: tuple[object, ...],
+                   tags: tuple[str, ...] = ()) -> None:
+            self.rows.append((values, tags))
+
+    app = _suggestion_app()
+    app.buy_suggestion_table = FakeTable()
+    app.sell_suggestion_table = FakeTable()
+    app._finish = Mock()
+    app._append_log = Mock()
+    day = datetime.date
+
+    app._show_suggestions(
+        TradeSuggestions(
+            buys=[BuySuggestion("2330", "TSMC", day(2026, 10, 28), 1035.0, 2,
+                                200 / 3, 3, 2, -1.234, "Bottom Rebound")],
+            sells=[SellSuggestion("2317", "Hon Hai", day(2026, 10, 28), 220.0, 3,
+                                  day(2026, 10, 20), day(2026, 10, 22), 200.0, 10.0, "")],
+        )
+    )
+
+    assert app.buy_suggestion_table.rows == [(
+        ("2330", "TSMC", "2026-10-28", 2, "1,035", "66.7%（2/3）", "-1.23%", "Bottom Rebound"),
+        ("negative",),
+    )]
+    assert app.sell_suggestion_table.rows == [(
+        ("2317", "Hon Hai", "2026-10-28", "220", "3 次（2026-10-20～2026-10-22）",
+         "200.00", "+10.00%", "—"),
+        ("positive",),
+    )]
+    app._finish.assert_called_once_with("買入建議 1 檔、賣出建議 1 檔")
+
+
+def test_drain_messages_routes_suggestions() -> None:
+    app = _suggestion_app()
+    app._show_suggestions = Mock()
+    result = object()
+    app.messages.put(("suggestions_success", result))
+
+    app._drain_messages()
+
+    app._show_suggestions.assert_called_once_with(result)
+
+
+def test_history_table_title_includes_stock_performance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.trade_report import StockPerformance
+
+    frames: list[dict[str, object]] = []
+    trees: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        gui_module.ttk, "LabelFrame",
+        lambda *args, **kwargs: (frames.append(kwargs), Mock())[1],
+    )
+    monkeypatch.setattr(
+        gui_module.ttk, "Treeview",
+        lambda *args, **kwargs: (trees.append(kwargs), Mock())[1],
+    )
+    signal = TradeSignal("2330", "TSMC", "BUY", "2026-10-28", 1000, 1.0)
+
+    StockAnalyzerGUI._create_stock_history_table(Mock(), signal, StockPerformance(3, 3, 2, 4.21))
+    StockAnalyzerGUI._create_stock_history_table(Mock(), signal, StockPerformance(0, 0, 0, 0.0))
+
+    assert frames[0]["text"] == "2330｜TSMC｜已平倉勝率 66.7%（2/3）｜累計淨報酬 +4.21%"
+    assert frames[1]["text"] == "2330｜TSMC"
+    assert trees[0]["columns"][-2:] == ("strategies", "us_market")

@@ -54,7 +54,9 @@ from src.report_generator import (
 )
 from src.retriever import Retriever
 from src.signal_report import summarize_analyze_signals
+from src.suggestions import build_trade_suggestions
 from src.tracker import BottomRebound, MACDTracker, VolumeChipOscillationTracker
+from src.trade_report import load_trade_history
 from src.trading import (
     OrderRecommendation,
     OrderSession,
@@ -583,7 +585,8 @@ def build_handlers() -> dict[str, Callable[..., object]]:
         "download_data": download_data,
         "calculate": calculate,
         "analyze": analyze,
-        "trade_history": summarize_analyze_signals,
+        "trade_history": load_trade_history,
+        "trade_suggestions": build_trade_suggestions,
         "order_setup": prepare_orders,
         "place_order": place_order,
         "logout_order_session": logout_order_session,

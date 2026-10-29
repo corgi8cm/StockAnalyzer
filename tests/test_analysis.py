@@ -524,8 +524,12 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
     )
     columns = ["code", "name", "2026-10-07"]
     frame = pd.DataFrame([["2330", "TSMC", 50]], columns=columns)
-    moves = [object()]
-    history = object()
+    import datetime
+
+    from src.us_market import UsMarketHistory, UsMarketMove
+
+    moves = [UsMarketMove("^GSPC", "S&P 500", datetime.date(2026, 10, 6), 101.0, 100.0)]
+    history = UsMarketHistory({})
 
     analysis.run_analyze(
         "2026-10-07", frame, frame, frame,

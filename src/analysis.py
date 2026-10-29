@@ -25,6 +25,7 @@ from src.tracker import (
     VolumeChipOscillationTracker,
     Vote,
 )
+from src.trade_report import build_report_sheets, stock_analyses_from_report
 from src.us_market import UsMarketHistory, UsMarketMove
 
 logger = logging.getLogger(__name__)
@@ -593,11 +594,22 @@ def run_analyze(
     df_analyze_result = pd.DataFrame(series_results)
     df_analyze_result.index.names = ["Code", "Name", "Description"]
 
+    # Signal details, trades and performance (the same data as the HTML
+    # charts) are saved as extra sheets for Excel and the GUI.
+    report_sheets = build_report_sheets(
+        stock_analyses_from_report(
+            df_analyze_result.reset_index(), "產生報表", strict=False
+        ),
+        us_market_moves=us_market_moves,
+        us_market_history=us_market_history,
+    )
     filename = f"{date_obj}{ANALYZE_RESULT_FILENAME_SUFFIX}"
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
         df_analyze_result.to_excel(
             writer, sheet_name=SHEET_ANALYZE_RESULT, index=True
         )
+        for sheet_name, sheet in report_sheets.items():
+            sheet.to_excel(writer, sheet_name=sheet_name, index=False)
 
     logger.info(f"Saved technical analysis report to {filename}")
     chart_filename = f"{date_obj}{SIGNAL_CHARTS_FILENAME_SUFFIX}"

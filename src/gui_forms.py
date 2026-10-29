@@ -174,6 +174,8 @@ def _write_trade_history_report(
         "訊號",
         "當日收盤價",
         "相對最新收盤漲跌幅",
+        "判斷策略",
+        "前一交易日美股",
     ]
     records = [
         {
@@ -183,6 +185,8 @@ def _write_trade_history_report(
             "訊號": signal.signal,
             "當日收盤價": signal.close_price,
             "相對最新收盤漲跌幅": signal.change_percent,
+            "判斷策略": signal.strategies,
+            "前一交易日美股": signal.us_market,
         }
         for signal in signals
     ]
@@ -301,7 +305,7 @@ FORMS = (
             ),
             Field("date", "資料日期 (YYYY-MM-DD)", "date", default=date.today().isoformat()),
             Field("data_duration", "K 線回溯天數", "number", default="365"),
-            Field("calculate_duration", "技術指標回溯天數", "number", default="30"),
+            Field("calculate_duration", "技術指標回溯天數", "number", default="300"),
             _config_field("rsi_short_term_range", "短期 RSI 週期"),
             _config_field("rsi_long_term_range", "長期 RSI 週期"),
             _config_field("ma_short_term_range", "移動平均週期"),

@@ -349,3 +349,14 @@ def test_fetch_moves_warns_when_index_lacks_prior_sessions(
 )
 def test_compact_summary(moves: list[UsMarketMove], expected: str) -> None:
     assert us_market.compact_summary(moves) == expected
+
+
+def test_history_moves_before_caches_per_date_without_sharing_lists() -> None:
+    history = us_market.UsMarketHistory({"^GSPC": WEEK})
+
+    first = history.moves_before(D(2026, 10, 29))
+    first.clear()
+    second = history.moves_before(D(2026, 10, 29))
+
+    assert [move.session_date for move in second] == [D(2026, 10, 28)]
+    assert us_market.UsMarketHistory({"^GSPC": WEEK}) == history

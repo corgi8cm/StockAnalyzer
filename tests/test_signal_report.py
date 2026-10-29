@@ -337,10 +337,14 @@ def test_trade_history_ui_groups_each_stock_latest_signal_run(
             self.content = FakeContent()
             self.tables: dict[tuple[str, str], FakeTreeview] = {}
 
+    created: list[tuple[TradeSignal, object]] = []
+
     def create_stock_table(
         _parent: FakeContent,
         signal: TradeSignal,
+        performance: object = None,
     ) -> FakeTreeview:
+        created.append((signal, performance))
         return FakeTreeview()
 
     monkeypatch.setattr(
@@ -351,14 +355,18 @@ def test_trade_history_ui_groups_each_stock_latest_signal_run(
     closed_history = FakePanel()
     open_history = FakePanel()
     signals = [
-        TradeSignal("2330", "TSMC", "BUY", "2026-10-15", 100, 15),
+        TradeSignal(
+            "2330", "TSMC", "BUY", "2026-10-15", 100, 15,
+            strategies="Bottom Rebound", us_market="美股 2026-10-14：S&P +1.00%",
+        ),
         TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 110, 5),
         TradeSignal("2317", "Hon Hai", "SELL", "2026-10-15", 200, -5),
         TradeSignal("2317", "Hon Hai", "SELL", "2026-10-14", 210, 0),
     ]
 
+    tsmc_performance = object()
     StockAnalyzerGUI._populate_trade_history(
-        closed_history, open_history, signals
+        closed_history, open_history, signals, {"2330": tsmc_performance}
     )
 
     assert len(closed_history.tables) == 1
@@ -370,6 +378,10 @@ def test_trade_history_ui_groups_each_stock_latest_signal_run(
     assert closed_history.tables[("2330", "TSMC")].rows[0][3] == "+15.00%"
     assert closed_history.tables[("2330", "TSMC")].row_tags[0] == ("positive",)
     assert open_history.tables[("2317", "Hon Hai")].row_tags[0] == ("negative",)
+    tsmc_rows = closed_history.tables[("2330", "TSMC")].rows
+    assert tsmc_rows[0][4:] == ("Bottom Rebound", "美股 2026-10-14：S&P +1.00%")
+    assert tsmc_rows[1][4:] == ("—", "—")
+    assert [performance for _, performance in created] == [tsmc_performance, None]
 
 
 def test_generate_signal_html_report_marks_signals_and_omits_no_signal_stocks(

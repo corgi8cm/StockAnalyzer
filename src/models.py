@@ -79,7 +79,12 @@ class TradeSummary:
 
 @dataclass(frozen=True)
 class TradeSignal:
-    """A dated BUY or SELL signal and its corresponding close price."""
+    """A dated BUY or SELL signal and its corresponding close price.
+
+    ``strategies`` lists the trackers that voted for the signal (joined with
+    、) and ``us_market`` summarizes the previous US session; both are empty
+    when the analysis workbook does not provide them.
+    """
 
     code: str
     name: str
@@ -87,6 +92,8 @@ class TradeSignal:
     signal_date: str
     close_price: float
     change_percent: float
+    strategies: str = ""
+    us_market: str = ""
 
 
 @dataclass

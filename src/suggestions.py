@@ -1,0 +1,116 @@
+"""Buy and sell suggestions filtered from an analysis-result workbook.
+
+* Buy: the stock's latest consecutive signal run is BUY and its closed-trade
+  win rate (judged by net return, as in the signal charts) is above
+  ``BUY_WIN_RATE_THRESHOLD``.
+* Sell: the latest run is SELL and the gross return from the average close of
+  the BUY run right before it to the latest SELL close is above
+  ``SELL_GROSS_RETURN_THRESHOLD``.
+
+Runs ignore HOLD days, so BUY, --, BUY is one run of two BUYs.
+"""
+
+from __future__ import annotations
+
+import datetime
+from dataclasses import dataclass
+from pathlib import Path
+
+from src.trade_report import StockAnalysis, load_stock_analyses
+
+BUY_WIN_RATE_THRESHOLD = 60.0
+SELL_GROSS_RETURN_THRESHOLD = 0.0
+
+
+@dataclass(frozen=True)
+class BuySuggestion:
+    code: str
+    name: str
+    signal_date: datetime.date
+    close_price: float
+    buy_count: int
+    win_rate: float
+    closed_trades: int
+    wins: int
+    cumulative_net_return: float
+    strategies: str
+
+
+@dataclass(frozen=True)
+class SellSuggestion:
+    code: str
+    name: str
+    sell_date: datetime.date
+    sell_price: float
+    buy_count: int
+    buy_start_date: datetime.date
+    buy_end_date: datetime.date
+    average_buy_price: float
+    gross_return_percent: float
+    strategies: str
+
+
+@dataclass(frozen=True)
+class TradeSuggestions:
+    buys: list[BuySuggestion]
+    sells: list[SellSuggestion]
+
+
+def buy_suggestion(analysis: StockAnalysis) -> BuySuggestion | None:
+    """Suggest ``analysis``'s stock when its latest run is BUY and its
+    closed-trade win rate exceeds the threshold."""
+    runs = analysis.runs()
+    if not runs or runs[-1][0].signal != "BUY":
+        return None
+    stats = analysis.performance
+    if stats.win_rate is None or stats.win_rate <= BUY_WIN_RATE_THRESHOLD:
+        return None
+    latest = runs[-1][-1]
+    return BuySuggestion(
+        code=analysis.code,
+        name=analysis.name,
+        signal_date=latest.signal_date,
+        close_price=latest.close_price,
+        buy_count=len(runs[-1]),
+        win_rate=stats.win_rate,
+        closed_trades=stats.closed,
+        wins=stats.wins,
+        cumulative_net_return=stats.cumulative_net_return,
+        strategies="、".join(latest.strategies),
+    )
+
+
+def sell_suggestion(analysis: StockAnalysis) -> SellSuggestion | None:
+    """Suggest ``analysis``'s stock when its latest run is SELL and the latest
+    SELL close is above the average close of the preceding BUY run."""
+    runs = analysis.runs()
+    if len(runs) < 2 or runs[-1][0].signal != "SELL":
+        return None
+    buy_run, latest_sell = runs[-2], runs[-1][-1]
+    average_buy_price = sum(signal.close_price for signal in buy_run) / len(buy_run)
+    gross_return = (latest_sell.close_price / average_buy_price - 1) * 100
+    if gross_return <= SELL_GROSS_RETURN_THRESHOLD:
+        return None
+    return SellSuggestion(
+        code=analysis.code,
+        name=analysis.name,
+        sell_date=latest_sell.signal_date,
+        sell_price=latest_sell.close_price,
+        buy_count=len(buy_run),
+        buy_start_date=buy_run[0].signal_date,
+        buy_end_date=buy_run[-1].signal_date,
+        average_buy_price=average_buy_price,
+        gross_return_percent=gross_return,
+        strategies="、".join(latest_sell.strategies),
+    )
+
+
+def build_trade_suggestions(analyze_data_file: str | Path) -> TradeSuggestions:
+    """Buy suggestions sorted by win rate then cumulative net return, and sell
+    suggestions sorted by gross return, both highest first."""
+    analyses = load_stock_analyses(analyze_data_file)
+    buys = [s for s in map(buy_suggestion, analyses) if s is not None]
+    sells = [s for s in map(sell_suggestion, analyses) if s is not None]
+    buys.sort(key=lambda s: (s.win_rate, s.cumulative_net_return), reverse=True)
+    sells.sort(key=lambda s: s.gross_return_percent, reverse=True)
+    return TradeSuggestions(buys, sells)

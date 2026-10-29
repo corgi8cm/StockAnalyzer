@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
-from typing import Callable
+from typing import Callable, Mapping
 
 import shioaji as sj
 
@@ -26,12 +26,18 @@ from src.gui_forms import (  # noqa: F401 - re-exported for callers and tests
     _write_trade_history_report,
 )
 from src.models import AnalysisConfig, TradeSignal
+from src.suggestions import (
+    BUY_WIN_RATE_THRESHOLD,
+    SELL_GROSS_RETURN_THRESHOLD,
+    TradeSuggestions,
+)
 from src.tracker import (
     BottomRebound,
     DrawdownRefill,
     TopPullback,
     VolumeChipOscillationTracker,
 )
+from src.trade_report import StockPerformance, TradeHistory
 from src.trading import OrderRecommendation, OrderSession, OrderSetup
 from src.us_market import UsMarketMove, format_move, headline
 
@@ -107,6 +113,7 @@ class StockAnalyzerGUI:
         self.running = False
         self.history_file_var = tk.StringVar()
         self.history_signals: list[TradeSignal] | None = None
+        self.suggestion_file_var = tk.StringVar()
         self.closed_history: HistoryPanel
         self.open_history: HistoryPanel
         self.history_button: ttk.Button
@@ -245,6 +252,7 @@ class StockAnalyzerGUI:
         for form in FORMS:
             self._add_form(form)
         self._add_history_tab()
+        self._add_suggestion_tab()
         self._add_order_tab()
 
         footer = ttk.Frame(container)
@@ -739,6 +747,183 @@ class StockAnalyzerGUI:
                     else "TButton"
                 )
             )
+
+    def _add_suggestion_tab(self) -> None:
+        tab = ttk.Frame(self.notebook, padding=(26, 24))
+        self.notebook.add(tab, text="買賣建議")
+        ttk.Label(
+            tab,
+            text=(
+                f"買入建議：最近一段連續訊號為買入，且已平倉勝率超過 "
+                f"{BUY_WIN_RATE_THRESHOLD:.1f}%（以扣除成本後的淨報酬判斷）。\n"
+                f"賣出建議：最近一段連續訊號為賣出，且以前一段連續買入訊號收盤價的平均"
+                f"對比最新一次賣出訊號收盤價計算的毛報酬大於 "
+                f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。"
+            ),
+            wraplength=900,
+            foreground="#334155",
+        ).pack(anchor=tk.W, pady=(0, 14))
+
+        file_row = ttk.Frame(tab)
+        file_row.pack(fill=tk.X, pady=(0, 12))
+        ttk.Label(file_row, text="分析結果檔案").pack(side=tk.LEFT, padx=(0, 14))
+        ttk.Entry(file_row, textvariable=self.suggestion_file_var).pack(
+            side=tk.LEFT, fill=tk.X, expand=True
+        )
+        ttk.Button(
+            file_row,
+            text="瀏覽…",
+            command=self._browse_suggestion_file,
+        ).pack(side=tk.LEFT, padx=(8, 0))
+        self.suggestion_button = ttk.Button(
+            file_row,
+            text="載入建議",
+            command=self._load_suggestions,
+            style="Primary.TButton",
+        )
+        self.suggestion_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.run_buttons.append(self.suggestion_button)
+
+        self.buy_suggestion_table = self._create_suggestion_table(
+            tab,
+            "買入建議",
+            (
+                ("code", "股票代號", 90),
+                ("name", "股票名稱", 120),
+                ("date", "最近買入日", 110),
+                ("count", "連續買入次數", 110),
+                ("price", "買入收盤價", 100),
+                ("win_rate", "已平倉勝率", 130),
+                ("return", "累計淨報酬", 110),
+                ("strategies", "判斷策略", 220),
+            ),
+        )
+        self.sell_suggestion_table = self._create_suggestion_table(
+            tab,
+            "賣出建議",
+            (
+                ("code", "股票代號", 90),
+                ("name", "股票名稱", 120),
+                ("date", "最新賣出日", 110),
+                ("price", "賣出收盤價", 100),
+                ("buys", "連續買入（次數／期間）", 230),
+                ("average", "平均買入價", 110),
+                ("return", "毛報酬", 100),
+                ("strategies", "判斷策略", 220),
+            ),
+        )
+
+    @staticmethod
+    def _create_suggestion_table(
+        parent: ttk.Frame,
+        title: str,
+        columns: tuple[tuple[str, str, int], ...],
+    ) -> ttk.Treeview:
+        frame = ttk.LabelFrame(
+            parent, text=title, padding=(6, 5), style="History.TLabelframe"
+        )
+        frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        table = ttk.Treeview(
+            frame,
+            columns=tuple(column[0] for column in columns),
+            show="headings",
+            style="History.Treeview",
+            height=6,
+        )
+        table.tag_configure("positive", foreground="#c62828")
+        table.tag_configure("negative", foreground="#2e7d32")
+        for column_name, heading, width in columns:
+            table.heading(column_name, text=heading)
+            table.column(column_name, width=width, minwidth=70, anchor=tk.CENTER, stretch=True)
+        scrollbar = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=table.yview)
+        table.configure(yscrollcommand=scrollbar.set)
+        table.grid(row=0, column=0, sticky=tk.NSEW)
+        scrollbar.grid(row=0, column=1, sticky=tk.NS)
+        return table
+
+    def _browse_suggestion_file(self) -> None:
+        path = filedialog.askopenfilename(
+            title="選擇分析結果檔案",
+            filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
+        )
+        if path:
+            self.suggestion_file_var.set(path)
+
+    def _load_suggestions(self) -> None:
+        if self.running:
+            return
+        path = self.suggestion_file_var.get().strip()
+        if not path:
+            messagebox.showerror("資料不完整", "請選擇分析結果檔案。", parent=self.root)
+            return
+        if not Path(path).is_file():
+            messagebox.showerror(
+                "找不到檔案", f"分析結果檔案不存在：\n{path}", parent=self.root
+            )
+            return
+        handler = self.handlers.get("trade_suggestions")
+        if handler is None:
+            messagebox.showerror("設定錯誤", "未設定買賣建議功能。", parent=self.root)
+            return
+        self._set_running("產生買賣建議…")
+        self.messages.put(("log", f"產生買賣建議：{path}"))
+        threading.Thread(
+            target=self._run_suggestions, args=(handler, path), daemon=True
+        ).start()
+
+    def _run_suggestions(self, handler: Callable[..., object], path: str) -> None:
+        try:
+            suggestions = handler(path)
+        except Exception as error:
+            logging.getLogger(__name__).exception(
+                "Failed to build trade suggestions: %s", path
+            )
+            self.messages.put(("error", str(error)))
+        else:
+            self.messages.put(("suggestions_success", suggestions))
+
+    def _show_suggestions(self, suggestions: TradeSuggestions) -> None:
+        for table in (self.buy_suggestion_table, self.sell_suggestion_table):
+            table.delete(*table.get_children())
+        for buy in suggestions.buys:
+            self.buy_suggestion_table.insert(
+                "",
+                tk.END,
+                values=(
+                    buy.code,
+                    buy.name,
+                    buy.signal_date.isoformat(),
+                    buy.buy_count,
+                    format(buy.close_price, ",.10g"),
+                    f"{buy.win_rate:.1f}%（{buy.wins}/{buy.closed_trades}）",
+                    f"{buy.cumulative_net_return:+.2f}%",
+                    buy.strategies or "—",
+                ),
+                tags=("positive" if buy.cumulative_net_return > 0
+                      else "negative" if buy.cumulative_net_return < 0 else "",),
+            )
+        for sell in suggestions.sells:
+            self.sell_suggestion_table.insert(
+                "",
+                tk.END,
+                values=(
+                    sell.code,
+                    sell.name,
+                    sell.sell_date.isoformat(),
+                    format(sell.sell_price, ",.10g"),
+                    f"{sell.buy_count} 次（{sell.buy_start_date.isoformat()}～"
+                    f"{sell.buy_end_date.isoformat()}）",
+                    f"{sell.average_buy_price:,.2f}",
+                    f"{sell.gross_return_percent:+.2f}%",
+                    sell.strategies or "—",
+                ),
+                tags=("positive",),
+            )
+        status = f"買入建議 {len(suggestions.buys)} 檔、賣出建議 {len(suggestions.sells)} 檔"
+        self._finish(status)
+        self._append_log(status)
 
     def _add_order_tab(self) -> None:
         tab = ttk.Frame(self.notebook, padding=(26, 24))
@@ -1735,6 +1920,10 @@ class StockAnalyzerGUI:
                         parent=self.root,
                     )
             elif kind == "history_success":
+                performance: dict[str, StockPerformance] = {}
+                if isinstance(message, TradeHistory):
+                    performance = message.performance
+                    message = message.signals
                 if not isinstance(message, list):
                     self._append_log("錯誤：分析結果整理器回傳格式不正確。")
                     self._finish("執行失敗")
@@ -1745,7 +1934,7 @@ class StockAnalyzerGUI:
                     continue
                 try:
                     self._populate_trade_history(
-                        self.closed_history, self.open_history, message
+                        self.closed_history, self.open_history, message, performance
                     )
                 except ValueError as error:
                     self._append_log(f"錯誤：{error}")
@@ -1773,6 +1962,8 @@ class StockAnalyzerGUI:
                     notification,
                     parent=self.root,
                 )
+            elif kind == "suggestions_success":
+                self._show_suggestions(message)  # type: ignore[arg-type]
             elif kind == "history_export_success":
                 self._finish("匯出完成")
                 self._append_log(f"買賣紀錄整理結果已輸出：{message}")
@@ -1813,7 +2004,9 @@ class StockAnalyzerGUI:
         closed_history: HistoryPanel,
         open_history: HistoryPanel,
         signals: list[TradeSignal],
+        performance: Mapping[str, StockPerformance] | None = None,
     ) -> None:
+        performance = performance or {}
         panels_by_signal = {
             "BUY": closed_history,
             "SELL": open_history,
@@ -1826,7 +2019,7 @@ class StockAnalyzerGUI:
             history = panel.tables.get(stock_key)
             if history is None:
                 history = StockAnalyzerGUI._create_stock_history_table(
-                    panel.content, signal
+                    panel.content, signal, performance.get(signal.code)
                 )
                 panel.tables[stock_key] = history
             history.insert(
@@ -1837,6 +2030,8 @@ class StockAnalyzerGUI:
                     signal.signal,
                     format(signal.close_price, ",.10g"),
                     f"{signal.change_percent:+.2f}%",
+                    signal.strategies or "—",
+                    signal.us_market or "—",
                 ),
                 tags=(
                     "positive"
@@ -1893,10 +2088,14 @@ class StockAnalyzerGUI:
     def _create_stock_history_table(
         parent: ttk.Frame,
         signal: TradeSignal,
+        performance: StockPerformance | None = None,
     ) -> ttk.Treeview:
+        title = f"{signal.code}｜{signal.name}"
+        if performance is not None and performance.trades:
+            title += f"｜{performance.describe()}"
         table = ttk.LabelFrame(
             parent,
-            text=f"{signal.code}｜{signal.name}",
+            text=title,
             padding=(6, 5),
             style="History.TLabelframe",
         )
@@ -1907,6 +2106,8 @@ class StockAnalyzerGUI:
             ("signal", "訊號", 80),
             ("price", "當日收盤價", 120),
             ("change", "相對最新收盤漲跌幅", 160),
+            ("strategies", "判斷策略", 220),
+            ("us_market", "前一交易日美股", 420),
         )
         history = ttk.Treeview(
             table,

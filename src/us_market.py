@@ -12,7 +12,7 @@ import datetime
 import logging
 import math
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -134,6 +134,10 @@ class UsMarketHistory:
     """Completed daily closes per index symbol, oldest first."""
 
     closes: Mapping[str, list[tuple[datetime.date, float]]]
+    # Reports ask for the same signal dates many times; cache per date.
+    _cache: dict[datetime.date, list[UsMarketMove]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def moves_before(self, taiwan_date: datetime.date) -> list[UsMarketMove]:
         """Moves of the loaded indices in the last US session before
@@ -143,6 +147,11 @@ class UsMarketHistory:
         latest session is older than the others' (e.g. a gap in its data), so
         every returned move belongs to the same session.
         """
+        if taiwan_date not in self._cache:
+            self._cache[taiwan_date] = self._compute_moves_before(taiwan_date)
+        return list(self._cache[taiwan_date])
+
+    def _compute_moves_before(self, taiwan_date: datetime.date) -> list[UsMarketMove]:
         moves: list[UsMarketMove] = []
         for symbol, name in US_INDICES:
             if symbol not in self.closes:

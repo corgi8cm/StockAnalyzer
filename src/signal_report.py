@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.constants import SHEET_ANALYZE_RESULT
+from src.constants import SHEET_ANALYZE_RESULT, SHEET_SIGNAL_DETAILS
 from src.data_processor import DateCalculator, normalize_stock_code
 from src.models import TradeSignal, TradeSummary
 from src.us_market import (
@@ -381,10 +381,14 @@ def _strategies_voting(
     signal: str,
 ) -> list[str]:
     """Return the strategies whose own vote on ``column`` matches ``signal``."""
+    # Plain lists: there are only a few strategy rows, and per-call pandas
+    # overhead dominated report generation for long histories.
+    names = strategy_rows["Description"].tolist()
+    votes = strategy_rows[column].tolist()
     return [
-        str(row["Description"])
-        for _, row in strategy_rows.iterrows()
-        if str(row[column]).strip().lower() == signal
+        str(name)
+        for name, vote in zip(names, votes)
+        if str(vote).strip().lower() == signal
     ]
 
 
@@ -396,6 +400,7 @@ class _StockRows:
     name: object
     evaluation: pd.Series
     close: pd.Series
+    strategies: pd.DataFrame
 
 
 def _signal_label(value: object) -> str:
@@ -409,6 +414,15 @@ def _read_analyze_report(
 ) -> tuple[list[tuple[datetime.date, str]], list[_StockRows]]:
     """Load sorted date columns and per-stock rows from an analysis workbook."""
     report = pd.read_excel(analyze_data_file, sheet_name=SHEET_ANALYZE_RESULT)
+    return _report_to_stock_rows(report, purpose)
+
+
+def _report_to_stock_rows(
+    report: pd.DataFrame,
+    purpose: str,
+) -> tuple[list[tuple[datetime.date, str]], list[_StockRows]]:
+    """Split a flat analysis report (Code/Name/Description + date columns, as
+    read from Excel or ``reset_index()`` of the results) into stocks."""
     required_columns = {"Code", "Name", "Description"}
     missing_columns = required_columns.difference(report.columns)
     if missing_columns:
@@ -440,7 +454,12 @@ def _read_analyze_report(
         closes = stock_rows.loc[stock_rows["Description"].eq("Close")]
         if evaluations.empty or closes.empty:
             raise ValueError(f"股票 {code} 缺少 Evaluation 或 Close 資料列。")
-        stocks.append(_StockRows(code, name, evaluations.iloc[0], closes.iloc[0]))
+        strategies = stock_rows.loc[
+            ~stock_rows["Description"].isin(["Evaluation", "Close"])
+        ]
+        stocks.append(
+            _StockRows(code, name, evaluations.iloc[0], closes.iloc[0], strategies)
+        )
     return date_columns, stocks
 
 
@@ -649,6 +668,7 @@ def summarize_analyze_signals(
     relative to that latest close: ``(latest - signal) / latest * 100``.
     """
     date_columns, stocks = _read_analyze_report(analyze_data_file, "整理訊號")
+    us_market_by_signal = _us_market_by_signal(analyze_data_file)
     signals: list[TradeSignal] = []
 
     for stock in stocks:
@@ -672,14 +692,19 @@ def summarize_analyze_signals(
             price = _require_signal_price(
                 stock.code, event_date, signal, prices, column
             )
+            code = normalize_stock_code(stock.code) or str(stock.code)
             stock_signals.append(
                 TradeSignal(
-                    code=normalize_stock_code(stock.code) or str(stock.code),
+                    code=code,
                     name=str(stock.name),
                     signal=signal,
                     signal_date=event_date.isoformat(),
                     close_price=price,
                     change_percent=(latest_close - price) / latest_close * 100,
+                    strategies="、".join(
+                        _strategies_voting(stock.strategies, column, signal.lower())
+                    ),
+                    us_market=us_market_by_signal.get((code, event_date.isoformat()), ""),
                 )
             )
 
@@ -691,3 +716,21 @@ def summarize_analyze_signals(
                 signals.append(trade_signal)
 
     return signals
+
+
+def _us_market_by_signal(analyze_data_file: str | Path) -> dict[tuple[str, str], str]:
+    """Map ``(stock code, signal date)`` to the stored previous-US-session text.
+
+    Workbooks written before the signal-details sheet existed yield ``{}``.
+    """
+    try:
+        details = pd.read_excel(analyze_data_file, sheet_name=SHEET_SIGNAL_DETAILS)
+    except ValueError:
+        return {}
+    if not {"股票代號", "日期", "前一交易日美股"}.issubset(details.columns):
+        return {}
+    return {
+        (normalize_stock_code(row["股票代號"]) or str(row["股票代號"]), str(row["日期"])[:10]):
+            "" if pd.isna(row["前一交易日美股"]) else str(row["前一交易日美股"])
+        for _, row in details.iterrows()
+    }
