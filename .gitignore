@@ -13,3 +13,8 @@ api_key.yaml
 .stock_close_cache.sqlite3
 *.html
 repomix-output.xml
+order_audit.jsonl
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/

@@ -9,19 +9,20 @@ import pytest
 
 from src import gui as gui_module
 from src.gui import (
-    Field,
     FORMS,
+    TRACKER_PARAMETER_FIELDS,
+    Field,
     OrderReview,
     OrderReviewItem,
     OrderSubmission,
     OrderSubmissionOutcome,
     StockAnalyzerGUI,
-    TRACKER_PARAMETER_FIELDS,
     _field_validation_error,
     _parse_field_value,
     _write_trade_history_report,
 )
 from src.models import TradeSignal
+from src.tracker import MACDTracker, VolumeChipOscillationTracker
 from src.trading import OrderRecommendation, OrderSession
 
 
@@ -41,11 +42,11 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         for tracker_fields in TRACKER_PARAMETER_FIELDS.values()
         for field in tracker_fields
     }
-    assert gui_module.MACDTracker in gui_module.TRACKERS
-    assert gui_module.VolumeChipOscillationTracker in gui_module.TRACKERS
+    assert MACDTracker in gui_module.TRACKERS
+    assert VolumeChipOscillationTracker in gui_module.TRACKERS
     assert {
         field.key
-        for field in TRACKER_PARAMETER_FIELDS[gui_module.MACDTracker.NAME]
+        for field in TRACKER_PARAMETER_FIELDS[MACDTracker.NAME]
     } == {
         "macd_fast_period",
         "macd_slow_period",
@@ -57,7 +58,7 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
     assert {
         field.key
         for field in TRACKER_PARAMETER_FIELDS[
-            gui_module.VolumeChipOscillationTracker.NAME
+            VolumeChipOscillationTracker.NAME
         ]
     } == {
         "volume_chip_ma_days",
@@ -125,7 +126,7 @@ def test_volume_chip_score_fields_allow_zero_weight() -> None:
     weight_field = next(
         field
         for field in TRACKER_PARAMETER_FIELDS[
-            gui_module.VolumeChipOscillationTracker.NAME
+            VolumeChipOscillationTracker.NAME
         ]
         if field.key == "volume_chip_reversal_score"
     )
@@ -976,3 +977,26 @@ def test_run_history_export_reports_saved_file(
         "history_export_success",
         str(output),
     )
+
+
+def test_gui_window_builds_with_real_tk_and_workflow_handlers() -> None:
+    """Smoke test: constructing the real window catches startup errors."""
+    import logging
+    import tkinter as tk
+
+    from src import workflow
+
+    try:
+        probe = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f"No display available for Tk: {error}")
+    probe.destroy()
+
+    gui = StockAnalyzerGUI(workflow.build_handlers(), "test")
+    try:
+        gui.root.update_idletasks()
+        assert gui.root.title().startswith("Stock Analyzer")
+        assert set(gui.fields) >= {"download_data", "calculate", "analyze"}
+    finally:
+        logging.getLogger().removeHandler(gui.log_handler)
+        gui.root.destroy()

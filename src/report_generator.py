@@ -17,37 +17,37 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 class FundamentalsReportBuilder:
     """Builder for fundamentals report (Builder Pattern)."""
-    
+
     def __init__(self) -> None:
         """Initialize an empty report builder."""
         self.income_file: Path | None = None
         self.balance_file: Path | None = None
         self.cash_file: Path | None = None
         self.output_file: Path | None = None
-    
+
     def set_income_file(self, path: Path) -> "FundamentalsReportBuilder":
         """Set income statement file path."""
         self.income_file = path
         return self
-    
+
     def set_balance_file(self, path: Path) -> "FundamentalsReportBuilder":
         """Set balance sheet file path."""
         self.balance_file = path
         return self
-    
+
     def set_cash_file(self, path: Path) -> "FundamentalsReportBuilder":
         """Set cash flow statement file path."""
         self.cash_file = path
         return self
-    
+
     def set_output_file(self, path: Path) -> "FundamentalsReportBuilder":
         """Set output file path."""
         self.output_file = path
         return self
-    
+
     def build(self) -> pd.DataFrame:
         """Build and generate the fundamentals report.
-        
+
         Returns
         -------
         pd.DataFrame
@@ -59,52 +59,52 @@ class FundamentalsReportBuilder:
             or self.cash_file is None
         ):
             raise ValueError("Income, balance, and cash flow files must be set")
-        
+
         # Read files
         df_inc = CSVReader.read_auto_encoding(self.income_file)
         df_bal = CSVReader.read_auto_encoding(self.balance_file)
         df_cash = CSVReader.read_auto_encoding(self.cash_file)
-        
+
         # Clean column names
         df_inc.columns = df_inc.columns.str.strip()
         df_bal.columns = df_bal.columns.str.strip()
         df_cash.columns = df_cash.columns.str.strip()
-        
+
         # Extract income data
         inc_clean = self._extract_income_data(df_inc)
-        
+
         # Extract balance data
         bal_clean = self._extract_balance_data(df_bal)
-        
+
         # Extract cash data
         cash_clean = self._extract_cash_data(df_cash)
-        
+
         # Merge data
         df_financial = pd.merge(inc_clean, bal_clean, on="code", how="inner")
         df_financial = pd.merge(df_financial, cash_clean, on="code", how="inner")
-        
+
         # Calculate financial metrics
         df_financial = self._calculate_metrics(df_financial)
-        
+
         # Prepare output
         output_df = df_financial[
             [
-                "code", 
-                "name", 
-                "eps", 
+                "code",
+                "name",
+                "eps",
                 "operating_income",
                 "operating_cash_flow",
-                "ROE (%)", 
+                "ROE (%)",
                 "ROIC (%)"
             ]
         ].copy()
-        
+
         if self.output_file:
             output_df.to_excel(self.output_file, index=False)
             logger.info(f"Saved fundamentals report to {self.output_file}")
-        
+
         return output_df
-    
+
     @staticmethod
     def _extract_income_data(df: pd.DataFrame) -> pd.DataFrame:
         """Extract and clean income statement data."""
@@ -117,7 +117,7 @@ class FundamentalsReportBuilder:
         inc_clean["tax_expense"] = NumericConverter.to_num(df["所得稅費用（利益）"])
         inc_clean["net_income_parent"] = NumericConverter.to_num(df["淨利（淨損）歸屬於母公司業主"])
         return inc_clean
-    
+
     @staticmethod
     def _extract_balance_data(df: pd.DataFrame) -> pd.DataFrame:
         """Extract and clean balance sheet data."""
@@ -127,7 +127,7 @@ class FundamentalsReportBuilder:
         bal_clean["current_liabilities"] = NumericConverter.to_num(df["流動負債"])
         bal_clean["equity_parent"] = NumericConverter.to_num(df["歸屬於母公司業主之權益合計"])
         return bal_clean
-    
+
     @staticmethod
     def _extract_cash_data(df: pd.DataFrame) -> pd.DataFrame:
         """Extract and clean cash flow statement data."""
@@ -135,7 +135,7 @@ class FundamentalsReportBuilder:
         cash_clean["code"] = df["公司代號"].astype(str).str.strip()
         cash_clean["operating_cash_flow"] = NumericConverter.to_num(df["營業活動之淨現金流入（流出）"])
         return cash_clean
-    
+
     @staticmethod
     def _calculate_metrics(df: pd.DataFrame) -> pd.DataFrame:
         """Calculate ROE and ROIC metrics, rounded to 2 decimal places."""
@@ -144,7 +144,7 @@ class FundamentalsReportBuilder:
             np.round((df["net_income_parent"] / df["equity_parent"]) * 100, 2),
             np.nan,
         )
-        
+
         # Calculate tax rate
         tax_rate = np.where(
             df["pretax_income"] > 0,
@@ -152,7 +152,7 @@ class FundamentalsReportBuilder:
             0,
         )
         tax_rate = np.clip(tax_rate, 0, 0.5)
-        
+
         # Calculate ROIC
         nopat = df["operating_income"] * (1 - tax_rate)
         ic = df["total_assets"] - df["current_liabilities"]
@@ -161,13 +161,13 @@ class FundamentalsReportBuilder:
             np.round((nopat / ic) * 100, 2),
             np.nan,
         )
-        
+
         return df
 
 
 class StockDataReportBuilder:
     """Builder for stock data report (Builder Pattern)."""
-    
+
     def __init__(self) -> None:
         """Initialize an empty stock-data report builder."""
         self.code_name_map: dict[str, str] | None = None
@@ -182,7 +182,7 @@ class StockDataReportBuilder:
         """Set the mapping of stock codes to names."""
         self.code_name_map = code_name_map.copy()
         return self
-    
+
     def register_sheet(
         self,
         sheet_name: str,
@@ -202,12 +202,12 @@ class StockDataReportBuilder:
                 )
         self.registered_sheets[sheet_name] = data.copy()
         return self
-    
+
     def build(self, date: str) -> Path:
         """Write the stock data report and return its path."""
         if self.code_name_map is None:
             raise ValueError("Code-name mapping must be set before building the report")
-        
+
         output_path = Path(f"{date}{STOCK_DATA_FILENAME_SUFFIX}")
         with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
             for sheet_name, data in self.registered_sheets.items():
@@ -215,17 +215,17 @@ class StockDataReportBuilder:
                     df = data.copy()
                 else:
                     df = pd.DataFrame.from_dict(data, orient="index")
-                    df = df.reindex(self.code_name_map.keys())
+                    df = df.reindex(list(self.code_name_map))
                     df.insert(0, "code", df.index)
                     df.insert(1, "name", df["code"].map(self.code_name_map))
                 df.to_excel(writer, sheet_name=sheet_name, index=False)
         logger.info("Saved stock kbar data to %s", output_path)
         return output_path
 
-    
+
 class CalculationReportBuilder:
     """Builder for calculation report (Builder Pattern)."""
-    
+
     def __init__(self) -> None:
         """Initialize an empty calculation report builder."""
         self.sheets: list[tuple[str, pd.DataFrame]] = []

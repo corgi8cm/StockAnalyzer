@@ -1,6 +1,7 @@
 """Data processing utilities for stock analysis."""
 
 import logging
+import math
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -13,18 +14,39 @@ from src.models import StockCode
 logger: logging.Logger = logging.getLogger(__name__)
 
 
+def normalize_stock_code(value: object) -> str | None:
+    """Return a canonical Taiwan stock code, or ``None`` for a blank value.
+
+    Excel often stores codes as numbers, turning ``0050`` into ``50`` or
+    ``2330`` into ``2330.0``; numeric codes are restored to at least four
+    digits so they match Shioaji contract keys.
+    """
+    if value is None or value is pd.NA or (
+        isinstance(value, float) and math.isnan(value)
+    ):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    code = str(value).strip()
+    if not code:
+        return None
+    if code.endswith(".0") and code[:-2].isdigit():
+        code = code[:-2]
+    return code.zfill(4) if code.isdigit() and len(code) < 4 else code
+
+
 class CSVReader:
     """Handles CSV reading with auto-encoding detection."""
-    
+
     @staticmethod
     def read_auto_encoding(path: Path) -> pd.DataFrame:
         """Read CSV file with automatic encoding detection.
-        
+
         Parameters
         ----------
         path : Path
             Path to the CSV file.
-            
+
         Returns
         -------
         pd.DataFrame
@@ -35,21 +57,23 @@ class CSVReader:
                 return pd.read_csv(path, encoding=enc)
             except UnicodeDecodeError:
                 continue
-        return pd.read_csv(path, encoding="latin1", engine="python", errors="replace")
+        return pd.read_csv(
+            path, encoding="latin1", engine="python", encoding_errors="replace"
+        )
 
 
 class NumericConverter:
     """Converts string values to numeric values."""
-    
+
     @staticmethod
     def to_num(series: pd.Series) -> pd.Series:
         """Convert series to numeric, handling commas and dashes.
-        
+
         Parameters
         ----------
         series : pd.Series
             Input series with string values.
-            
+
         Returns
         -------
         pd.Series
@@ -68,7 +92,7 @@ class StockCodeFetcher:
     """Fetches stock codes from online sources."""
 
     MAX_RESPONSE_LOG_LENGTH = 2000
-    
+
     @staticmethod
     def fetch_from_url(url: str) -> list[StockCode]:
         """Fetch and parse stock codes from the exchange's JSON endpoint."""
@@ -114,18 +138,18 @@ class DateCalculator:
             except ValueError:
                 continue
         return None
-    
+
     @staticmethod
     def get_workdays_before(start_date: date, n: int) -> date:
         """Calculate the date n workdays before the start_date.
-        
+
         Parameters
         ----------
         start_date : date
             The starting date.
         n : int
             Number of workdays to go back.
-            
+
         Returns
         -------
         date
@@ -139,7 +163,7 @@ class DateCalculator:
             if current.weekday() < 5:  # Monday to Friday
                 n -= 1
         return current
-    
+
     @staticmethod
     def get_workdays(start_date: date, n: int) -> list[date]:
         """Return ``start_date`` followed by the preceding ``n`` weekdays."""
@@ -149,16 +173,16 @@ class DateCalculator:
         for _ in range(n):
             days.append(DateCalculator.get_workdays_before(days[-1], 1))
         return days
-    
+
     @staticmethod
     def timestamp_to_date(timestamp: int) -> str:
         """Convert timestamp to date string.
-        
+
         Parameters
         ----------
         timestamp : int
             Unix timestamp in nanoseconds.
-            
+
         Returns
         -------
         str
@@ -175,7 +199,7 @@ class StockFilter:
 
     def register_logic(self, logic: Callable[[StockCode], bool]) -> None:
         """Register a filtering logic.
-        
+
         Parameters
         ----------
         logic : Callable

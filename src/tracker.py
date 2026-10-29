@@ -15,9 +15,11 @@ class Vote(Enum):
     SELL = "sell"
     HOLD = "--"
 
-    
+
 class Tracker(Protocol):
     """Structural interface implemented by each buy/sell strategy."""
+
+    NAME: str
 
     def evaluate(self) -> Vote:
         """Return the current strategy's vote."""
@@ -75,6 +77,11 @@ class DrawdownRefill(Tracker):
     def update(self) -> float | None:
         if self.close_prices_data is None or self.previous_buy_prices is None:
             return None
+        if not (
+            math.isfinite(self.close_prices_data)
+            and math.isfinite(self.previous_buy_prices)
+        ):
+            return None
         if self.previous_buy_prices == 0:
             return None
         return round(
@@ -85,9 +92,10 @@ class DrawdownRefill(Tracker):
 
     def evaluate(self) -> Vote:
         """Get the previous buy price for the most recent stock."""
-        if self.update() is None:
+        close, reference = self.close_prices_data, self.previous_buy_prices
+        if self.update() is None or close is None or reference is None:
             return Vote.HOLD
-        if self.close_prices_data < self.previous_buy_prices * self.diff_ratio:
+        if close < reference * self.diff_ratio:
             return Vote.BUY
         return Vote.HOLD
 
@@ -134,8 +142,8 @@ class BottomRebound(Tracker):
             self.rsi_diff_restriction = -10.0
 
     def update(
-        self, 
-        long_rsi_data: float, 
+        self,
+        long_rsi_data: float,
         bias: float,
         close: float,
         rsi: float
@@ -159,9 +167,9 @@ class BottomRebound(Tracker):
         if self.long_rsi_data is None or self.bias_diff is None or self.close_diff is None or self.rsi_diff is None:
             return Vote.HOLD
         # Check for a simple bottom rebound pattern
-        if (self.long_rsi_data <= self.long_rsi_restriction 
-            and self.bias_diff > self.bias_diff_restriction 
-            and self.close_diff > self.close_diff_restriction 
+        if (self.long_rsi_data <= self.long_rsi_restriction
+            and self.bias_diff > self.bias_diff_restriction
+            and self.close_diff > self.close_diff_restriction
             and self.rsi_diff > self.rsi_diff_restriction
         ):
             return Vote.BUY
@@ -182,8 +190,8 @@ class TopPullback(Tracker):
         self.bias_diff: float | None = None
 
     def update(
-        self, 
-        long_rsi_data: float, 
+        self,
+        long_rsi_data: float,
         bias: float,
     ) -> None:
         self.long_rsi_data = long_rsi_data

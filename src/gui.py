@@ -3,238 +3,36 @@
 from __future__ import annotations
 
 import logging
-import math
 import queue
 import threading
+import tkinter as tk
 from dataclasses import dataclass
-from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
-import tkinter as tk
 from typing import Callable
 
-import pandas as pd
 import shioaji as sj
 
-from src.constants import (
-    API_KEY_FILENAME,
-    DEFAULT_API_KEY_NAME,
-    SHEET_BUY_SIGNALS,
-    SHEET_SELL_SIGNALS,
+from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
+from src.gui_forms import (  # noqa: F401 - re-exported for callers and tests
+    FORMS,
+    TRACKER_PARAMETER_FIELDS,
+    TRACKERS,
+    Field,
+    Form,
+    _field_validation_error,
+    _parse_field_value,
+    _write_trade_history_report,
 )
 from src.models import AnalysisConfig, TradeSignal
 from src.tracker import (
     BottomRebound,
     DrawdownRefill,
-    MACDTracker,
     TopPullback,
     VolumeChipOscillationTracker,
 )
 from src.trading import OrderRecommendation, OrderSession, OrderSetup
-
-TRACKERS = (
-    DrawdownRefill,
-    BottomRebound,
-    TopPullback,
-    MACDTracker,
-    VolumeChipOscillationTracker,
-)
-
-
-@dataclass(frozen=True)
-class Field:
-    key: str
-    label: str
-    kind: str = "file"
-    required: bool = True
-    default: str = ""
-    filetypes: tuple[tuple[str, str], ...] = (("所有檔案", "*.*"),)
-    minimum: float | None = None
-    maximum: float | None = None
-
-
-TRACKER_PARAMETER_FIELDS = {
-    DrawdownRefill.NAME: (
-        Field(
-            "drawdown_refill_trigger_ratio",
-            "拉回觸發比例（0.9 = 90%）",
-            "decimal",
-            default=str(AnalysisConfig().drawdown_refill_trigger_ratio),
-            minimum=0.0,
-            maximum=1.0,
-        ),
-    ),
-    BottomRebound.NAME: (
-        Field(
-            "bottom_rebound_rsi_limit",
-            "一般長期 RSI 上限",
-            "decimal",
-            default=str(AnalysisConfig().bottom_rebound_rsi_limit),
-            minimum=0.0,
-            maximum=100.0,
-        ),
-        Field(
-            "bottom_rebound_vip_rsi_limit",
-            "VIP 長期 RSI 上限",
-            "decimal",
-            default=str(AnalysisConfig().bottom_rebound_vip_rsi_limit),
-            minimum=0.0,
-            maximum=100.0,
-        ),
-        Field(
-            "bottom_rebound_bias_change_min",
-            "BIAS 變化下限",
-            "decimal",
-            default=str(AnalysisConfig().bottom_rebound_bias_change_min),
-        ),
-        Field(
-            "bottom_rebound_price_change_min",
-            "收盤價變化下限",
-            "decimal",
-            default=str(AnalysisConfig().bottom_rebound_price_change_min),
-        ),
-        Field(
-            "bottom_rebound_rsi_change_min",
-            "RSI 變化下限",
-            "decimal",
-            default=str(AnalysisConfig().bottom_rebound_rsi_change_min),
-        ),
-    ),
-    TopPullback.NAME: (
-        Field(
-            "top_pullback_rsi_limit",
-            "長期 RSI 賣出門檻",
-            "decimal",
-            default=str(AnalysisConfig().top_pullback_rsi_limit),
-            minimum=0.0,
-            maximum=100.0,
-        ),
-    ),
-    MACDTracker.NAME: (
-        Field(
-            "macd_fast_period",
-            "MACD 快線 EMA 週期",
-            "number",
-            default=str(AnalysisConfig().macd_fast_period),
-        ),
-        Field(
-            "macd_slow_period",
-            "MACD 慢線 EMA 週期",
-            "number",
-            default=str(AnalysisConfig().macd_slow_period),
-        ),
-        Field(
-            "macd_signal_period",
-            "MACD 訊號線 EMA 週期",
-            "number",
-            default=str(AnalysisConfig().macd_signal_period),
-        ),
-        Field(
-            "macd_history_days",
-            "MACD 計算回溯天數",
-            "number",
-            default=str(AnalysisConfig().macd_history_days),
-        ),
-        Field(
-            "macd_confirmation_days",
-            "MACD 交叉連續確認天數",
-            "number",
-            default=str(AnalysisConfig().macd_confirmation_days),
-        ),
-        Field(
-            "macd_opposite_signal_cooldown_days",
-            "MACD 訊號後反向冷卻天數",
-            "number",
-            default=str(AnalysisConfig().macd_opposite_signal_cooldown_days),
-        ),
-    ),
-    VolumeChipOscillationTracker.NAME: (
-        Field(
-            "volume_chip_ma_days",
-            "成交量均線週期",
-            "number",
-            default=str(AnalysisConfig().volume_chip_ma_days),
-        ),
-        Field(
-            "volume_chip_low_days",
-            "近期低點回溯天數",
-            "number",
-            default=str(AnalysisConfig().volume_chip_low_days),
-        ),
-        Field(
-            "volume_chip_low_mild_days",
-            "次低回溯天數",
-            "number",
-            default=str(AnalysisConfig().volume_chip_low_mild_days),
-        ),
-        Field(
-            "volume_chip_surge_ratio",
-            "成交量放大倍數",
-            "decimal",
-            default=str(AnalysisConfig().volume_chip_surge_ratio),
-            minimum=0.000001,
-        ),
-        Field(
-            "volume_chip_volume_mild_ratio",
-            "一般放量倍數",
-            "decimal",
-            default=str(AnalysisConfig().volume_chip_volume_mild_ratio),
-            minimum=0.000001,
-        ),
-        Field(
-            "volume_chip_volume_high_score",
-            "大量能分數",
-            "decimal",
-            default=str(AnalysisConfig().volume_chip_volume_high_score),
-            minimum=0.0,
-        ),
-        Field(
-            "volume_chip_volume_mild_score",
-            "一般量能分數",
-            "decimal",
-            default=str(AnalysisConfig().volume_chip_volume_mild_score),
-            minimum=0.0,
-        ),
-        Field(
-            "volume_chip_low_high_score",
-            "創近期新低分數",
-            "decimal",
-            default=str(AnalysisConfig().volume_chip_low_high_score),
-            minimum=0.0,
-        ),
-        Field(
-            "volume_chip_low_mild_score",
-            "近期次低分數",
-            "decimal",
-            default=str(AnalysisConfig().volume_chip_low_mild_score),
-            minimum=0.0,
-        ),
-        Field(
-            "volume_chip_reversal_score",
-            "K 線反轉型態分數",
-            "decimal",
-            default=str(AnalysisConfig().volume_chip_reversal_score),
-            minimum=0.0,
-        ),
-        Field(
-            "volume_chip_buy_score_threshold",
-            "買進總分門檻",
-            "decimal",
-            default=str(AnalysisConfig().volume_chip_buy_score_threshold),
-            minimum=0.0,
-        ),
-    ),
-}
-
-
-@dataclass(frozen=True)
-class Form:
-    title: str
-    action: str
-    description: str
-    button: str
-    fields: tuple[Field, ...]
-    actions: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass
@@ -275,242 +73,8 @@ class OrderReview:
     controls: list[ttk.Widget]
 
 
-def _write_trade_history_report(
-    path: Path,
-    signals: list[TradeSignal],
-) -> None:
-    """Write loaded buy and sell signals to separate Excel worksheets."""
-    columns = [
-        "訊號日期",
-        "股票代碼",
-        "股票名稱",
-        "訊號",
-        "當日收盤價",
-        "相對最新收盤漲跌幅",
-    ]
-    records = [
-        {
-            "訊號日期": signal.signal_date,
-            "股票代碼": signal.code,
-            "股票名稱": signal.name,
-            "訊號": signal.signal,
-            "當日收盤價": signal.close_price,
-            "相對最新收盤漲跌幅": signal.change_percent,
-        }
-        for signal in signals
-    ]
-    report = pd.DataFrame(records, columns=columns)
-    with pd.ExcelWriter(path) as writer:
-        report.loc[report["訊號"] == "BUY"].to_excel(
-            writer, sheet_name=SHEET_BUY_SIGNALS, index=False
-        )
-        report.loc[report["訊號"] == "SELL"].to_excel(
-            writer, sheet_name=SHEET_SELL_SIGNALS, index=False
-        )
-
-
-def _parse_field_value(
-    field: Field,
-    raw_value: str,
-) -> str | int | float | None:
-    """Parse a form value and validate field-specific constraints."""
-    value = raw_value.strip()
-    if not value:
-        if field.required:
-            raise ValueError(f"請填寫「{field.label}」。")
-        return None
-
-    if field.kind == "file" and not Path(value).is_file():
-        raise ValueError(f"「{field.label}」指定的檔案不存在：\n{value}")
-    if field.kind == "save" and not Path(value).parent.is_dir():
-        raise ValueError(
-            f"「{field.label}」的輸出資料夾不存在：\n{Path(value).parent}"
-        )
-    if field.kind in {"number", "decimal"}:
-        try:
-            number = int(value) if field.kind == "number" else float(value)
-        except ValueError as exc:
-            expected = "正整數" if field.kind == "number" else "數值"
-            raise ValueError(f"「{field.label}」必須是有效的{expected}。") from exc
-
-        if not math.isfinite(number):
-            raise ValueError(f"「{field.label}」必須是有限數值。")
-        if field.minimum is not None and number < field.minimum:
-            raise ValueError(f"「{field.label}」必須大於或等於 {field.minimum:g}。")
-        if field.maximum is not None and number > field.maximum:
-            raise ValueError(f"「{field.label}」必須小於或等於 {field.maximum:g}。")
-        if field.kind == "number" and number <= 0:
-            raise ValueError(f"「{field.label}」必須大於 0。")
-        if (
-            field.key == "drawdown_refill_trigger_ratio"
-            and number <= 0
-        ):
-            raise ValueError(f"「{field.label}」必須大於 0。")
-        if field.key in {
-            "volume_chip_surge_ratio",
-            "volume_chip_volume_mild_ratio",
-        } and number <= 0:
-            raise ValueError(f"「{field.label}」必須大於 0。")
-        return number
-    if field.kind == "date":
-        try:
-            datetime.strptime(value, "%Y-%m-%d")
-        except ValueError as exc:
-            raise ValueError(
-                "日期格式無效，請以 YYYY-MM-DD 格式輸入有效日期。"
-            ) from exc
-    return value
-
-
-def _field_validation_error(field: Field, raw_value: str) -> str | None:
-    """Return a field's validation message without interrupting editing."""
-    try:
-        _parse_field_value(field, raw_value)
-    except ValueError as error:
-        return str(error)
-    return None
-
-
-FORMS = (
-    Form(
-        title="基本面報表與股票清單",
-        action="fundamentals",
-        description=(
-            "選取三份財報 CSV，一次產生完整基本面報表及依條件篩選後的股票清單。"
-        ),
-        button="產生報表並篩選",
-        fields=(
-            Field("income", "損益表 CSV"),
-            Field("balance", "資產負債表 CSV"),
-            Field("cash", "現金流量表 CSV"),
-            Field("num", "最多保留股票數", "number", default="200"),
-            Field(
-                "fundamentals_output",
-                "基本面報表輸出",
-                "save",
-                default="fundamentals_report.xlsx",
-            ),
-            Field(
-                "stock_list_output",
-                "篩選清單輸出",
-                "save",
-                default="filtered_fundamentals.xlsx",
-            ),
-        ),
-    ),
-    Form(
-        title="下載、計算與分析",
-        action="full_analysis",
-        description=(
-            "依序按下「下載」、「計算」、「分析」完成流程。各步驟會使用指定日期"
-            "對應的報表檔案，儲存在程式目前工作資料夾；VIP 清單可選填。"
-        ),
-        button="下載",
-        fields=(
-            Field(
-                "from_list",
-                "股票清單",
-                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
-            ),
-            Field("date", "資料日期 (YYYY-MM-DD)", "date", default=date.today().isoformat()),
-            Field("data_duration", "K 線回溯天數", "number", default="60"),
-            Field("calculate_duration", "技術指標回溯天數", "number", default="30"),
-            Field(
-                "rsi_short_term_range",
-                "短期 RSI 週期",
-                "number",
-                default=str(AnalysisConfig().rsi_short_term_range),
-            ),
-            Field(
-                "rsi_long_term_range",
-                "長期 RSI 週期",
-                "number",
-                default=str(AnalysisConfig().rsi_long_term_range),
-            ),
-            Field(
-                "ma_short_term_range",
-                "移動平均週期",
-                "number",
-                default=str(AnalysisConfig().ma_short_term_range),
-            ),
-            Field(
-                "vip",
-                "VIP 股票清單 (選填)",
-                required=False,
-                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
-            ),
-            Field(
-                "api_key",
-                "API 憑證 YAML",
-                filetypes=(("YAML 檔案", "*.yaml *.yml"),),
-                default=str(
-                    Path(__file__).resolve().parent.parent / API_KEY_FILENAME
-                ),
-            ),
-            Field(
-                "api_key_name",
-                "憑證區段名稱",
-                "text",
-                default=DEFAULT_API_KEY_NAME,
-            ),
-        ),
-        actions=(
-            (
-                "download_data",
-                "下載",
-                ("from_list", "date", "data_duration", "api_key", "api_key_name"),
-            ),
-            (
-                "calculate",
-                "計算",
-                (
-                    "date",
-                    "calculate_duration",
-                    "rsi_short_term_range",
-                    "rsi_long_term_range",
-                    "ma_short_term_range",
-                    "macd_fast_period",
-                    "macd_slow_period",
-                    "macd_signal_period",
-                    "macd_history_days",
-                    "volume_chip_ma_days",
-                ),
-            ),
-            (
-                "analyze",
-                "分析",
-                (
-                    "date",
-                    "vip",
-                    "drawdown_refill_trigger_ratio",
-                    "bottom_rebound_rsi_limit",
-                    "bottom_rebound_vip_rsi_limit",
-                    "bottom_rebound_bias_change_min",
-                    "bottom_rebound_price_change_min",
-                    "bottom_rebound_rsi_change_min",
-                    "top_pullback_rsi_limit",
-                    "macd_confirmation_days",
-                    "macd_opposite_signal_cooldown_days",
-                    "volume_chip_ma_days",
-                    "volume_chip_low_days",
-                    "volume_chip_low_mild_days",
-                    "volume_chip_surge_ratio",
-                    "volume_chip_volume_mild_ratio",
-                    "volume_chip_volume_high_score",
-                    "volume_chip_volume_mild_score",
-                    "volume_chip_low_high_score",
-                    "volume_chip_low_mild_score",
-                    "volume_chip_reversal_score",
-                    "volume_chip_buy_score_threshold",
-                ),
-            ),
-        ),
-    ),
-)
-
-
 class _QueueLogHandler(logging.Handler):
-    def __init__(self, messages: queue.Queue[tuple[str, str]]) -> None:
+    def __init__(self, messages: queue.Queue[tuple[str, object]]) -> None:
         super().__init__()
         self.messages = messages
 
@@ -719,7 +283,7 @@ class StockAnalyzerGUI:
             button = ttk.Button(
                 footer,
                 text=button_text,
-                command=lambda action=action_name: self._start(action),
+                command=partial(self._start, action_name),
                 style="Primary.TButton",
             )
             button.pack(side=tk.RIGHT, padx=(10, 0))
@@ -861,8 +425,8 @@ class StockAnalyzerGUI:
             for row, field in enumerate(
                 TRACKER_PARAMETER_FIELDS[tracker.NAME], start=1
             ):
-                variable = tk.StringVar(value=field.default)
-                parameter_fields[field.key] = (field, variable)
+                parameter_variable = tk.StringVar(value=field.default)
+                parameter_fields[field.key] = (field, parameter_variable)
                 field_frame = ttk.Frame(strategy_frame)
                 field_frame.grid(
                     row=row,
@@ -873,7 +437,7 @@ class StockAnalyzerGUI:
                     pady=4,
                 )
                 self._create_inline_field(
-                    field_frame, field, variable, width=16
+                    field_frame, field, parameter_variable, width=16
                 )
             if tracker is DrawdownRefill:
                 description = (
@@ -991,7 +555,7 @@ class StockAnalyzerGUI:
             f"4. 計算近 {config.increase_rate_duration} 日漲勢比率，"
             "以期間內上漲日數比例表示；此欄位寫入計算報表，但不參與買賣投票。\n"
             "5. 匯出 Fundamentals、短期／長期 RSI、BIAS、漲勢比率至計算報表；"
-            "短期 RSI 與漲勢比率僅列入報表，不參與買賣投票。\n\n"
+            "短期 RSI 用於底部反彈的 RSI 變化判斷；漲勢比率僅列入報表，不參與買賣投票。\n\n"
             "MACD 快線、慢線、訊號線週期及回溯天數可在下方策略參數中調整；"
             "預設 EMA(5)、EMA(13)、EMA(4)，計算 DIF、Signal、"
             "Histogram=(DIF−Signal)×2，並寫入計算報表。\n"
@@ -1002,7 +566,7 @@ class StockAnalyzerGUI:
             f"或符合底部反彈條件：長期 RSI ≤ "
             f"{rebound.long_rsi_restriction:g}（VIP ≤ "
             f"{vip_rebound.long_rsi_restriction:g}）、BIAS 上升、收盤價上升，"
-            f"且 RSI 變化 > {rebound.rsi_diff_restriction:g}。\n"
+            f"且短期 RSI 變化 > {rebound.rsi_diff_restriction:g}。\n"
             f"• 賣出策略：長期 RSI ≥ {pullback.long_rsi_restriction:g} 且 BIAS 下降。\n"
             "• MACD 短波段：DIF 上穿／下穿 Signal 需連續確認指定天數才買入／賣出；"
             "買入仍須符合 DIF 零軸條件。柱狀體轉弱或持有滿 20 日仍可觸發賣出。\n"
@@ -1264,7 +828,7 @@ class StockAnalyzerGUI:
 
     @staticmethod
     def _add_order_file_row(
-        parent: ttk.Frame,
+        parent: tk.Misc,
         row: int,
         label: str,
         variable: tk.StringVar,
@@ -1754,7 +1318,7 @@ class StockAnalyzerGUI:
         self._set_running(f"送出批次委託（{len(submissions)} 筆）…")
         review.submit_button.configure(state=tk.DISABLED)
         for control in review.controls:
-            control.configure(state=tk.DISABLED)
+            control.configure(state=tk.DISABLED)  # type: ignore[call-arg]
         self.messages.put(("log", f"送出批次委託：{len(submissions)} 筆"))
         threading.Thread(
             target=self._run_order_submission,
@@ -1961,11 +1525,11 @@ class StockAnalyzerGUI:
             elif kind == "error":
                 self._append_log(f"錯誤：{message}")
                 self._finish("執行失敗")
-                messagebox.showerror("執行失敗", message, parent=self.root)
+                messagebox.showerror("執行失敗", str(message), parent=self.root)
             elif kind == "success":
                 self._append_log(str(message))
                 self._finish("完成")
-                messagebox.showinfo("完成", message, parent=self.root)
+                messagebox.showinfo("完成", str(message), parent=self.root)
             elif kind == "order_setup_success":
                 if not isinstance(message, OrderSetup):
                     self._append_log("錯誤：下單連線回傳格式不正確。")
@@ -2301,9 +1865,13 @@ class StockAnalyzerGUI:
                 stretch=True,
             )
         history.grid(row=0, column=0, sticky=tk.NSEW)
-        scroll_history = lambda event: parent.master.yview_scroll(
-            int(-event.delta / 120) * 5, "units"
-        )
+
+        def scroll_history(event: tk.Event[tk.Misc]) -> None:
+            # parent.master is the scrollable canvas hosting the history panel.
+            parent.master.yview_scroll(  # type: ignore[attr-defined]
+                int(-event.delta / 120) * 5, "units"
+            )
+
         table.bind("<MouseWheel>", scroll_history)
         history.bind("<MouseWheel>", scroll_history)
         return history

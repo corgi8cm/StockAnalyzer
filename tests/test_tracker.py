@@ -541,3 +541,66 @@ def test_volume_chip_oscillation_validates_parameters() -> None:
         VolumeChipOscillationTracker(low_days=16, low_mild_days=15)
     with pytest.raises(ValueError, match="finite and non-negative"):
         VolumeChipOscillationTracker(volume_high_score=-1)
+
+
+@pytest.mark.parametrize(
+    ("previous_price", "close_price"),
+    [(float("nan"), 80), (100, float("nan"))],
+)
+def test_drawdown_refill_holds_when_prices_are_nan(
+    previous_price: float, close_price: float
+) -> None:
+    tracker = DrawdownRefill()
+    tracker.previous_buy_prices = previous_price
+    tracker.close_prices_data = close_price
+
+    assert tracker.update() is None
+    assert tracker.evaluate() is Vote.HOLD
+
+
+def test_volume_chip_oscillation_resets_low_window_after_invalid_bar() -> None:
+    tracker = VolumeChipOscillationTracker(low_days=2, low_mild_days=2)
+    tracker.update(10, 10.5, 9.5, 10, 100, 100)
+    tracker.update(10, 9.0, 9.5, 10, 100, 100)  # high below open/close
+
+    assert len(tracker.recent_closes) == 0
+    assert tracker.evaluate() is Vote.HOLD
+
+
+def test_volume_chip_oscillation_ignores_missing_volume_average() -> None:
+    tracker = VolumeChipOscillationTracker(low_days=1, low_mild_days=1)
+
+    tracker.update(9, 10.5, 9, 10, 1_000, float("nan"))
+
+    # New low (2) + green candle (1), no volume points without a valid average.
+    assert tracker.score == 3.0
+    assert tracker.evaluate() is Vote.BUY
+
+
+def test_macd_tracker_resets_cross_streak_on_invalid_session() -> None:
+    tracker = MACDTracker(confirmation_days=2, opposite_signal_cooldown_days=0)
+    tracker.update(-1, -0.5, -1, 100)
+    tracker.update(-0.4, -0.5, 0.2, 100)
+    tracker.update(float("nan"), -0.5, 0.2, 100)
+    tracker.update(-0.3, -0.5, 0.4, 100)
+
+    assert tracker.bullish_streak == 0
+    assert tracker.evaluate() is Vote.HOLD
+
+
+def test_evaluation_vote_ignores_non_vote_results(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class BrokenTracker:
+        def evaluate(self) -> str:
+            return "buy"
+
+    class BuyTracker:
+        def evaluate(self) -> Vote:
+            return Vote.BUY
+
+    vote = EvaluationVote().register([BrokenTracker(), BuyTracker()])
+
+    assert vote.evaluate() is Vote.BUY
+    assert vote.vote == {Vote.BUY: 1, Vote.SELL: 0, Vote.HOLD: 0}
+    assert "Unknown evaluation" in caplog.text

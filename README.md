@@ -5,12 +5,12 @@
 ## 功能特性
 
 - 🔓 自動登入 Shioaji API
-- 📊 批量更新股票 K 線數據
+- 📊 批量下載日 K（OHLCV）數據
 - 📈 計算 RSI（相對強弱指標）
 - 🎯 可調整 RSI、MA 及各 Tracker 的策略參數
-- ✅ 可選擇啟用 Drawdown Refill、Bottom Rebound、Top Pullback、MACD Short Swing
+- ✅ 可選擇啟用 Drawdown Refill、Bottom Rebound、Top Pullback、MACD Short Swing、Volume & Chip Oscillation
 - 📉 匯出買賣訊號圖表及交易摘要
-- 📝 結構化日誌記錄
+- 📝 結構化日誌記錄與下單稽核紀錄
 
 ## 系統要求
 
@@ -27,7 +27,7 @@
 3. 啟動虛擬環境：
    - Windows: `venv\Scripts\activate`
    - macOS/Linux: `source venv/bin/activate`
-4. 安裝依賴：
+4. 安裝依賴（版本已鎖定）：
    ```bash
    pip install -r requirements.txt
    ```
@@ -49,6 +49,8 @@
 
 MACD 的快線、慢線與訊號線 EMA 週期，以及 MACD 計算回溯天數，可在「下載、計算與分析」頁籤的「顯示策略參數」中調整；預設值為 5、13、4 與 60 日。計算回溯天數控制 MACD EMA 所使用的近期 K 線範圍，分析輸出日期仍由「技術指標回溯天數」控制；若 K 線回溯天數少於 MACD 計算回溯天數，系統會記錄警告並使用所有可用 K 線。計算時使用這些設定產生 DIF、Signal 與 Histogram=(DIF−Signal)×2，並分別寫入計算報表。MACD Short Swing Tracker 預設要求 DIF/Signal 的交叉狀態連續維持 3 個交易日才確認，並在每次訊號後預設冷卻 3 個交易日，冷卻期間不累積相反方向交叉的確認天數；確認天數及反向冷卻天數都可在策略參數中調整。相同方向不會重複發訊號，直到相反方向訊號出現。確認後的 DIF 上穿 Signal 且 DIF ≤ 0，或 DIF 絕對值 ≤ 0.5／小於收盤價 1% 時買入；確認後的 DIF 下穿 Signal、柱狀體連續兩日縮減並轉負，或持有滿 20 個交易日時賣出。啟用 MACD Tracker 時，其持倉退出賣出訊號優先於一般策略投票，以免其他策略的買入票延遲離場。MACD Tracker 可在分析策略中單獨啟用或停用。
 
+「Bottom Rebound」以長期 RSI 判斷是否位於低檔（一般 ≤ 30、VIP ≤ 40），並要求 BIAS 與收盤價較前一日上升，且**短期 RSI** 較前一日的變化大於「短期 RSI 變化下限」（預設 −10）。
+
 「Volume & Chip Oscillation」策略使用下載的 OHLCV 資料，預設以總分至少 3 分作為買進門檻（滿分 5 分）：成交量高於包含當日的 20 日均量 1.5 倍得 2 分，高於 1.3 倍得 1 分；收盤達 10 日新低得 2 分，或為 13 日區間次低得 1 分；收紅 K 或有有效下影線得 1 分。各條件權重、放量倍數、低點回溯區間及買進門檻均可在策略參數中調整；新低與次低以收盤價排序判定，兩個區間都包含當日。此策略依設定只產生買進訊號，不自行產生賣出訊號；它使用價量資料，不代表直接計算法人籌碼流向。
 
 「下載、計算與分析」等可捲動頁面可將滑鼠移到內容區域（包含輸入欄位或按鈕上）後使用滾輪上下瀏覽。
@@ -61,15 +63,20 @@ python main.py
 
 股票資料下載需要有效的 Shioaji API 憑證。GUI 可選取 API YAML 檔案及憑證區段名稱（預設為 `SecondKey`，可依 YAML 內容調整）。
 
-下單頁預設使用 Shioaji 模擬模式。正式模式需提供 CA 憑證檔、憑證密碼及身分證字號；CA 密碼僅在本次登入期間使用，不會寫入設定檔。登入後須選擇證券帳戶，每筆委託均需確認；整股數量以張為單位，盤中零股以股為單位。請在送出前再次核對模式、帳戶、價格及數量。
+下載時優先使用 Shioaji `daily_quotes`：每個交易日一次請求即可取得所有股票的日 OHLCV。若 `daily_quotes` 回傳的交易日不到要求天數的一半（例如 API 無法提供較舊日期），會自動改為逐檔下載 1 分 K 並彙整為日 K（開盤取第一根、最高／最低取極值、收盤取最後一根、成交量加總）。股票清單中的代號會自動補回前導零（Excel 常把 `0050` 存成 `50`）。
 
-### 執行測試
+下單頁預設使用 Shioaji 模擬模式。正式模式需提供 CA 憑證檔、憑證密碼及身分證字號；CA 密碼僅在本次登入期間使用，不會寫入設定檔。登入後須選擇證券帳戶，每筆委託均需確認；整股數量以張為單位，盤中零股以股為單位。委託價若超出商品合約當日漲跌停範圍會被拒絕、不會送出。每筆委託嘗試與結果（rejected／requested／submitted／failed）都會附加記錄到專案根目錄的 `order_audit.jsonl`；若無法寫入稽核紀錄，委託不會送出。請在送出前再次核對模式、帳戶、價格及數量。
 
-安裝依賴並執行 pytest：
+### 開發與測試
+
+安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（90%，`src/gui.py` 的 Tkinter 視窗程式不計入）：
 ```bash
-pip install -r requirements.txt
-python -m pytest
+pip install -r requirements-dev.txt
+python -m ruff check .
+python -m mypy
+python -m pytest --cov=src --cov=main
 ```
+GitHub Actions（`.github/workflows/ci.yml`）會在 push 與 pull request 時於 Windows、Python 3.10／3.13 執行相同檢查。
 
 ### 程式流程
 
@@ -82,19 +89,26 @@ python -m pytest
 
 ```
 StockAnalyzer/
-├── main.py                 # 工作流程組裝與 GUI 啟動入口
+├── main.py                 # 日誌設定與 GUI 啟動入口
 ├── logging_config.json     # 日誌設定
-├── requirements.txt        # 執行與測試依賴
+├── pyproject.toml          # pytest、coverage、ruff、mypy 設定
+├── requirements.txt        # 執行依賴（鎖定版本）
+├── requirements-dev.txt    # 開發／測試依賴
 ├── tests/                  # 單元與流程回歸測試
 └── src/
+    ├── analysis.py         # 逐股策略評估與分析結果報表
     ├── api.py              # 憑證載入與 Shioaji 生命週期
-    ├── data_processor.py   # CSV、日期及股票清單工具
-    ├── gui.py              # Tkinter 介面與輸入驗證
+    ├── data_processor.py   # CSV、日期、股票代號及股票清單工具
+    ├── gui.py              # Tkinter 視窗
+    ├── gui_forms.py        # GUI 表單欄位定義與輸入驗證
     ├── models.py           # 設定與資料模型
-    ├── parser.py           # RSI、MA、BIAS、量能與漲勢分析
+    ├── parser.py           # RSI、MA、BIAS、MACD、量能與漲勢（向量化計算）
     ├── report_generator.py # Excel 報表建構
-    ├── retriever.py        # K 線下載與價格快取
-    └── tracker.py          # 買賣策略與投票
+    ├── retriever.py        # 日 K 下載與價格快取
+    ├── signal_report.py    # 訊號整理、交易摘要與 HTML 圖表
+    ├── tracker.py          # 買賣策略與投票
+    ├── trading.py          # 下單建議、漲跌停檢查與稽核紀錄
+    └── workflow.py         # 下載／計算／分析流程與 GUI handler
 ```
 
 ## 輸出日誌
@@ -117,14 +131,16 @@ StockAnalyzer/
 - 建議在市場交易時間外執行此程式
 - API 回應中的中文訊息使用 UTF-8 編碼
 - `api_key.yaml` 包含敏感資訊，請勿提交到版本控制
-- 歷史收盤價會以首次取得的值保存在 `.stock_close_cache.sqlite3`，避免 API 回補或修訂歷史 K 線時改變既有分析結果；首次建立快取時會先匯入目錄中既有的 `*_stock_data.xlsx` 報表。刪除此快取會重新建立價格基準。
+- 歷史收盤價會以首次取得的值保存在 `.stock_close_cache.sqlite3`，避免 API 回補或修訂歷史 K 線時改變既有分析結果；首次建立快取時會先匯入目錄中既有的 `*_stock_data.xlsx` 報表。當日收盤價要到 14:30 之後才會寫入快取，避免盤中執行時把盤中價格當成收盤價。刪除此快取會重新建立價格基準。
 
 ## 依賴套件
 
 - shioaji - 臺灣股票 API
 - pyyaml - YAML 配置檔案解析
 - tqdm - 進度條顯示
-- pandas - 資料分析（如適用）
+- pandas、numpy - 資料分析與指標計算
+- openpyxl - Excel 讀寫
+- requests - 股票清單下載
 
 ## 常見問題
 

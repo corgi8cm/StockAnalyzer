@@ -1,0 +1,350 @@
+"""Form definitions and input validation for the desktop GUI."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+
+import pandas as pd
+
+from src.constants import (
+    API_KEY_FILENAME,
+    DEFAULT_API_KEY_NAME,
+    SHEET_BUY_SIGNALS,
+    SHEET_SELL_SIGNALS,
+)
+from src.models import AnalysisConfig, TradeSignal
+from src.tracker import (
+    BottomRebound,
+    DrawdownRefill,
+    MACDTracker,
+    TopPullback,
+    VolumeChipOscillationTracker,
+)
+
+TRACKERS = (
+    DrawdownRefill,
+    BottomRebound,
+    TopPullback,
+    MACDTracker,
+    VolumeChipOscillationTracker,
+)
+
+
+@dataclass(frozen=True)
+class Field:
+    key: str
+    label: str
+    kind: str = "file"
+    required: bool = True
+    default: str = ""
+    filetypes: tuple[tuple[str, str], ...] = (("所有檔案", "*.*"),)
+    minimum: float | None = None
+    maximum: float | None = None
+
+
+@dataclass(frozen=True)
+class Form:
+    title: str
+    action: str
+    description: str
+    button: str
+    fields: tuple[Field, ...]
+    actions: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+
+
+_DEFAULT_CONFIG = AnalysisConfig()
+
+
+def _config_field(
+    key: str,
+    label: str,
+    kind: str = "number",
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> Field:
+    """Return a field whose default comes from ``AnalysisConfig``."""
+    return Field(
+        key,
+        label,
+        kind,
+        default=str(getattr(_DEFAULT_CONFIG, key)),
+        minimum=minimum,
+        maximum=maximum,
+    )
+
+
+TRACKER_PARAMETER_FIELDS = {
+    DrawdownRefill.NAME: (
+        _config_field(
+            "drawdown_refill_trigger_ratio",
+            "拉回觸發比例（0.9 = 90%）",
+            "decimal",
+            minimum=0.0,
+            maximum=1.0,
+        ),
+    ),
+    BottomRebound.NAME: (
+        _config_field(
+            "bottom_rebound_rsi_limit",
+            "一般長期 RSI 上限",
+            "decimal",
+            minimum=0.0,
+            maximum=100.0,
+        ),
+        _config_field(
+            "bottom_rebound_vip_rsi_limit",
+            "VIP 長期 RSI 上限",
+            "decimal",
+            minimum=0.0,
+            maximum=100.0,
+        ),
+        _config_field("bottom_rebound_bias_change_min", "BIAS 變化下限", "decimal"),
+        _config_field("bottom_rebound_price_change_min", "收盤價變化下限", "decimal"),
+        _config_field("bottom_rebound_rsi_change_min", "短期 RSI 變化下限", "decimal"),
+    ),
+    TopPullback.NAME: (
+        _config_field(
+            "top_pullback_rsi_limit",
+            "長期 RSI 賣出門檻",
+            "decimal",
+            minimum=0.0,
+            maximum=100.0,
+        ),
+    ),
+    MACDTracker.NAME: (
+        _config_field("macd_fast_period", "MACD 快線 EMA 週期"),
+        _config_field("macd_slow_period", "MACD 慢線 EMA 週期"),
+        _config_field("macd_signal_period", "MACD 訊號線 EMA 週期"),
+        _config_field("macd_history_days", "MACD 計算回溯天數"),
+        _config_field("macd_confirmation_days", "MACD 交叉連續確認天數"),
+        _config_field(
+            "macd_opposite_signal_cooldown_days", "MACD 訊號後反向冷卻天數"
+        ),
+    ),
+    VolumeChipOscillationTracker.NAME: (
+        _config_field("volume_chip_ma_days", "成交量均線週期"),
+        _config_field("volume_chip_low_days", "近期低點回溯天數"),
+        _config_field("volume_chip_low_mild_days", "次低回溯天數"),
+        _config_field(
+            "volume_chip_surge_ratio", "成交量放大倍數", "decimal", minimum=0.000001
+        ),
+        _config_field(
+            "volume_chip_volume_mild_ratio", "一般放量倍數", "decimal", minimum=0.000001
+        ),
+        _config_field("volume_chip_volume_high_score", "大量能分數", "decimal", minimum=0.0),
+        _config_field("volume_chip_volume_mild_score", "一般量能分數", "decimal", minimum=0.0),
+        _config_field("volume_chip_low_high_score", "創近期新低分數", "decimal", minimum=0.0),
+        _config_field("volume_chip_low_mild_score", "近期次低分數", "decimal", minimum=0.0),
+        _config_field("volume_chip_reversal_score", "K 線反轉型態分數", "decimal", minimum=0.0),
+        _config_field(
+            "volume_chip_buy_score_threshold", "買進總分門檻", "decimal", minimum=0.0
+        ),
+    ),
+}
+
+# Strategy parameters consumed while calculating indicators; every other
+# tracker parameter (plus the volume-average period) is used by analysis.
+CALCULATION_PARAMETER_KEYS = (
+    "macd_fast_period",
+    "macd_slow_period",
+    "macd_signal_period",
+    "macd_history_days",
+    "volume_chip_ma_days",
+)
+ANALYSIS_PARAMETER_KEYS = tuple(
+    field.key
+    for fields in TRACKER_PARAMETER_FIELDS.values()
+    for field in fields
+    if field.key not in CALCULATION_PARAMETER_KEYS[:-1]
+)
+
+
+def _write_trade_history_report(
+    path: Path,
+    signals: list[TradeSignal],
+) -> None:
+    """Write loaded buy and sell signals to separate Excel worksheets."""
+    columns = [
+        "訊號日期",
+        "股票代碼",
+        "股票名稱",
+        "訊號",
+        "當日收盤價",
+        "相對最新收盤漲跌幅",
+    ]
+    records = [
+        {
+            "訊號日期": signal.signal_date,
+            "股票代碼": signal.code,
+            "股票名稱": signal.name,
+            "訊號": signal.signal,
+            "當日收盤價": signal.close_price,
+            "相對最新收盤漲跌幅": signal.change_percent,
+        }
+        for signal in signals
+    ]
+    report = pd.DataFrame(records, columns=columns)
+    with pd.ExcelWriter(path) as writer:
+        report.loc[report["訊號"] == "BUY"].to_excel(
+            writer, sheet_name=SHEET_BUY_SIGNALS, index=False
+        )
+        report.loc[report["訊號"] == "SELL"].to_excel(
+            writer, sheet_name=SHEET_SELL_SIGNALS, index=False
+        )
+
+
+def _parse_field_value(
+    field: Field,
+    raw_value: str,
+) -> str | int | float | None:
+    """Parse a form value and validate field-specific constraints."""
+    value = raw_value.strip()
+    if not value:
+        if field.required:
+            raise ValueError(f"請填寫「{field.label}」。")
+        return None
+
+    if field.kind == "file" and not Path(value).is_file():
+        raise ValueError(f"「{field.label}」指定的檔案不存在：\n{value}")
+    if field.kind == "save" and not Path(value).parent.is_dir():
+        raise ValueError(
+            f"「{field.label}」的輸出資料夾不存在：\n{Path(value).parent}"
+        )
+    if field.kind in {"number", "decimal"}:
+        try:
+            number = int(value) if field.kind == "number" else float(value)
+        except ValueError as exc:
+            expected = "正整數" if field.kind == "number" else "數值"
+            raise ValueError(f"「{field.label}」必須是有效的{expected}。") from exc
+
+        if not math.isfinite(number):
+            raise ValueError(f"「{field.label}」必須是有限數值。")
+        if field.minimum is not None and number < field.minimum:
+            raise ValueError(f"「{field.label}」必須大於或等於 {field.minimum:g}。")
+        if field.maximum is not None and number > field.maximum:
+            raise ValueError(f"「{field.label}」必須小於或等於 {field.maximum:g}。")
+        if field.kind == "number" and number <= 0:
+            raise ValueError(f"「{field.label}」必須大於 0。")
+        if (
+            field.key == "drawdown_refill_trigger_ratio"
+            and number <= 0
+        ):
+            raise ValueError(f"「{field.label}」必須大於 0。")
+        if field.key in {
+            "volume_chip_surge_ratio",
+            "volume_chip_volume_mild_ratio",
+        } and number <= 0:
+            raise ValueError(f"「{field.label}」必須大於 0。")
+        return number
+    if field.kind == "date":
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError(
+                "日期格式無效，請以 YYYY-MM-DD 格式輸入有效日期。"
+            ) from exc
+    return value
+
+
+def _field_validation_error(field: Field, raw_value: str) -> str | None:
+    """Return a field's validation message without interrupting editing."""
+    try:
+        _parse_field_value(field, raw_value)
+    except ValueError as error:
+        return str(error)
+    return None
+
+
+FORMS = (
+    Form(
+        title="基本面報表與股票清單",
+        action="fundamentals",
+        description=(
+            "選取三份財報 CSV，一次產生完整基本面報表及依條件篩選後的股票清單。"
+        ),
+        button="產生報表並篩選",
+        fields=(
+            Field("income", "損益表 CSV"),
+            Field("balance", "資產負債表 CSV"),
+            Field("cash", "現金流量表 CSV"),
+            Field("num", "最多保留股票數", "number", default="200"),
+            Field(
+                "fundamentals_output",
+                "基本面報表輸出",
+                "save",
+                default="fundamentals_report.xlsx",
+            ),
+            Field(
+                "stock_list_output",
+                "篩選清單輸出",
+                "save",
+                default="filtered_fundamentals.xlsx",
+            ),
+        ),
+    ),
+    Form(
+        title="下載、計算與分析",
+        action="full_analysis",
+        description=(
+            "依序按下「下載」、「計算」、「分析」完成流程。各步驟會使用指定日期"
+            "對應的報表檔案，儲存在程式目前工作資料夾；VIP 清單可選填。"
+        ),
+        button="下載",
+        fields=(
+            Field(
+                "from_list",
+                "股票清單",
+                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
+            ),
+            Field("date", "資料日期 (YYYY-MM-DD)", "date", default=date.today().isoformat()),
+            Field("data_duration", "K 線回溯天數", "number", default="60"),
+            Field("calculate_duration", "技術指標回溯天數", "number", default="30"),
+            _config_field("rsi_short_term_range", "短期 RSI 週期"),
+            _config_field("rsi_long_term_range", "長期 RSI 週期"),
+            _config_field("ma_short_term_range", "移動平均週期"),
+            Field(
+                "vip",
+                "VIP 股票清單 (選填)",
+                required=False,
+                filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
+            ),
+            Field(
+                "api_key",
+                "API 憑證 YAML",
+                filetypes=(("YAML 檔案", "*.yaml *.yml"),),
+                default=str(
+                    Path(__file__).resolve().parent.parent / API_KEY_FILENAME
+                ),
+            ),
+            Field(
+                "api_key_name",
+                "憑證區段名稱",
+                "text",
+                default=DEFAULT_API_KEY_NAME,
+            ),
+        ),
+        actions=(
+            (
+                "download_data",
+                "下載",
+                ("from_list", "date", "data_duration", "api_key", "api_key_name"),
+            ),
+            (
+                "calculate",
+                "計算",
+                (
+                    "date",
+                    "calculate_duration",
+                    "rsi_short_term_range",
+                    "rsi_long_term_range",
+                    "ma_short_term_range",
+                    *CALCULATION_PARAMETER_KEYS,
+                ),
+            ),
+            ("analyze", "分析", ("date", "vip", *ANALYSIS_PARAMETER_KEYS)),
+        ),
+    ),
+)

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -15,6 +16,10 @@ from src.trading import (
     submit_stock_limit_order,
 )
 
+
+def _enum(name: str) -> object:
+    """Return an order enum class from whichever module this Shioaji provides."""
+    return getattr(sj, name, None) or getattr(sj_constant, name)
 
 def test_build_order_recommendations_uses_min_buy_and_max_sell_prices() -> None:
     signals = [
@@ -158,17 +163,17 @@ def test_submit_stock_limit_order_uses_selected_account_and_rod(
 
     assert response is result
     api.Order.assert_called_once_with(
-        action=sj.Action.Buy,
+        action=_enum("Action").Buy,
         price=100.5,
         quantity=3,
-        price_type=sj.StockPriceType.LMT,
-        order_type=sj.OrderType.ROD,
+        price_type=_enum("StockPriceType").LMT,
+        order_type=_enum("OrderType").ROD,
         order_lot=(
-            sj.StockOrderLot.Common
+            _enum("StockOrderLot").Common
             if order_lot == "Common"
-            else sj.StockOrderLot.IntradayOdd
+            else _enum("StockOrderLot").IntradayOdd
         ),
-        order_cond=sj.StockOrderCond.Cash,
+        order_cond=_enum("StockOrderCond").Cash,
         account=account,
     )
     api.place_order.assert_called_once_with(contract, order)
@@ -184,7 +189,8 @@ def test_submit_stock_limit_order_falls_back_to_legacy_constants(
         "StockOrderLot",
         "StockOrderCond",
     ):
-        monkeypatch.delattr(sj, enum_name)
+        monkeypatch.delattr(sj, enum_name, raising=False)
+        monkeypatch.delattr(sj_constant, enum_name, raising=False)
 
     account = SimpleNamespace(
         account_type=SimpleNamespace(name="Stock", value="S")
@@ -229,7 +235,8 @@ def test_submit_stock_limit_order_falls_back_to_legacy_constants(
 def test_submit_intraday_odd_order_supports_alternate_legacy_constant_name(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.delattr(sj, "StockOrderLot")
+    monkeypatch.delattr(sj, "StockOrderLot", raising=False)
+    monkeypatch.delattr(sj_constant, "StockOrderLot", raising=False)
     monkeypatch.delattr(sj_constant, "STOCK_ORDER_LOT_INTRADAYODD", raising=False)
     monkeypatch.setattr(
         sj_constant,
@@ -265,13 +272,13 @@ def test_submit_intraday_odd_order_supports_alternate_legacy_constant_name(
 
     assert result == "submitted"
     api.Order.assert_called_once_with(
-        action=sj.Action.Buy,
+        action=_enum("Action").Buy,
         price=100.5,
         quantity=1,
-        price_type=sj.StockPriceType.LMT,
-        order_type=sj.OrderType.ROD,
+        price_type=_enum("StockPriceType").LMT,
+        order_type=_enum("OrderType").ROD,
         order_lot="IntradayOdd",
-        order_cond=sj.StockOrderCond.Cash,
+        order_cond=_enum("StockOrderCond").Cash,
         account=account,
     )
     api.place_order.assert_called_once_with(contract, order)
@@ -315,3 +322,165 @@ def test_account_filter_supports_account_type_value_without_name() -> None:
 
     assert _is_stock_account(stock_account)
     assert not _is_stock_account(future_account)
+
+
+def _order_session(contract: object, place_order: Mock | None = None) -> tuple[OrderSession, object]:
+    account = SimpleNamespace(
+        account_type=SimpleNamespace(name="Stock", value="S"),
+        broker_id="9A95",
+        account_id="1234567",
+    )
+    api = SimpleNamespace(
+        Contracts=SimpleNamespace(Stocks={"2330": contract}),
+        Order=Mock(return_value="order"),
+        place_order=place_order or Mock(return_value="trade"),
+    )
+    return (
+        OrderSession(api_manager=Mock(), api=api, accounts=[account], simulation=True),
+        account,
+    )
+
+
+def _audit_records(path: Path) -> list[dict[str, object]]:
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize("price", [90.0, 100.0, 110.0])
+def test_submit_order_accepts_prices_within_daily_limits(price: float) -> None:
+    contract = SimpleNamespace(limit_down=90.0, limit_up=110.0)
+    session, account = _order_session(contract)
+
+    submit_stock_limit_order(
+        session, account, OrderRecommendation("2330", "TSMC", "BUY", price, 1), 1, "Common"
+    )
+
+    session.api.place_order.assert_called_once()
+
+
+@pytest.mark.parametrize("price", [89.9, 110.5])
+def test_submit_order_rejects_prices_outside_daily_limits(
+    price: float,
+    _isolate_order_audit_log: Path,
+) -> None:
+    contract = SimpleNamespace(limit_down=90.0, limit_up=110.0)
+    session, account = _order_session(contract)
+
+    with pytest.raises(ValueError, match="超出 2330 今日漲跌停範圍 90～110"):
+        submit_stock_limit_order(
+            session,
+            account,
+            OrderRecommendation("2330", "TSMC", "SELL", price, 1),
+            1,
+            "Common",
+        )
+
+    session.api.place_order.assert_not_called()
+    (record,) = _audit_records(_isolate_order_audit_log)
+    assert record["event"] == "rejected"
+    assert record["price"] == price
+    assert "漲跌停" in record["error"]
+
+
+@pytest.mark.parametrize(
+    "contract",
+    [object(), SimpleNamespace(limit_down=0, limit_up=0), SimpleNamespace(limit_down=None, limit_up=None)],
+    ids=["no-limits", "zero-limits", "none-limits"],
+)
+def test_submit_order_skips_limit_check_without_valid_limits(contract: object) -> None:
+    session, account = _order_session(contract)
+
+    submit_stock_limit_order(
+        session, account, OrderRecommendation("2330", "TSMC", "BUY", 1000, 1), 1, "Common"
+    )
+
+    session.api.place_order.assert_called_once()
+
+
+def test_submit_order_rejects_unknown_contract() -> None:
+    session, account = _order_session(None)
+
+    with pytest.raises(ValueError, match="找不到股票 2330 的商品合約"):
+        submit_stock_limit_order(
+            session, account, OrderRecommendation("2330", "TSMC", "BUY", 100, 1), 1, "Common"
+        )
+
+
+def test_submit_order_audits_request_and_submission(_isolate_order_audit_log: Path) -> None:
+    trade = SimpleNamespace(
+        status=SimpleNamespace(id="abc123", status=SimpleNamespace(value="PreSubmitted"))
+    )
+    session, account = _order_session(object(), Mock(return_value=trade))
+
+    result = submit_stock_limit_order(
+        session, account, OrderRecommendation("2330", "TSMC", "BUY", 100.5, 2), 3, "IntradayOdd"
+    )
+
+    assert result is trade
+    requested, submitted = _audit_records(_isolate_order_audit_log)
+    assert requested["event"] == "requested"
+    assert submitted["event"] == "submitted"
+    assert submitted["order_id"] == "abc123"
+    assert submitted["status"] == "PreSubmitted"
+    for record in (requested, submitted):
+        assert record["code"] == "2330"
+        assert record["action"] == "BUY"
+        assert record["price"] == 100.5
+        assert record["quantity"] == 3
+        assert record["order_lot"] == "IntradayOdd"
+        assert record["simulation"] is True
+        assert record["account_id"] == "1234567"
+
+
+def test_submit_order_audits_broker_failure_and_reraises(
+    _isolate_order_audit_log: Path,
+) -> None:
+    session, account = _order_session(object(), Mock(side_effect=RuntimeError("timeout")))
+
+    with pytest.raises(RuntimeError, match="timeout"):
+        submit_stock_limit_order(
+            session, account, OrderRecommendation("2330", "TSMC", "BUY", 100, 1), 1, "Common"
+        )
+
+    events = [record["event"] for record in _audit_records(_isolate_order_audit_log)]
+    assert events == ["requested", "failed"]
+
+
+def test_submit_order_is_not_sent_when_audit_log_cannot_be_written(
+    tmp_path: Path,
+) -> None:
+    session, account = _order_session(object())
+    blocked = tmp_path / "blocked"
+    blocked.write_text("not a directory", encoding="utf-8")
+
+    with pytest.raises(OSError):
+        submit_stock_limit_order(
+            session,
+            account,
+            OrderRecommendation("2330", "TSMC", "BUY", 100, 1),
+            1,
+            "Common",
+            audit_path=blocked / "audit.jsonl",
+        )
+
+    session.api.place_order.assert_not_called()
+
+
+def test_submit_order_returns_trade_even_if_result_audit_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, account = _order_session(object())
+    writes: list[str] = []
+
+    def write(path: Path, record: dict[str, object]) -> None:
+        writes.append(str(record["event"]))
+        if record["event"] == "submitted":
+            raise OSError("disk full")
+
+    monkeypatch.setattr("src.trading._write_order_audit", write)
+
+    result = submit_stock_limit_order(
+        session, account, OrderRecommendation("2330", "TSMC", "BUY", 100, 1), 1, "Common"
+    )
+
+    assert result == "trade"
+    assert writes == ["requested", "submitted"]

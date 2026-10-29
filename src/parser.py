@@ -1,17 +1,105 @@
-"""Stock analysis parsers using Strategy Pattern."""
+"""Technical indicators computed for every stock at once.
+
+Each analyzer takes a wide frame with ``code`` and ``name`` columns followed
+by one column per trading date (oldest first) and returns a frame of the same
+shape limited to the requested history.
+"""
 
 import datetime as dt
 from collections.abc import Sequence
 
+import numpy as np
 import pandas as pd
+from numpy.lib.stride_tricks import sliding_window_view
 
 from src.retriever import Retriever
+
+_LABEL_COLUMNS = ("code", "name")
+
+
+def _date_columns(frame: pd.DataFrame) -> list[object]:
+    return [column for column in frame.columns if column not in _LABEL_COLUMNS]
+
+
+def _require_labels(frame: pd.DataFrame, indicator: str) -> None:
+    missing = set(_LABEL_COLUMNS).difference(frame.columns)
+    if missing:
+        raise ValueError(
+            f"{indicator} input is missing required columns: "
+            + ", ".join(sorted(missing))
+        )
+
+
+def _require_price_history(
+    close_prices: pd.DataFrame,
+    required_days: int,
+    indicator: str,
+) -> None:
+    """Fail clearly when there are too few date columns for an indicator."""
+    available_days = len(_date_columns(close_prices))
+    if available_days < required_days:
+        raise ValueError(
+            f"{indicator} needs {required_days} days of close prices but only "
+            f"{available_days} are available; download a longer kbar history "
+            "or shorten the indicator history."
+        )
+
+
+def _numeric_values(frame: pd.DataFrame, columns: Sequence[object]) -> np.ndarray:
+    """Return ``columns`` as a float matrix; non-numeric cells become NaN."""
+    return (
+        frame.loc[:, list(columns)]
+        .apply(pd.to_numeric, errors="coerce")
+        .to_numpy(dtype=float)
+    )
+
+
+def _window_sums(values: np.ndarray, window: int) -> np.ndarray:
+    """Exact sums of each run of ``window`` consecutive columns.
+
+    Column ``k`` of the result covers input columns ``k .. k + window - 1``;
+    any NaN in a window makes that sum NaN. Unlike a rolling sum, every window
+    is summed from scratch, so flat prices give exactly zero.
+    """
+    return sliding_window_view(values, window, axis=1).sum(axis=-1)
+
+
+def _labelled_frame(
+    source: pd.DataFrame,
+    dates: Sequence[object],
+    values: np.ndarray,
+    stringify_labels: bool = True,
+    index: pd.Index | None = None,
+) -> pd.DataFrame:
+    labels = source.loc[:, list(_LABEL_COLUMNS)]
+    if stringify_labels:
+        labels = labels.astype(str)
+    result = pd.DataFrame(values, columns=list(dates), index=source.index)
+    result = pd.concat([labels, result], axis=1)
+    if index is not None:
+        result.index = index
+    return result
+
+
+def _rsi_values(closes: np.ndarray, term_range: int) -> np.ndarray:
+    """RSI for each date with ``term_range`` prior price changes.
+
+    Column ``k`` is the RSI at close column ``k + term_range``.
+    """
+    changes = np.diff(closes, axis=1)
+    gains = _window_sums(np.where(changes > 0, changes, np.where(np.isnan(changes), np.nan, 0.0)), term_range)
+    losses = _window_sums(np.where(changes < 0, -changes, np.where(np.isnan(changes), np.nan, 0.0)), term_range)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        rsi = 100 - 100 / (1 + gains / losses)
+    rsi = np.where(losses == 0, np.where(gains > 0, 100.0, 0.0), rsi)
+    # Keep NaN windows NaN (the comparisons above are False for NaN).
+    return np.round(np.where(np.isnan(gains), np.nan, rsi), 2)
 
 
 class RSIAnalyzer:
     """
     RSI (Relative Strength Index) Analyzer.
-    
+
     Analysis Strategies:
     1. Momentum Strength Confirmation
         * RSI > 50: Bullish momentum is strong, a potential buying opportunity.
@@ -22,8 +110,11 @@ class RSIAnalyzer:
     3. Combination with Moving Averages Strategy
         * If the 50-day moving average crosses above the 200-day moving average
           (Golden Cross) + RSI > 50, it may indicate a strong uptrend.
+
+    A ``term_range``-period RSI uses ``term_range`` price changes (simple
+    averages), i.e. ``term_range + 1`` closes per date.
     """
-    
+
     def __init__(self) -> None:
         """Initialize RSI Analyzer."""
         self.close_prices: pd.DataFrame | None = None
@@ -38,108 +129,36 @@ class RSIAnalyzer:
         short_term_range: int,
         duration: int,
     ) -> tuple[pd.DataFrame, pd.DataFrame]:
-        """Update RSI analysis for all stocks and return the history as a DataFrame.
-        
-        Returns
-        -------
-        tuple[pd.DataFrame, pd.DataFrame]
-            Long and short flattened RSI history records including code and name.
-        """
+        """Return long- and short-term RSI for the last ``duration`` dates."""
         if self.close_prices is None:
             raise ValueError("Close prices must be set before building RSI.")
         if min(long_term_range, short_term_range, duration) <= 0:
             raise ValueError("RSI periods and history duration must be positive.")
+        _require_labels(self.close_prices, "RSI")
+        _require_price_history(
+            self.close_prices,
+            max(long_term_range, short_term_range) + duration,
+            "RSI",
+        )
+        return (
+            self._build_one(long_term_range, duration),
+            self._build_one(short_term_range, duration),
+        )
 
-        close_frame = self.close_prices
-        header = close_frame.columns.tolist()
-        short_rsis: list[pd.Series] = []
-        long_rsis: list[pd.Series] = []
-        for close_prices in close_frame.values:
-            short_rsis.append(
-                self.calculate_rsi(
-                    header,
-                    close_prices,
-                    short_term_range,
-                    duration,
-                )
-            )
-            long_rsis.append(
-                self.calculate_rsi(
-                    header,
-                    close_prices,
-                    long_term_range,
-                    duration,
-                )
-            )
-            
-        df_short_rsi = pd.DataFrame(short_rsis, index=close_frame.index)
-        df_long_rsi = pd.DataFrame(long_rsis, index=close_frame.index)
-        return df_long_rsi, df_short_rsi
-
-    def calculate_rsi(
-        self,
-        header: Sequence[str],
-        close_prices: Sequence[float],
-        term_range: int,
-        duration: int,
-    ) -> pd.Series:
-        """
-        Calculate RSI for a given stock and update the history.
-
-        Parameters
-        ----------
-        header : Sequence[str]
-            List of column headers corresponding to close_prices.
-        close_prices : Sequence[float]
-            List of closing prices for the stock.
-        term_range : int
-            The term range for RSI calculation (e.g., 14 days).
-        duration : int
-            The number of days to keep in the history.
-        """
-        closes = close_prices[-(term_range + duration - 1):]  # Get the last (term_range + duration) closes
-        headers = header[-duration:]  # Get the last (term_range + duration) closes
-        rsi_dict = {}
-        rsi_dict["code"] = str(close_prices[0])  # Assuming the first header is the stock code
-        rsi_dict["name"] = str(close_prices[1])  # Assuming the first header is the stock code
-        for i in range(duration):
-            window = closes[i:term_range + i]
-            rsi_value = self._compute_rsi(window)
-            date_str = headers[i]  # Corresponding date for the RSI value
-            rsi_dict[date_str] = rsi_value
-        rsi_series = pd.Series(rsi_dict)
-        return rsi_series
+    def _build_one(self, term_range: int, duration: int) -> pd.DataFrame:
+        assert self.close_prices is not None
+        dates = _date_columns(self.close_prices)
+        closes = _numeric_values(self.close_prices, dates)
+        rsi = _rsi_values(closes, term_range)
+        return _labelled_frame(self.close_prices, dates[-duration:], rsi[:, -duration:])
 
     @staticmethod
     def _compute_rsi(closes: Sequence[float]) -> float:
-        """Compute RSI from a list of closing prices.
-        
-        Parameters
-        ----------
-        closes : Sequence[float]
-            List of closing prices.
-            
-        Returns
-        -------
-        float
-            RSI value (0-100).
-        """
+        """RSI (0-100) of one window, using every change in ``closes``."""
         if len(closes) < 2:
             return 0.0
-        
-        changes = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
-        gains = sum(max(c, 0) for c in changes)
-        losses = abs(sum(min(c, 0) for c in changes))
-        
-        avg_gain = gains / (len(changes) - 1) if len(changes) > 1 else 0
-        avg_loss = losses / (len(changes) - 1) if len(changes) > 1 else 0
-        
-        if avg_loss == 0:
-            return 100.0 if avg_gain > 0 else 0.0
-        
-        rs = avg_gain / avg_loss
-        rsi = 100 - (100 / (1 + rs))
-        return round(rsi, 2)
+        values = np.asarray([closes], dtype=float)
+        return float(_rsi_values(values, len(closes) - 1)[0, -1])
 
 
 class MACDAnalyzer:
@@ -163,6 +182,10 @@ class MACDAnalyzer:
         signal_period: int = SIGNAL_PERIOD,
         calculation_days: int = 60,
     ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Return DIF, Signal and Histogram=(DIF-Signal)*2 for the last dates.
+
+        EMAs start from the most recent ``calculation_days`` closes.
+        """
         if self.close_prices is None:
             raise ValueError("Close prices must be set before building MACD.")
         if history_days <= 0:
@@ -171,59 +194,44 @@ class MACDAnalyzer:
             raise ValueError("MACD periods and calculation duration must be positive.")
         if fast_period >= slow_period:
             raise ValueError("MACD fast period must be shorter than slow period.")
-        required_columns = {"code", "name"}
-        missing_columns = required_columns.difference(self.close_prices.columns)
+        missing_columns = set(_LABEL_COLUMNS).difference(self.close_prices.columns)
         if missing_columns:
             raise ValueError(
                 "Close prices are missing required columns: "
                 + ", ".join(sorted(missing_columns))
             )
-        date_columns = [
-            column
-            for column in self.close_prices.columns
-            if column not in required_columns
-        ]
+        date_columns = _date_columns(self.close_prices)
         if not date_columns:
             raise ValueError("Close prices contain no date columns for MACD.")
 
         selected_dates = date_columns[-history_days:]
         calculation_dates = date_columns[-min(len(date_columns), calculation_days):]
-        records: list[list[list[object]]] = [[], [], []]
-        for _, row in self.close_prices.iterrows():
-            closes = pd.to_numeric(
-                row[calculation_dates], errors="coerce"
-            ).astype(float)
-            fast_ema = closes.ewm(
-                span=fast_period, adjust=False
-            ).mean()
-            slow_ema = closes.ewm(
-                span=slow_period, adjust=False
-            ).mean()
-            dif = fast_ema - slow_ema
-            signal = dif.ewm(
-                span=signal_period, adjust=False
-            ).mean()
-            histogram = (dif - signal) * 2
-            for output, values in zip(
-                records, (dif, signal, histogram)
-            ):
-                output.append(
-                    [row["code"], row["name"], *values[selected_dates].tolist()]
-                )
-
-        columns = ["code", "name", *selected_dates]
-        return (
-            pd.DataFrame(records[0], columns=columns),
-            pd.DataFrame(records[1], columns=columns),
-            pd.DataFrame(records[2], columns=columns),
+        # Transpose so each stock is a column and EMAs run along the dates.
+        closes = pd.DataFrame(
+            _numeric_values(self.close_prices, calculation_dates).T,
+            index=calculation_dates,
+        )
+        fast_ema = closes.ewm(span=fast_period, adjust=False).mean()
+        slow_ema = closes.ewm(span=slow_period, adjust=False).mean()
+        dif = fast_ema - slow_ema
+        signal = dif.ewm(span=signal_period, adjust=False).mean()
+        histogram = (dif - signal) * 2
+        index = pd.RangeIndex(len(self.close_prices))
+        return tuple(  # type: ignore[return-value]
+            _labelled_frame(
+                self.close_prices,
+                selected_dates,
+                values.loc[selected_dates].to_numpy().T,
+                stringify_labels=False,
+                index=index,
+            )
+            for values in (dif, signal, histogram)
         )
 
 
 class MovingAverageAnalyzer:
-    """
-    Moving Average Analyzer.
-    """
-    
+    """Simple moving average of close prices."""
+
     def __init__(self) -> None:
         """Initialize Moving Average Analyzer."""
         self.close_prices: pd.DataFrame | None = None
@@ -237,77 +245,21 @@ class MovingAverageAnalyzer:
         window_days: int,
         history_days: int = 14,
     ) -> pd.DataFrame:
-        """Calculate moving averages for all stocks and return the history as a DataFrame.
-        
-        Parameters
-        ----------
-        window_days : int
-            The window size for moving average calculation (e.g., 5 days).
-        history_days : int, optional
-            The number of days to keep in the history, by default 14.
-            
-        Returns
-        -------
-        pd.DataFrame
-            DataFrame of moving averages, indexed by stock code, with dates as columns.
-        """
+        """Return ``window_days`` averages for the last ``history_days`` dates."""
         if self.close_prices is None:
             raise ValueError("Close prices must be set before building averages.")
         if window_days <= 0 or history_days <= 0:
             raise ValueError("Moving-average periods must be positive.")
-
-        close_frame = self.close_prices
-        header = close_frame.columns.tolist()
-        ma_data: list[pd.Series] = []
-        for close_prices in close_frame.values:
-            ma_series = self.calculate_moving_average(
-                header,
-                close_prices,
-                window_days,
-                history_days,
-            )
-            ma_data.append(ma_series)
-        
-        df_ma = pd.DataFrame(ma_data, index=close_frame.index)
-        return df_ma
-    
-    def calculate_moving_average(
-        self,
-        header: Sequence[str],
-        close_prices: Sequence[float],
-        window_days: int,
-        history_days: int = 14
-    ) -> pd.Series:
-        """Calculate moving average for a single stock.
-        
-        Parameters
-        ----------
-        header : Sequence[str]
-            Column names for the DataFrame.
-        close_prices : Sequence[float]
-            List of closing prices.
-        window_days : int
-            The window size for moving average calculation.
-        history_days : int, optional
-            The number of days to keep in the history, by default 14.
-            
-        Returns
-        -------
-        pd.Series
-            Series of moving averages, indexed by date.
-        """
-        closes = close_prices[-(window_days + history_days - 1):]  # Get the last (window_days + history_days) closes
-        headers = header[-history_days:]  # Get the last (window_days + history_days) closes
-        ma_dict = {}
-        ma_dict["code"] = str(close_prices[0])  # Assuming the first header is the stock code
-        ma_dict["name"] = str(close_prices[1])  # Assuming the first header is the stock name
-        for i in range(history_days):
-            window = closes[i:window_days + i]
-            ma_value = sum(window) / len(window)
-            date_str = headers[i]  # Corresponding date for the MA value
-            ma_dict[date_str] = ma_value
-        ma_series = pd.Series(ma_dict)
-        return ma_series
+        _require_labels(self.close_prices, "Moving average")
+        _require_price_history(
+            self.close_prices, window_days + history_days - 1, "moving average"
+        )
+        dates = _date_columns(self.close_prices)
+        closes = _numeric_values(self.close_prices, dates)
+        averages = _window_sums(closes, window_days) / window_days
+        return _labelled_frame(
+            self.close_prices, dates[-history_days:], averages[:, -history_days:]
+        )
 
 
 class VolumeMovingAverageAnalyzer:
@@ -321,44 +273,35 @@ class VolumeMovingAverageAnalyzer:
         return self
 
     def build(self, window_days: int, history_days: int) -> pd.DataFrame:
+        """Return ``window_days`` volume averages; incomplete windows are NaN."""
         if self.volume is None:
             raise ValueError("Volume data must be set before building averages.")
         if window_days <= 0 or history_days <= 0:
             raise ValueError("Volume moving-average periods must be positive.")
-        if not {"code", "name"}.issubset(self.volume.columns):
+        if not set(_LABEL_COLUMNS).issubset(self.volume.columns):
             raise ValueError("Volume data must contain code and name columns.")
 
-        date_columns = [
-            column for column in self.volume.columns
-            if column not in {"code", "name"}
-        ]
+        date_columns = _date_columns(self.volume)
         if not date_columns:
             raise ValueError("Volume data contains no date columns.")
 
         output_dates = date_columns[-history_days:]
-        records: list[dict[str, object]] = []
-        for _, row in self.volume.iterrows():
-            volumes = pd.to_numeric(
-                row[date_columns], errors="coerce"
-            )
-            averages = volumes.rolling(
-                window=window_days,
-                min_periods=window_days,
-            ).mean()
-            record: dict[str, object] = {
-                "code": row["code"],
-                "name": row["name"],
-            }
-            record.update(averages.loc[output_dates].to_dict())
-            records.append(record)
-        return pd.DataFrame(
-            records, columns=["code", "name", *output_dates]
+        volumes = pd.DataFrame(
+            _numeric_values(self.volume, date_columns).T, index=date_columns
+        )
+        averages = volumes.rolling(window=window_days, min_periods=window_days).mean()
+        return _labelled_frame(
+            self.volume,
+            output_dates,
+            averages.loc[output_dates].to_numpy().T,
+            stringify_labels=False,
+            index=pd.RangeIndex(len(self.volume)),
         )
 
 
 class BiasAnalyzer:
-    """BIAS (Bias Ratio) Analyzer."""
-    
+    """BIAS: percentage deviation of the close from its moving average."""
+
     def __init__(self) -> None:
         """Initialize BIAS Analyzer."""
         self.close_prices: pd.DataFrame | None = None
@@ -375,13 +318,7 @@ class BiasAnalyzer:
         return self
 
     def build(self) -> pd.DataFrame:
-        """Calculate BIAS ratios for all stocks and return the history as a DataFrame.
-        
-        Returns
-        -------
-        pd.DataFrame
-            DataFrame of BIAS ratios, indexed by stock code, with dates as columns.
-        """
+        """Return ``(close - average) / average * 100`` (0 where average is 0)."""
         if self.close_prices is None or self.day_avg is None:
             raise ValueError("Close prices and day averages must be set before building BIAS ratios.")
         close_frame = self.close_prices
@@ -393,58 +330,18 @@ class BiasAnalyzer:
                 "Day-average columns must be present in close-price columns."
             )
 
-        bias_data: list[pd.Series] = []
-        aligned_close_frame = close_frame.loc[:, average_frame.columns]
-        header = aligned_close_frame.columns.tolist()
-        for close_prices, day_avg in zip(
-            aligned_close_frame.values, average_frame.values
-        ):
-            bias_series = self.calculate_bias_ratio(close_prices, day_avg, header)
-            bias_data.append(bias_series)
-        
-        df_bias = pd.DataFrame(bias_data, index=close_frame.index)
-        return df_bias
-    
-    def calculate_bias_ratio(
-        self,
-        close_prices: Sequence[float],
-        day_avg: Sequence[float],
-        header: Sequence[str],
-    ) -> pd.Series:
-        """Calculate BIAS ratio for a single stock.
-        
-        Parameters
-        ----------
-        close_prices : Sequence[float]
-            List of closing prices.
-        day_avg : Sequence[float]
-            List of daily averages.
-        header : Sequence[str]
-            Column names for the DataFrame.
-
-        Returns
-        -------
-        pd.Series
-            Series of BIAS ratios, indexed by date.
-        """
-        bias_dict = {}
-        bias_dict["code"] = str(close_prices[0])  # Assuming the first header is the stock code
-        bias_dict["name"] = str(close_prices[1])  # Assuming the first header is the stock name
-        close_prices = close_prices[-len(day_avg[2:]):]  # Align close prices with day averages
-        day_avg = day_avg[2:]  # Skip the first two elements (code and name)
-        headers = header[-len(day_avg):]  # Align headers with day averages
-        for i, (close, avg) in enumerate(zip(close_prices, day_avg)):
-            date_str = headers[i]
-            if avg == 0:
-                bias_dict[date_str] = 0
-            else:
-                bias_dict[date_str] = round((close - avg) / avg * 100, 2)
-        return pd.Series(bias_dict)
+        dates = _date_columns(average_frame)
+        closes = _numeric_values(close_frame, dates)
+        averages = _numeric_values(average_frame, dates)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            bias = np.round((closes - averages) / averages * 100, 2)
+        bias = np.where(averages == 0, 0.0, bias)
+        return _labelled_frame(close_frame, dates, bias)
 
 
 class VolumeAnalyzer:
     """Volume trend analyzer."""
-    
+
     def __init__(self, retriever: Retriever) -> None:
         """Initialize Volume Analyzer."""
         self.retriever = retriever
@@ -457,35 +354,21 @@ class VolumeAnalyzer:
         short_term_range: int,
         end_date: dt.date | None = None,
     ) -> float | None:
-        """Analyze volume trend.
-        
-        Parameters
-        ----------
-        code : str
-            Stock code.
-        long_term_range : int
-            Long-term range in days.
-        short_term_range : int
-            Short-term range in days.
-        end_date : datetime.date, optional
-            End date for retrieving volume history. Defaults to today.
-            
-        Returns
-        -------
-        float | None
-            Volume ratio or None if not available.
+        """Return the short/long average volume ratio, or ``None``.
+
+        ``end_date`` defaults to today.
         """
         end_date = end_date or dt.date.today()
         kbar = self.retriever.get_kbars(code, end_date, long_term_range)
         if kbar is None or len(kbar.Volume) < long_term_range:
             return None
-        
+
         recent_volume = sum(kbar.Volume[-short_term_range:]) / short_term_range
         historical_volume = sum(kbar.Volume[-long_term_range:]) / long_term_range
-        
+
         if historical_volume == 0:
             return None
-        
+
         ratio = recent_volume / historical_volume
         self.volume_ratios[code] = ratio
         return ratio
@@ -496,8 +379,8 @@ class VolumeAnalyzer:
 
 
 class IncreaseRateAnalyzer:
-    """Increase Rate Analyzer."""
-    
+    """Share of up-days within each ``duration``-close window."""
+
     def __init__(self) -> None:
         """Initialize Increase Rate Analyzer."""
         self.close_prices: pd.DataFrame | None = None
@@ -508,70 +391,27 @@ class IncreaseRateAnalyzer:
         return self
 
     def build(self, duration: int) -> pd.DataFrame:
-        """Calculate increase rates for all stocks and return the history as a DataFrame.
-        
-        Parameters
-        ----------
-        duration : int
-            The number of days to calculate the increase rate over.
-            
-        Returns
-        -------
-        pd.DataFrame
-            DataFrame of increase rates, indexed by stock code, with dates as columns.
+        """Return up-day counts over ``duration`` closes, divided by ``duration``.
+
+        A window of ``duration`` closes has ``duration - 1`` comparisons, so the
+        rate tops out below 100%; ``duration == 1`` yields 0.
         """
         if self.close_prices is None:
             raise ValueError("Close prices must be set before building increase rates.")
-        
         if duration <= 0:
             raise ValueError("Increase-rate duration must be positive.")
-        close_frame = self.close_prices
-        increase_rate_data: list[pd.Series] = []
-        header = close_frame.columns.tolist()
-        for close_prices in close_frame.values:
-            increase_rate_series = self.calculate_increase_rate(close_prices, header, duration)
-            increase_rate_data.append(increase_rate_series)
-        
-        df_increase_rate = pd.DataFrame(increase_rate_data, index=close_frame.index)
-        return df_increase_rate
-
-    def calculate_increase_rate(
-        self,
-        close_prices: Sequence[float],
-        header: Sequence[str],
-        duration: int
-    ) -> pd.Series:
-        """Calculate increase rate for a single stock.
-        
-        Parameters
-        ----------
-        close_prices : Sequence[float]
-            List of closing prices.
-        header : Sequence[str]
-            Column names for the DataFrame.
-        duration : int
-            The number of days to calculate the increase rate over.
-
-        Returns
-        -------
-        pd.Series
-            Series of increase rates, indexed by date.
-        """
-        increase_rate_dict = {}
-        increase_rate_dict["code"] = str(close_prices[0])  # Assuming the first header is the stock code
-        increase_rate_dict["name"] = str(close_prices[1])  # Assuming the first header is the stock name
-
-        prices_list = list(close_prices[2:])
-        for j, prices in enumerate([prices_list[i:i + duration] for i in range(len(prices_list) - duration + 1)]):
-            if len(prices) < duration:
-                continue
-            counter = 0
-            for i, p in enumerate(prices):
-                if i == 0:
-                    continue
-                if p > prices[i - 1]:
-                    counter += 1
-            increase_rate = round(counter / duration * 100, 2) if duration > 1 else 0
-            date_str = header[2 + duration + j - 1]  # Corresponding date for the increase rate value
-            increase_rate_dict[date_str] = increase_rate
-        return pd.Series(increase_rate_dict)
+        dates = _date_columns(self.close_prices)
+        output_dates = dates[duration - 1:]
+        closes = _numeric_values(self.close_prices, dates)
+        rates: np.ndarray
+        if not output_dates:
+            rates = np.empty((len(closes), 0))
+        elif duration == 1:
+            rates = np.zeros((len(closes), len(output_dates)))
+        else:
+            # NaN comparisons are False, so missing closes never count as up-days.
+            increases = (np.diff(closes, axis=1) > 0).astype(float)
+            rates = np.round(
+                _window_sums(increases, duration - 1) / duration * 100, 2
+            )
+        return _labelled_frame(self.close_prices, output_dates, rates)

@@ -1,0 +1,510 @@
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from src import analysis
+from src.models import AnalysisConfig
+
+
+def test_run_analyze_writes_excel_and_signal_chart(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    columns = ["code", "name", "2026-10-12", "2026-10-13"]
+    long_rsi = pd.DataFrame([["2330", "TSMC", 25, 25]], columns=columns)
+    short_bias = pd.DataFrame([["2330", "TSMC", 0.1, 0.2]], columns=columns)
+    close_prices = pd.DataFrame([["2330", "TSMC", 100, 101]], columns=columns)
+
+    analysis.run_analyze(
+        "2026-10-13",
+        long_rsi,
+        short_bias,
+        close_prices,
+    )
+
+    assert (tmp_path / "2026-10-13_analyze_result.xlsx").is_file()
+    chart = (tmp_path / "2026-10-13_signal_charts.html").read_text(
+        encoding="utf-8"
+    )
+    assert "2330 | TSMC" in chart
+    assert "BUY" in chart
+
+
+def test_run_analyze_aligns_input_rows_by_stock_code(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    captured: dict[str, pd.DataFrame] = {}
+    monkeypatch.setattr(
+        analysis,
+        "generate_signal_html_report",
+        lambda results, _path: captured.setdefault("results", results),
+    )
+    columns = ["code", "name", "2026-10-12"]
+    long_rsi = pd.DataFrame(
+        [["2330", "TSMC", 50], ["2317", "Hon Hai", 50]],
+        columns=columns,
+    )
+    short_bias = pd.DataFrame(
+        [["2317", "Hon Hai", 0], ["2330", "TSMC", 0]],
+        columns=columns,
+    )
+    close_prices = pd.DataFrame(
+        [["2317", "Hon Hai", 200], ["2330", "TSMC", 100]],
+        columns=columns,
+    )
+
+    analysis.run_analyze(
+        "2026-10-13",
+        long_rsi,
+        short_bias,
+        close_prices,
+        enabled_trackers=[],
+    )
+
+    result = captured["results"]
+    assert result.loc[("2330", "TSMC", "Close"), "2026-10-12"] == 100
+    assert result.loc[("2317", "Hon Hai", "Close"), "2026-10-12"] == 200
+
+
+def test_run_analyze_rejects_mismatched_input_stocks() -> None:
+    columns = ["code", "name", "2026-10-12"]
+    long_rsi = pd.DataFrame([["2330", "TSMC", 50]], columns=columns)
+    short_bias = pd.DataFrame([["2317", "Hon Hai", 0]], columns=columns)
+    close_prices = pd.DataFrame([["2330", "TSMC", 100]], columns=columns)
+
+    with pytest.raises(ValueError, match="股票代號不一致"):
+        analysis.run_analyze(
+            "2026-10-13",
+            long_rsi,
+            short_bias,
+            close_prices,
+            enabled_trackers=[],
+        )
+
+
+def test_build_stock_analysis_series_applies_vip_thresholds() -> None:
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "台積電", "2026-10-06": 35, "2026-10-07": 35}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "台積電", "2026-10-06": 0.1, "2026-10-07": 0.2}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "台積電", "2026-10-06": 100, "2026-10-07": 101}
+    )
+
+    vip_result = analysis.build_stock_analysis_series(
+        long_rsi, short_bias, close_prices, is_vip=True
+    )
+    regular_result = analysis.build_stock_analysis_series(
+        long_rsi, short_bias, close_prices, is_vip=False
+    )
+
+    assert [series.name[2] for series in vip_result] == [
+        "Evaluation",
+        "Close",
+        "Bottom Rebound",
+        "Drawdown Refill",
+        "Top Pullback",
+    ]
+    assert vip_result[0].tolist() == ["--", "buy"]
+    assert vip_result[2].tolist() == ["--", "buy"]
+    assert regular_result[0].tolist() == ["--", "--"]
+    assert regular_result[2].tolist() == ["--", "--"]
+
+
+def test_build_stock_analysis_series_uses_selected_trackers_and_drawdown_ratio() -> None:
+    long_rsi = pd.Series(
+        {
+            "code": "2330",
+            "name": "台積電",
+            "2026-10-05": 30,
+            "2026-10-06": 30,
+            "2026-10-07": 30,
+        }
+    )
+    short_bias = pd.Series(
+        {
+            "code": "2330",
+            "name": "台積電",
+            "2026-10-05": 0,
+            "2026-10-06": 1,
+            "2026-10-07": 1,
+        }
+    )
+    close_prices = pd.Series(
+        {
+            "code": "2330",
+            "name": "台積電",
+            "2026-10-05": 100,
+            "2026-10-06": 101,
+            "2026-10-07": 80,
+        }
+    )
+
+    result = analysis.build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=AnalysisConfig(drawdown_refill_trigger_ratio=0.85),
+        enabled_trackers=["Bottom Rebound", "Drawdown Refill"],
+    )
+
+    assert [series.name[2] for series in result] == [
+        "Evaluation",
+        "Close",
+        "Bottom Rebound",
+        "Drawdown Refill",
+    ]
+    assert result[0].tolist() == ["--", "buy", "buy"]
+    assert result[-1].tolist() == ["--", "--", "buy"]
+
+
+def test_build_stock_analysis_series_adds_macd_tracker_signals() -> None:
+    dates = ["2026-10-05", "2026-10-06", "2026-10-07"]
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 50)}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 0)}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 100)}
+    )
+    macd_dif = pd.Series(
+        {"code": "2330", "name": "TSMC", dates[0]: -0.2, dates[1]: -0.1, dates[2]: -0.3}
+    )
+    macd_signal = pd.Series(
+        {"code": "2330", "name": "TSMC", dates[0]: -0.1, dates[1]: -0.2, dates[2]: -0.2}
+    )
+    macd_histogram = pd.Series(
+        {"code": "2330", "name": "TSMC", dates[0]: -0.2, dates[1]: 0.2, dates[2]: -0.2}
+    )
+
+    result = analysis.build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=AnalysisConfig(
+            macd_confirmation_days=1,
+            macd_opposite_signal_cooldown_days=0,
+        ),
+        enabled_trackers=["MACD Short Swing"],
+        macd_dif_data=macd_dif,
+        macd_signal_data=macd_signal,
+        macd_histogram_data=macd_histogram,
+    )
+    rows_by_description = {
+        series.name[2]: series.tolist() for series in result
+    }
+
+    assert rows_by_description["MACD Short Swing"] == ["--", "buy", "sell"]
+    assert rows_by_description["Evaluation"] == ["--", "buy", "sell"]
+
+
+def test_build_stock_analysis_series_adds_volume_chip_buy_signal() -> None:
+    dates = ["2026-10-05", "2026-10-06", "2026-10-07"]
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 50)}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 0)}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [12, 11, 10]))}
+    )
+    open_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [12, 11, 9.5]))}
+    )
+    high_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [12.5, 11.5, 10.5]))}
+    )
+    low_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [11.5, 10.5, 9]))}
+    )
+    volumes = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [100, 100, 181]))}
+    )
+    volume_ma = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 100)}
+    )
+
+    result = analysis.build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=AnalysisConfig(
+            volume_chip_low_days=3,
+            volume_chip_surge_ratio=1.5,
+        ),
+        enabled_trackers=["Volume & Chip Oscillation"],
+        open_prices_data=open_prices,
+        high_prices_data=high_prices,
+        low_prices_data=low_prices,
+        volume_data=volumes,
+        volume_moving_average_data=volume_ma,
+    )
+    rows_by_description = {
+        series.name[2]: series.tolist() for series in result
+    }
+
+    assert rows_by_description["Volume & Chip Oscillation"] == [
+        "--",
+        "--",
+        "buy",
+    ]
+    assert rows_by_description["Evaluation"] == ["--", "--", "buy"]
+
+
+def test_build_stock_analysis_series_requires_macd_data_when_enabled() -> None:
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-05": 50}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-05": 0}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-05": 100}
+    )
+
+    with pytest.raises(ValueError, match="必須提供 DIF、Signal 與 Histogram"):
+        analysis.build_stock_analysis_series(
+            long_rsi,
+            short_bias,
+            close_prices,
+            enabled_trackers=["MACD Short Swing"],
+        )
+
+
+def test_macd_exit_overrides_a_conflicting_buy_vote() -> None:
+    dates = ["2026-10-05", "2026-10-06", "2026-10-07"]
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 30)}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [0, 1, 2]))}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [100, 101, 102]))}
+    )
+    macd_dif = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [-0.2, -0.1, -0.3]))}
+    )
+    macd_signal = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [-0.1, -0.2, -0.2]))}
+    )
+    macd_histogram = pd.Series(
+        {"code": "2330", "name": "TSMC", **dict(zip(dates, [-0.2, 0.2, -0.2]))}
+    )
+
+    result = analysis.build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=AnalysisConfig(
+            macd_confirmation_days=1,
+            macd_opposite_signal_cooldown_days=0,
+        ),
+        enabled_trackers=["Bottom Rebound", "MACD Short Swing"],
+        macd_dif_data=macd_dif,
+        macd_signal_data=macd_signal,
+        macd_histogram_data=macd_histogram,
+    )
+    rows_by_description = {
+        series.name[2]: series.tolist() for series in result
+    }
+
+    assert rows_by_description["Bottom Rebound"] == ["--", "buy", "buy"]
+    assert rows_by_description["MACD Short Swing"] == ["--", "buy", "sell"]
+    assert rows_by_description["Evaluation"] == ["--", "buy", "sell"]
+
+
+def test_drawdown_refill_uses_first_close_as_reference_without_bottom_rebound() -> None:
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "台積電", "2026-10-06": 50, "2026-10-07": 50}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "台積電", "2026-10-06": 0, "2026-10-07": 0}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "台積電", "2026-10-06": 100, "2026-10-07": 84}
+    )
+
+    result = analysis.build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        enabled_trackers=["Drawdown Refill"],
+    )
+
+    assert result[0].tolist() == ["--", "buy"]
+    assert [series.name[2] for series in result] == [
+        "Evaluation",
+        "Close",
+        "Drawdown Refill",
+    ]
+
+
+def test_drawdown_refill_skips_missing_first_close_when_seeding_reference() -> None:
+    dates = ["2026-10-05", "2026-10-06", "2026-10-07"]
+    long_rsi = pd.Series({"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 50)})
+    short_bias = pd.Series({"code": "2330", "name": "TSMC", **dict.fromkeys(dates, 0)})
+    close_prices = pd.Series(
+        {
+            "code": "2330",
+            "name": "TSMC",
+            "2026-10-05": float("nan"),
+            "2026-10-06": 100,
+            "2026-10-07": 84,
+        }
+    )
+
+    result = analysis.build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        enabled_trackers=["Drawdown Refill"],
+    )
+
+    assert result[0].tolist() == ["--", "--", "buy"]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(100, True), ("12.5", True), (0, False), (-1, False), (float("nan"), False),
+     (float("inf"), False), ("--", False), (None, False)],
+)
+def test_is_valid_price(value: object, expected: bool) -> None:
+    assert analysis.is_valid_price(value) is expected
+
+
+def test_analysis_config_applies_each_tracker_threshold() -> None:
+    long_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-06": 35, "2026-10-07": 36}
+    )
+    short_bias = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-06": 1, "2026-10-07": 0.5}
+    )
+    close_prices = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-06": 100, "2026-10-07": 101}
+    )
+
+    result = analysis.build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=AnalysisConfig(
+            bottom_rebound_rsi_limit=40,
+            bottom_rebound_bias_change_min=-1,
+            bottom_rebound_price_change_min=0.5,
+            bottom_rebound_rsi_change_min=0,
+            top_pullback_rsi_limit=35,
+        ),
+        enabled_trackers=["Bottom Rebound", "Top Pullback"],
+    )
+    rows_by_description = {series.name[2]: series.tolist() for series in result}
+
+    assert rows_by_description["Bottom Rebound"] == ["--", "buy"]
+    assert rows_by_description["Top Pullback"] == ["--", "sell"]
+    assert rows_by_description["Evaluation"] == ["--", "--"]
+
+
+def _bottom_rebound_series(short_rsi: pd.Series | None) -> list[str]:
+    dates = ["2026-10-06", "2026-10-07"]
+    long_rsi = pd.Series({"code": "2330", "name": "TSMC", dates[0]: 25, dates[1]: 26})
+    short_bias = pd.Series({"code": "2330", "name": "TSMC", dates[0]: -1, dates[1]: 0})
+    close_prices = pd.Series({"code": "2330", "name": "TSMC", dates[0]: 100, dates[1]: 101})
+    result = analysis.build_stock_analysis_series(
+        long_rsi,
+        short_bias,
+        close_prices,
+        config=AnalysisConfig(bottom_rebound_rsi_change_min=-5),
+        enabled_trackers=["Bottom Rebound"],
+        short_rsi_data=short_rsi,
+    )
+    return result[2].tolist()
+
+
+def test_bottom_rebound_uses_short_rsi_change_when_provided() -> None:
+    # Long RSI rises (+1) but short RSI collapses (-20 < -5): no rebound.
+    short_rsi = pd.Series(
+        {"code": "2330", "name": "TSMC", "2026-10-06": 40, "2026-10-07": 20}
+    )
+
+    assert _bottom_rebound_series(short_rsi) == ["--", "--"]
+
+
+def test_bottom_rebound_falls_back_to_long_rsi_change() -> None:
+    assert _bottom_rebound_series(None) == ["--", "buy"]
+
+
+def test_run_analyze_passes_short_rsi_rows_to_bottom_rebound(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    columns = ["code", "name", "2026-10-06", "2026-10-07"]
+    frame = lambda first, second: pd.DataFrame(  # noqa: E731
+        [["2330", "TSMC", first, second]], columns=columns
+    )
+    captured: dict[str, pd.DataFrame] = {}
+    monkeypatch.setattr(
+        analysis,
+        "generate_signal_html_report",
+        lambda results, _path: captured.setdefault("results", results),
+    )
+
+    analysis.run_analyze(
+        "2026-10-07",
+        frame(25, 26),
+        frame(-1, 0),
+        frame(100, 101),
+        config=AnalysisConfig(bottom_rebound_rsi_change_min=-5),
+        enabled_trackers=["Bottom Rebound"],
+        df_short_rsi=frame(40, 20),
+    )
+
+    rows = captured["results"]
+    assert rows.loc[("2330", "TSMC", "Bottom Rebound")].tolist() == ["--", "--"]
+
+
+def test_run_analyze_rejects_short_rsi_for_other_stocks(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    columns = ["code", "name", "2026-10-07"]
+    frame = pd.DataFrame([["2330", "TSMC", 1]], columns=columns)
+
+    with pytest.raises(ValueError, match="短期 RSI 股票代號不一致"):
+        analysis.run_analyze(
+            "2026-10-07",
+            frame,
+            frame,
+            frame,
+            enabled_trackers=["Bottom Rebound"],
+            df_short_rsi=pd.DataFrame([["2317", "Hon Hai", 1]], columns=columns),
+        )
+
+
+def test_run_analyze_matches_numeric_and_text_stock_codes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(analysis, "generate_signal_html_report", lambda *_: None)
+    columns = ["code", "name", "2026-10-07"]
+
+    analysis.run_analyze(
+        "2026-10-07",
+        pd.DataFrame([["0050", "ETF", 50]], columns=columns),
+        pd.DataFrame([[50, "ETF", 0]], columns=columns),
+        pd.DataFrame([[50.0, "ETF", 100]], columns=columns),
+        enabled_trackers=["Top Pullback"],
+    )
+
+    assert (tmp_path / "2026-10-07_analyze_result.xlsx").exists()

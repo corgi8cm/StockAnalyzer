@@ -1,0 +1,550 @@
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from src import signal_report
+from src.models import TradeSignal, TradeSummary
+
+
+def test_summarize_analyze_report_finds_latest_action_and_close(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "analyze_result.xlsx"
+    report = pd.DataFrame(
+        [
+            [2330, "TSMC", "Evaluation", "buy", "buy", "--", "buy", "sell", "--"],
+            [None, None, "Close", 131, 130, 130.5, 129.5, 128, 127],
+            [None, None, "Bottom Rebound", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Drawdown Refill", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Top Pullback", "--", "--", "--", "--", "sell", "--"],
+            [2317, "Hon Hai", "Evaluation", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Close", 200, 199, 201, 200, 198, 197],
+            [None, None, "Bottom Rebound", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Drawdown Refill", "--", "--", "--", "--", "--", "--"],
+            [None, None, "Top Pullback", "--", "--", "--", "--", "--", "--"],
+        ],
+        columns=[
+            "Code",
+            "Name",
+            "Description",
+            "20261014",
+            "20261013",
+            "20261012",
+            "20261009",
+            "20261008",
+            "20261007",
+        ],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    trades = signal_report.summarize_analyze_report(report_path)
+
+    assert trades == [
+        TradeSummary(
+            code="2330",
+            name="TSMC",
+            status="持倉中",
+            entry_date="2026-10-09",
+            entry_price=129.5,
+            end_date="2026-10-14",
+            end_price=131.0,
+            return_percent=pytest.approx((131 / 129.5 - 1) * 100),
+            holding_sessions=4,
+        )
+    ]
+
+
+def test_summarize_analyze_report_pairs_buys_and_sells_in_date_order(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "sell_streak.xlsx"
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", "sell", "buy", "buy", "--", "sell"],
+            [None, None, "Close", 110, 100, 104, 102, 90],
+        ],
+        columns=[
+            "Code",
+            "Name",
+            "Description",
+            "20261014",
+            "20261012",
+            "20261013",
+            "20261008",
+            "20261007",
+        ],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    trades = signal_report.summarize_analyze_report(report_path)
+
+    assert trades == [
+        TradeSummary(
+            code="2330",
+            name="TSMC",
+            status="已平倉",
+            entry_date="2026-10-12",
+            entry_price=100,
+            end_date="2026-10-14",
+            end_price=110,
+            return_percent=pytest.approx(10.0),
+            holding_sessions=3,
+        )
+    ]
+
+
+def test_summarize_analyze_report_keeps_separate_trade_batches(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "multiple_trades.xlsx"
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", "sell", "buy", "sell", "buy", "--"],
+            [None, None, "Close", 132, 120, 110, 100, 98],
+        ],
+        columns=[
+            "Code",
+            "Name",
+            "Description",
+            "20261014",
+            "20261013",
+            "20261012",
+            "20261009",
+            "20261008",
+        ],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    assert signal_report.summarize_analyze_report(report_path) == [
+        TradeSummary(
+            code="2330",
+            name="TSMC",
+            status="已平倉",
+            entry_date="2026-10-09",
+            entry_price=100,
+            end_date="2026-10-12",
+            end_price=110,
+            return_percent=pytest.approx(10.0),
+            holding_sessions=2,
+        ),
+        TradeSummary(
+            code="2330",
+            name="TSMC",
+            status="已平倉",
+            entry_date="2026-10-13",
+            entry_price=120,
+            end_date="2026-10-14",
+            end_price=132,
+            return_percent=pytest.approx(10.0),
+            holding_sessions=2,
+        ),
+    ]
+
+
+def test_summarize_analyze_report_marks_open_trade_at_latest_valid_close(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "open_trade.xlsx"
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", "buy", "--", "--"],
+            [None, None, "Close", 100, 105, None],
+        ],
+        columns=["Code", "Name", "Description", "20261012", "20261013", "20261014"],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    assert signal_report.summarize_analyze_report(report_path) == [
+        TradeSummary(
+            code="2330",
+            name="TSMC",
+            status="持倉中",
+            entry_date="2026-10-12",
+            entry_price=100,
+            end_date="2026-10-13",
+            end_price=105,
+            return_percent=pytest.approx(5.0),
+            holding_sessions=2,
+        )
+    ]
+
+
+def test_summarize_analyze_report_counts_sessions_not_weekend_columns(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "weekend_column.xlsx"
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", "--", "buy", "--"],
+            [None, None, "Close", 120, 100, 110],
+        ],
+        columns=["Code", "Name", "Description", "20261013", "20261012", "20261011"],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    trade = signal_report.summarize_analyze_report(report_path)[0]
+
+    assert trade.entry_date == "2026-10-12"
+    assert trade.end_date == "2026-10-13"
+    assert trade.end_price == 120
+    assert trade.holding_sessions == 2
+
+
+def test_summarize_analyze_report_counts_same_day_open_as_one_session(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "same_day.xlsx"
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", "buy"],
+            [None, None, "Close", 100],
+        ],
+        columns=["Code", "Name", "Description", "20261014"],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    trade = signal_report.summarize_analyze_report(report_path)[0]
+
+    assert trade.end_date == trade.entry_date == "2026-10-14"
+    assert trade.holding_sessions == 1
+    assert trade.return_percent == 0
+
+
+def test_summarize_analyze_report_rejects_signal_without_valid_price(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "zero_entry.xlsx"
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", "buy", "--"],
+            [None, None, "Close", 0, 100],
+        ],
+        columns=["Code", "Name", "Description", "20261013", "20261014"],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    with pytest.raises(ValueError, match="沒有有效收盤價"):
+        signal_report.summarize_analyze_report(report_path)
+
+
+def test_summarize_analyze_report_does_not_treat_sell_as_short_entry(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "unmatched_sell.xlsx"
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", "sell", "sell"],
+            [None, None, "Close", 100, 90],
+        ],
+        columns=["Code", "Name", "Description", "20261013", "20261012"],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    assert signal_report.summarize_analyze_report(report_path) == []
+
+
+def test_summarize_analyze_signals_returns_latest_consecutive_signal_run(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "latest_signal_runs.xlsx"
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", "sell", "buy", "buy", "--", "buy"],
+            [None, None, "Close", 90, 100, 110, 115, 120],
+            ["2317", "Hon Hai", "Evaluation", "sell", "--", "sell", "--", "sell"],
+            [None, None, "Close", 200, 205, 210, 215, 220],
+        ],
+        columns=[
+            "Code",
+            "Name",
+            "Description",
+            "20261005",
+            "20261007",
+            "20261008",
+            "20261009",
+            "20261012",
+        ],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    assert signal_report.summarize_analyze_signals(report_path) == [
+        TradeSignal(
+            "2330", "TSMC", "BUY", "2026-10-12", 120,
+            pytest.approx((120 - 120) / 120 * 100),
+        ),
+        TradeSignal(
+            "2330", "TSMC", "BUY", "2026-10-08", 110,
+            pytest.approx((120 - 110) / 120 * 100),
+        ),
+        TradeSignal(
+            "2330", "TSMC", "BUY", "2026-10-07", 100,
+            pytest.approx((120 - 100) / 120 * 100),
+        ),
+        TradeSignal(
+            "2317", "Hon Hai", "SELL", "2026-10-12", 220, 0,
+        ),
+        TradeSignal(
+            "2317", "Hon Hai", "SELL", "2026-10-08", 210,
+            pytest.approx((220 - 210) / 220 * 100),
+        ),
+        TradeSignal(
+            "2317", "Hon Hai", "SELL", "2026-10-05", 200,
+            pytest.approx((220 - 200) / 220 * 100),
+        ),
+    ]
+
+
+def test_trade_history_ui_groups_each_stock_latest_signal_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.gui import StockAnalyzerGUI
+
+    class FakeTreeview:
+        def __init__(self) -> None:
+            self.rows: list[tuple[object, ...]] = []
+            self.row_tags: list[tuple[str, ...]] = []
+
+        def insert(
+            self,
+            parent: str,
+            index: str,
+            values: tuple[object, ...],
+            tags: tuple[str, ...] = (),
+        ) -> None:
+            self.rows.append(values)
+            self.row_tags.append(tags)
+
+    class FakeContent:
+        pass
+
+    class FakePanel:
+        def __init__(self) -> None:
+            self.content = FakeContent()
+            self.tables: dict[tuple[str, str], FakeTreeview] = {}
+
+    def create_stock_table(
+        _parent: FakeContent,
+        signal: TradeSignal,
+    ) -> FakeTreeview:
+        return FakeTreeview()
+
+    monkeypatch.setattr(
+        StockAnalyzerGUI,
+        "_create_stock_history_table",
+        staticmethod(create_stock_table),
+    )
+    closed_history = FakePanel()
+    open_history = FakePanel()
+    signals = [
+        TradeSignal("2330", "TSMC", "BUY", "2026-10-15", 100, 15),
+        TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 110, 5),
+        TradeSignal("2317", "Hon Hai", "SELL", "2026-10-15", 200, -5),
+        TradeSignal("2317", "Hon Hai", "SELL", "2026-10-14", 210, 0),
+    ]
+
+    StockAnalyzerGUI._populate_trade_history(
+        closed_history, open_history, signals
+    )
+
+    assert len(closed_history.tables) == 1
+    assert len(open_history.tables) == 1
+    assert len(closed_history.tables[("2330", "TSMC")].rows) == 2
+    assert len(open_history.tables[("2317", "Hon Hai")].rows) == 2
+    assert closed_history.tables[("2330", "TSMC")].rows[0][0] == "2026-10-15"
+    assert closed_history.tables[("2330", "TSMC")].rows[1][0] == "2026-10-13"
+    assert closed_history.tables[("2330", "TSMC")].rows[0][3] == "+15.00%"
+    assert closed_history.tables[("2330", "TSMC")].row_tags[0] == ("positive",)
+    assert open_history.tables[("2317", "Hon Hai")].row_tags[0] == ("negative",)
+
+
+def test_generate_signal_html_report_marks_signals_and_omits_no_signal_stocks(
+    tmp_path: Path,
+) -> None:
+    results = pd.DataFrame(
+        [
+            ["buy", "sell"],
+            [100, 95],
+            ["--", "--"],
+            [80, 82],
+        ],
+        index=pd.MultiIndex.from_tuples(
+            [
+                ("2330", "TSMC", "Evaluation"),
+                ("2330", "TSMC", "Close"),
+                ("2317", "Hon Hai", "Evaluation"),
+                ("2317", "Hon Hai", "Close"),
+            ],
+            names=["Code", "Name", "Description"],
+        ),
+        columns=["2026-10-12", "2026-10-13"],
+    )
+    output_file = tmp_path / "signal_charts.html"
+
+    generated_file = signal_report.generate_signal_html_report(results, output_file)
+
+    content = generated_file.read_text(encoding="utf-8")
+    assert generated_file == output_file
+    assert "<svg" in content
+    assert "BUY" in content
+    assert "SELL" in content
+    assert content.count('class="y-axis-label"') == 5
+    assert ">94.6</text>" in content
+    assert "2330 | TSMC" in content
+    assert "2317 | Hon Hai" not in content
+
+
+def test_summarize_analyze_report_returns_empty_when_no_signals(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "no_signal_analyze_result.xlsx"
+    report = pd.DataFrame(
+        [
+            [2317, "Hon Hai", "Evaluation", "--"],
+            [None, None, "Close", 200],
+            [None, None, "Bottom Rebound", "--"],
+            [None, None, "Drawdown Refill", "--"],
+            [None, None, "Top Pullback", "--"],
+        ],
+        columns=["Code", "Name", "Description", "20261013"],
+    )
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        report.to_excel(writer, sheet_name="Analyze Result", index=False)
+
+    assert signal_report.summarize_analyze_report(report_path) == []
+
+
+def test_summarize_analyze_report_rejects_unexpected_format(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "invalid_analyze_result.xlsx"
+    with pd.ExcelWriter(report_path, engine="openpyxl") as writer:
+        pd.DataFrame({"Wrong": [1]}).to_excel(
+            writer, sheet_name="Analyze Result", index=False
+        )
+
+    with pytest.raises(ValueError, match="缺少必要欄位"):
+        signal_report.summarize_analyze_report(report_path)
+
+
+def test_summarize_analyze_signals_restores_leading_zero_stock_codes(
+    tmp_path: Path,
+) -> None:
+    report_path = tmp_path / "numeric_code.xlsx"
+    pd.DataFrame(
+        [[50, "ETF", "Evaluation", "buy"], [None, None, "Close", 150]],
+        columns=["Code", "Name", "Description", "20261012"],
+    ).to_excel(report_path, sheet_name="Analyze Result", index=False)
+
+    signals = signal_report.summarize_analyze_signals(report_path)
+
+    assert [signal.code for signal in signals] == ["0050"]
+    assert signal_report.summarize_analyze_report(report_path)[0].code == "0050"
+
+
+def test_summarize_analyze_signals_rejects_duplicate_dates(tmp_path: Path) -> None:
+    report_path = tmp_path / "duplicate.xlsx"
+    pd.DataFrame(
+        [["2330", "TSMC", "Evaluation", "buy", "buy"], [None, None, "Close", 1, 1]],
+        columns=["Code", "Name", "Description", "20261012", "2026-10-12"],
+    ).to_excel(report_path, sheet_name="Analyze Result", index=False)
+
+    with pytest.raises(ValueError, match="無法整理訊號"):
+        signal_report.summarize_analyze_signals(report_path)
+    with pytest.raises(ValueError, match="無法配對交易"):
+        signal_report.summarize_analyze_report(report_path)
+
+
+def test_generate_signal_html_report_escapes_stock_names(tmp_path: Path) -> None:
+    results = pd.DataFrame(
+        [["buy"], [100]],
+        columns=["2026-10-12"],
+        index=pd.MultiIndex.from_tuples(
+            [("2330", "<b>TSMC</b>", "Evaluation"), ("2330", "<b>TSMC</b>", "Close")],
+            names=["Code", "Name", "Description"],
+        ),
+    )
+
+    path = signal_report.generate_signal_html_report(results, tmp_path / "chart.html")
+
+    content = path.read_text(encoding="utf-8")
+    assert "&lt;b&gt;TSMC&lt;/b&gt;" in content
+    assert "<b>TSMC</b>" not in content
+
+
+def _strategy_results(rows: list[tuple[str, list[object]]]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [values for _, values in rows],
+        columns=["2026-10-12", "2026-10-13"],
+        index=pd.MultiIndex.from_tuples(
+            [("2330", "TSMC", description) for description, _ in rows],
+            names=["Code", "Name", "Description"],
+        ),
+    )
+
+
+def _signal_table_rows(content: str) -> list[str]:
+    body = content.split('<table class="signals">', 1)[1].split("<tbody>", 1)[1]
+    return body.split("</tbody>", 1)[0].split("</tr>")[:-1]
+
+
+def test_signal_html_report_lists_strategies_behind_each_signal(tmp_path: Path) -> None:
+    results = _strategy_results(
+        [
+            ("Evaluation", ["buy", "sell"]),
+            ("Close", [100, 95]),
+            ("Bottom Rebound", ["buy", "buy"]),
+            ("Drawdown Refill", ["buy", "--"]),
+            ("MACD Short Swing", ["--", "sell"]),
+        ]
+    )
+
+    path = signal_report.generate_signal_html_report(results, tmp_path / "chart.html")
+
+    content = path.read_text(encoding="utf-8")
+    buy_row, sell_row = _signal_table_rows(content)
+    assert "2026-10-12" in buy_row
+    assert "<td>Bottom Rebound、Drawdown Refill</td>" in buy_row
+    # A MACD exit overrides Bottom Rebound's buy vote; only MACD is credited.
+    assert "<td>MACD Short Swing</td>" in sell_row
+    assert (
+        "<title>2026-10-12 BUY｜收盤 100｜策略：Bottom Rebound、Drawdown Refill</title>"
+        in content
+    )
+    assert "<title>2026-10-13 SELL｜收盤 95｜策略：MACD Short Swing</title>" in content
+
+
+def test_signal_html_report_shows_dash_without_matching_strategy(tmp_path: Path) -> None:
+    results = _strategy_results(
+        [("Evaluation", ["buy", "--"]), ("Close", [100, 101])]
+    )
+
+    path = signal_report.generate_signal_html_report(results, tmp_path / "chart.html")
+
+    (row,) = _signal_table_rows(path.read_text(encoding="utf-8"))
+    assert row.endswith("<td>—</td>")
+
+
+def test_signal_html_report_escapes_strategy_names(tmp_path: Path) -> None:
+    results = _strategy_results(
+        [
+            ("Evaluation", ["buy", "--"]),
+            ("Close", [100, 101]),
+            ("<script>x</script>", ["buy", "--"]),
+        ]
+    )
+
+    path = signal_report.generate_signal_html_report(results, tmp_path / "chart.html")
+
+    content = path.read_text(encoding="utf-8")
+    assert "<script>" not in content
+    assert "&lt;script&gt;x&lt;/script&gt;" in content

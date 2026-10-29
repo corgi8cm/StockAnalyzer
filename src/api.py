@@ -1,6 +1,9 @@
+from __future__ import annotations
+
 import logging
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import shioaji as sj
 import yaml
@@ -12,7 +15,7 @@ logger: logging.Logger = logging.getLogger(__name__)
 
 class ConfigLoader:
     """Load and validate application configuration."""
-    
+
     @staticmethod
     def load_yaml(path: Path) -> dict[str, object]:
         """Load a YAML mapping from ``path``.
@@ -31,7 +34,7 @@ class ConfigLoader:
         if not isinstance(config, Mapping):
             raise ValueError(f"Configuration in {path} must be a YAML mapping.")
         return dict(config)
-    
+
     @staticmethod
     def get_api_key(
         config_path: Path,
@@ -64,7 +67,7 @@ class ConfigLoader:
             "api_key": credentials["api_key"],
             "secret_key": credentials["secret_key"],
         }
-    
+
 
 class ApiManager:
     """Manage the lifecycle of a Shioaji API session."""
@@ -74,7 +77,7 @@ class ApiManager:
         self.api: sj.Shioaji | None = None
         self.config_loader = ConfigLoader()
         self.accounts: object | None = None
-        self.usage = None
+        self.usage: Any = None
         self.is_logged_in = False
 
     def login(
@@ -112,7 +115,8 @@ class ApiManager:
         """Logout from Shioaji API."""
         if self.api is not None and self.is_logged_in:
             usage = self.api.usage()
-            consumed_mb = usage.bytes / 1024 / 1024 - self.usage.bytes / 1024 / 1024
+            previous_bytes = self.usage.bytes if self.usage is not None else usage.bytes
+            consumed_mb = (usage.bytes - previous_bytes) / 1024 / 1024
             logger.info(
                 f"已消耗 {consumed_mb:.2f} MB / "
                 f"剩餘 {usage.remaining_bytes / 1024 / 1024:.2f} MB"

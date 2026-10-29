@@ -1,0 +1,51 @@
+[project]
+name = "stock-analyzer"
+version = "4.1.0"
+description = "Taiwan stock screening, technical analysis and order tooling on the Shioaji API."
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Coverage runs in CI (and on demand) via --cov; see README.
+
+[tool.coverage.run]
+branch = true
+# The Tkinter window code needs a display and is exercised manually; its form
+# definitions and validation live in src/gui_forms.py, which is measured.
+omit = ["src/gui.py"]
+
+[tool.coverage.report]
+fail_under = 90
+exclude_also = [
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = [
+    "E501",   # long Chinese user-facing strings read better unwrapped
+    "UP006",  # keep existing typing.Dict/List annotations in retriever
+    "UP035",
+    "UP045",
+    "B905",   # zip() lengths are validated by the callers
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The chart helpers are closures used only within their own loop iteration.
+"src/signal_report.py" = ["B023"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src", "main"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["main.py", "src"]
+ignore_missing_imports = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+check_untyped_defs = true

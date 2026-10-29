@@ -283,3 +283,287 @@ def test_retrieve_kbars_calls_api_and_converts_response(
         "stock", start="2024-01-01", end="2024-01-02"
     )
     sleep.assert_called_once_with(0.1)
+
+
+def _minute_ts(value: str) -> int:
+    return pd.Timestamp(value).value
+
+
+def test_aggregate_daily_collapses_minute_bars_into_session_ohlcv() -> None:
+    kbars = KbarsData(
+        Open=[100, 101, 99, 200],
+        High=[102, 103, 100, 201],
+        Low=[99, 100, 98, 199],
+        Close=[101, 99.5, 99, 200.5],
+        Volume=[10, 20, 30, 5],
+        ts=[
+            _minute_ts("2024-01-02 09:01"),
+            _minute_ts("2024-01-02 09:02"),
+            _minute_ts("2024-01-02 13:30"),
+            _minute_ts("2024-01-03 09:01"),
+        ],
+    )
+
+    daily = Retriever._aggregate_daily("2330", kbars)
+
+    assert daily == KbarsData(
+        Open=[100, 200],
+        High=[103, 201],
+        Low=[98, 199],
+        Close=[99, 200.5],
+        Volume=[60, 5],
+        ts=[_minute_ts("2024-01-02 13:30"), _minute_ts("2024-01-03 09:01")],
+    )
+
+
+def test_aggregate_daily_orders_unsorted_bars_before_taking_open_and_close() -> None:
+    kbars = KbarsData(
+        Open=[105, 100],
+        High=[106, 101],
+        Low=[104, 99],
+        Close=[105.5, 100.5],
+        Volume=[1, 2],
+        ts=[_minute_ts("2024-01-02 13:30"), _minute_ts("2024-01-02 09:01")],
+    )
+
+    daily = Retriever._aggregate_daily("2330", kbars)
+
+    assert daily.Open == [100]
+    assert daily.Close == [105.5]
+    assert daily.High == [106]
+    assert daily.Low == [99]
+
+
+def test_aggregate_daily_keeps_missing_optional_ohlc_fields_empty() -> None:
+    kbars = KbarsData(
+        Close=[10, 11],
+        Volume=[1, 2],
+        ts=[_minute_ts("2024-01-02 09:01"), _minute_ts("2024-01-02 09:02")],
+    )
+
+    daily = Retriever._aggregate_daily("2330", kbars)
+
+    assert daily == KbarsData(
+        Close=[11],
+        Volume=[3],
+        ts=[_minute_ts("2024-01-02 09:02")],
+    )
+
+
+def test_aggregate_daily_rejects_mismatched_optional_field_lengths() -> None:
+    kbars = KbarsData(
+        Close=[10, 11],
+        Volume=[1, 2],
+        ts=[_minute_ts("2024-01-02 09:01"), _minute_ts("2024-01-02 09:02")],
+        Open=[10],
+    )
+
+    with pytest.raises(ValueError, match="Open and timestamp counts do not match"):
+        Retriever._aggregate_daily("2330", kbars)
+
+
+def test_get_kbars_returns_daily_bars_from_minute_response(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
+    monkeypatch.setattr(
+        retriever,
+        "retrieve_kbars",
+        lambda *_: KbarsData(
+            Open=[100, 101],
+            High=[101, 103],
+            Low=[99, 100],
+            Close=[100.5, 102],
+            Volume=[1000, 2500],
+            ts=[
+                _minute_ts("2024-01-08 09:01"),
+                _minute_ts("2024-01-08 13:30"),
+            ],
+        ),
+    )
+
+    result = retriever.get_kbars("2330", datetime.date(2024, 1, 8), 1)
+
+    assert result is not None
+    assert result.Open == [100]
+    assert result.High == [103]
+    assert result.Low == [99]
+    assert result.Close == [102]
+    assert result.Volume == [3500]
+    close_map = retriever.get_close_series_map({"2330": result})
+    assert close_map["2330"].to_dict() == {"20240108": 102}
+
+
+@pytest.mark.parametrize(
+    ("now", "expected_closes"),
+    [
+        (datetime.datetime(2024, 1, 8, 10, 0), [100, 105]),
+        (datetime.datetime(2024, 1, 8, 14, 30), [100, 100]),
+        (datetime.datetime(2024, 1, 9, 9, 0), [100, 100]),
+    ],
+    ids=["intraday-not-cached", "after-close-cached", "next-day-cached"],
+)
+def test_get_kbars_does_not_cache_close_of_session_still_in_progress(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    now: datetime.datetime,
+    expected_closes: list[float],
+) -> None:
+    retriever = make_retriever(price_cache_path=tmp_path / "prices.sqlite3")
+    monkeypatch.setattr(retriever, "_current_time", lambda: now)
+    ts = _minute_ts("2024-01-08 10:00")
+    monkeypatch.setattr(
+        retriever,
+        "retrieve_kbars",
+        Mock(
+            side_effect=[
+                KbarsData(Close=[100], Volume=[1], ts=[ts]),
+                KbarsData(Close=[105], Volume=[1], ts=[ts]),
+            ]
+        ),
+    )
+
+    closes = [
+        retriever.get_kbars("2330", datetime.date(2024, 1, 8), 1).Close[0]
+        for _ in range(2)
+    ]
+
+    assert closes == expected_closes
+
+
+def test_series_map_rejects_mismatched_value_and_timestamp_counts() -> None:
+    kbars = {"2330": KbarsData(Close=[1, 2], Volume=[1, 2], ts=[1, 2], Open=[1])}
+
+    with pytest.raises(ValueError, match="Open and timestamp counts do not match"):
+        make_retriever().get_open_series_map(kbars)
+
+
+def test_series_map_returns_empty_series_for_stock_without_bars() -> None:
+    kbars = {"2330": KbarsData(Close=[], Volume=[], ts=[])}
+
+    series = make_retriever().get_close_series_map(kbars)["2330"]
+
+    assert series.empty
+
+
+def _daily_quotes(session: datetime.date, rows: list[tuple[str, float]]) -> SimpleNamespace:
+    return SimpleNamespace(
+        Date=[session] * len(rows),
+        Code=[code for code, _ in rows],
+        Open=[close - 1 for _, close in rows],
+        High=[close + 1 for _, close in rows],
+        Low=[close - 2 for _, close in rows],
+        Close=[close for _, close in rows],
+        Volume=[1000] * len(rows),
+    )
+
+
+def _daily_quotes_retriever(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    responses: dict[datetime.date, object],
+) -> tuple[Retriever, list[datetime.date]]:
+    requested: list[datetime.date] = []
+
+    def daily_quotes(date: datetime.date) -> object:
+        requested.append(date)
+        response = responses.get(date)
+        if isinstance(response, Exception):
+            raise response
+        return response or SimpleNamespace(Date=[], Code=[])
+
+    api = SimpleNamespace(
+        Contracts=SimpleNamespace(Stocks={"2330": "stock"}),
+        daily_quotes=daily_quotes,
+    )
+    monkeypatch.setattr("src.retriever.time.sleep", lambda _: None)
+    return Retriever(api, price_cache_path=tmp_path / "prices.sqlite3"), requested
+
+
+def test_get_daily_kbars_map_builds_daily_series_from_one_call_per_session(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    friday, monday = datetime.date(2024, 1, 5), datetime.date(2024, 1, 8)
+    retriever, requested = _daily_quotes_retriever(
+        monkeypatch,
+        tmp_path,
+        {
+            friday: _daily_quotes(friday, [("2330", 590), ("2317", 100), ("9999", 1)]),
+            monday: _daily_quotes(monday, [("2330", 600)]),
+        },
+    )
+
+    result = retriever.get_daily_kbars_map(["2330", "2317"], monday, 1)
+
+    assert requested == [friday, monday]
+    assert result is not None
+    assert result["2330"] == KbarsData(
+        Open=[589.0, 599.0],
+        High=[591.0, 601.0],
+        Low=[588.0, 598.0],
+        Close=[590.0, 600.0],
+        Volume=[1000.0, 1000.0],
+        ts=[pd.Timestamp(friday).value, pd.Timestamp(monday).value],
+    )
+    assert result["2317"].Close == [100.0]
+    assert "9999" not in result
+
+
+def test_get_daily_kbars_map_ignores_rows_for_other_dates_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # An API that ignores the date argument returns the same latest session.
+    latest = datetime.date(2024, 1, 8)
+    stale = _daily_quotes(latest, [("2330", 600)])
+    retriever, _ = _daily_quotes_retriever(
+        monkeypatch,
+        tmp_path,
+        {
+            datetime.date(2024, 1, day): stale
+            for day in (1, 2, 3, 4, 5, 8)
+        },
+    )
+
+    assert retriever.get_daily_kbars_map(["2330"], latest, 5) is None
+    assert "falling back to 1-minute kbars" in caplog.text
+
+
+def test_get_daily_kbars_map_tolerates_failed_sessions_above_coverage(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    thursday, friday = datetime.date(2024, 1, 4), datetime.date(2024, 1, 5)
+    retriever, _ = _daily_quotes_retriever(
+        monkeypatch,
+        tmp_path,
+        {
+            thursday: RuntimeError("timeout"),
+            friday: _daily_quotes(friday, [("2330", 590)]),
+        },
+    )
+
+    result = retriever.get_daily_kbars_map(["2330"], friday, 1)
+
+    assert result is not None
+    assert result["2330"].Close == [590.0]
+
+
+def test_get_daily_kbars_map_keeps_first_seen_close(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monday = datetime.date(2024, 1, 8)
+    retriever, _ = _daily_quotes_retriever(
+        monkeypatch, tmp_path, {monday: _daily_quotes(monday, [("2330", 600)])}
+    )
+    retriever.get_daily_kbars_map(["2330"], monday, 0)
+    retriever.api.daily_quotes = lambda date: _daily_quotes(monday, [("2330", 650)])
+
+    result = retriever.get_daily_kbars_map(["2330"], monday, 0)
+
+    assert result is not None
+    assert result["2330"].Close == [600.0]

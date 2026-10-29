@@ -13,6 +13,7 @@ from src.data_processor import (
     NumericConverter,
     StockCodeFetcher,
     StockFilter,
+    normalize_stock_code,
 )
 from src.models import StockCode
 
@@ -54,8 +55,43 @@ def test_csv_reader_uses_replacement_fallback(
     assert CSVReader.read_auto_encoding(Path("input.csv")) is expected
     assert calls[-1] == (
         "latin1",
-        {"engine": "python", "errors": "replace"},
+        {"engine": "python", "encoding_errors": "replace"},
     )
+
+
+def test_csv_reader_reads_real_big5_file(tmp_path: Path) -> None:
+    path = tmp_path / "income.csv"
+    path.write_bytes("公司代號,公司名稱\n2330,台積電\n".encode("cp950"))
+
+    frame = CSVReader.read_auto_encoding(path)
+
+    assert frame.columns.tolist() == ["公司代號", "公司名稱"]
+    assert frame.loc[0, "公司名稱"] == "台積電"
+
+
+def test_csv_reader_fallback_kwargs_are_accepted_by_pandas(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "input.csv"
+    path.write_text("value\n1\n", encoding="utf-8")
+    real_read_csv = pd.read_csv
+    calls: list[str] = []
+
+    def failing_until_fallback(
+        csv_path: Path, encoding: str, **kwargs: object
+    ) -> pd.DataFrame:
+        calls.append(encoding)
+        if not kwargs:
+            raise UnicodeDecodeError(encoding, bytes([0x80]), 0, 1, "invalid byte")
+        return real_read_csv(csv_path, encoding=encoding, **kwargs)
+
+    monkeypatch.setattr("src.data_processor.pd.read_csv", failing_until_fallback)
+
+    frame = CSVReader.read_auto_encoding(path)
+
+    assert frame["value"].tolist() == [1]
+    assert calls == ["utf-8", "cp950", "big5", "latin1", "latin1"]
 
 
 def test_csv_reader_propagates_file_errors(
@@ -256,3 +292,23 @@ def test_stock_filter_applies_registered_logic() -> None:
 
 def test_stock_filter_without_logic_returns_empty_list() -> None:
     assert StockFilter().filter([StockCode("2330", "TSMC")]) == []
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (2330, "2330"),
+        (2330.0, "2330"),
+        (50, "0050"),
+        (50.0, "0050"),
+        ("50.0", "0050"),
+        (" 0056 ", "0056"),
+        ("00878", "00878"),
+        ("2881A", "2881A"),
+        ("", None),
+        (None, None),
+        (float("nan"), None),
+    ],
+)
+def test_normalize_stock_code(value: object, expected: str | None) -> None:
+    assert normalize_stock_code(value) == expected

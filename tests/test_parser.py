@@ -129,7 +129,8 @@ def test_rsi_calculate_and_build_preserve_stock_and_date_labels() -> None:
     )
 
     assert long_rsi.loc["2330", ["code", "name"]].tolist() == ["2330", "TSMC"]
-    assert long_rsi.loc["2330", ["d4", "d5"]].tolist() == [50.0, 66.67]
+    # Each 3-period RSI uses 3 price changes (4 closes): d1..d4 and d2..d5.
+    assert long_rsi.loc["2330", ["d4", "d5"]].tolist() == [66.67, 75.0]
     pd.testing.assert_frame_equal(long_rsi, short_rsi)
 
 
@@ -290,3 +291,189 @@ def test_increase_rate_calculate_and_build() -> None:
 def test_increase_rate_analyzer_requires_close_prices() -> None:
     with pytest.raises(ValueError, match="Close prices must be set"):
         IncreaseRateAnalyzer().build(duration=2)
+
+
+def test_rsi_compute_uses_single_price_change() -> None:
+    assert RSIAnalyzer._compute_rsi([10, 11]) == 100
+    assert RSIAnalyzer._compute_rsi([11, 10]) == 0
+    assert RSIAnalyzer._compute_rsi([10, 10]) == 0
+
+
+def test_rsi_uses_term_range_price_changes_per_date() -> None:
+    # 14 closes alternate +1/-1 -> 13 changes; a 13-period RSI must see all
+    # of them (7 gains, 6 losses) rather than dropping the oldest change.
+    closes = [10, 11] * 7
+    analyzer = RSIAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame(
+            [["2330", "TSMC", *closes]],
+            columns=["code", "name", *[f"d{i}" for i in range(len(closes))]],
+        )
+    )
+
+    long_rsi, _ = analyzer.build(long_term_range=13, short_term_range=1, duration=1)
+
+    assert long_rsi.loc[0, "d13"] == pytest.approx(round(100 - 100 / (1 + 7 / 6), 2))
+
+
+def test_rsi_propagates_missing_close_as_nan() -> None:
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 10, float("nan"), 12, 13]],
+        columns=["code", "name", "d1", "d2", "d3", "d4"],
+    )
+    analyzer = RSIAnalyzer()
+    analyzer.set_close_prices(close_prices)
+
+    long_rsi, _ = analyzer.build(long_term_range=2, short_term_range=1, duration=1)
+
+    assert pd.isna(long_rsi.loc[0, "d4"])
+
+
+@pytest.mark.parametrize(
+    ("long_range", "short_range", "duration"),
+    [(3, 2, 3), (5, 2, 1)],
+)
+def test_rsi_rejects_insufficient_close_history(
+    long_range: int, short_range: int, duration: int
+) -> None:
+    analyzer = RSIAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame(
+            [["2330", "TSMC", 10, 11, 12, 13, 14]],
+            columns=["code", "name", "d1", "d2", "d3", "d4", "d5"],
+        )
+    )
+
+    with pytest.raises(ValueError, match="RSI needs .* only 5 are available"):
+        analyzer.build(long_range, short_range, duration)
+
+
+def test_rsi_validates_positive_periods() -> None:
+    analyzer = RSIAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame([["2330", "TSMC", 10, 11]], columns=["code", "name", "d1", "d2"])
+    )
+
+    with pytest.raises(ValueError, match="must be positive"):
+        analyzer.build(0, 1, 1)
+    with pytest.raises(ValueError, match="must be set"):
+        RSIAnalyzer().build(1, 1, 1)
+
+
+def test_moving_average_rejects_insufficient_close_history() -> None:
+    analyzer = MovingAverageAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame(
+            [["2330", "TSMC", 10, 11, 12]],
+            columns=["code", "name", "d1", "d2", "d3"],
+        )
+    )
+
+    with pytest.raises(ValueError, match="moving average needs 4 days"):
+        analyzer.build(window_days=2, history_days=3)
+
+
+def test_moving_average_uses_exact_history_boundary() -> None:
+    analyzer = MovingAverageAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame(
+            [["2330", "TSMC", 10, 11, 12]],
+            columns=["code", "name", "d1", "d2", "d3"],
+        )
+    )
+
+    averages = analyzer.build(window_days=2, history_days=2)
+
+    assert averages.loc[0, ["d2", "d3"]].tolist() == [10.5, 11.5]
+
+
+def test_bias_ratio_returns_zero_when_average_is_zero() -> None:
+    columns = ["code", "name", "d1", "d2"]
+    bias = (
+        BiasAnalyzer()
+        .set_close_prices(pd.DataFrame([["2330", "TSMC", 10, 12]], columns=columns))
+        .set_day_avg(pd.DataFrame([["2330", "TSMC", 0, 10]], columns=columns))
+        .build()
+    )
+
+    assert bias.loc[0].to_dict() == {"code": "2330", "name": "TSMC", "d1": 0, "d2": 20.0}
+
+
+def test_volume_moving_average_leaves_incomplete_windows_empty() -> None:
+    volume = pd.DataFrame(
+        [["2330", "TSMC", 100, 200, 300]],
+        columns=["code", "name", "d1", "d2", "d3"],
+    )
+
+    result = VolumeMovingAverageAnalyzer().set_volume(volume).build(
+        window_days=2, history_days=3
+    )
+
+    assert pd.isna(result.loc[0, "d1"])
+    assert result.loc[0, ["d2", "d3"]].tolist() == [150, 250]
+
+
+def test_rsi_of_flat_prices_is_zero_after_volatile_window() -> None:
+    # A rolling sum would leave floating-point residue here; exact window sums don't.
+    closes = [10.1, 10.7, 9.3, 10.0, 10.0, 10.0, 10.0]
+    analyzer = RSIAnalyzer()
+    analyzer.set_close_prices(
+        pd.DataFrame(
+            [["2330", "TSMC", *closes]],
+            columns=["code", "name", *[f"d{i}" for i in range(len(closes))]],
+        )
+    )
+
+    long_rsi, _ = analyzer.build(long_term_range=3, short_term_range=3, duration=1)
+
+    assert long_rsi.loc[0, "d6"] == 0.0
+
+
+def test_analyzers_handle_many_stocks_independently() -> None:
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 10, 11, 12, 13], ["2317", "Hon Hai", 13, 12, 11, 10]],
+        columns=["code", "name", "d1", "d2", "d3", "d4"],
+        index=["2330", "2317"],
+    )
+    analyzer = RSIAnalyzer()
+    analyzer.set_close_prices(close_prices)
+
+    long_rsi, _ = analyzer.build(long_term_range=2, short_term_range=2, duration=2)
+    averages = MovingAverageAnalyzer()
+    averages.set_close_prices(close_prices)
+
+    assert long_rsi.index.tolist() == ["2330", "2317"]
+    assert long_rsi[["d3", "d4"]].values.tolist() == [[100.0, 100.0], [0.0, 0.0]]
+    assert averages.build(window_days=2, history_days=1)["d4"].tolist() == [12.5, 10.5]
+
+
+def test_increase_rate_returns_no_dates_when_history_is_shorter_than_duration() -> None:
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 10, 11]], columns=["code", "name", "d1", "d2"]
+    )
+
+    result = IncreaseRateAnalyzer().set_close_prices(close_prices).build(duration=5)
+
+    assert result.columns.tolist() == ["code", "name"]
+
+
+def test_increase_rate_with_single_day_window_is_zero() -> None:
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 10, 11]], columns=["code", "name", "d1", "d2"]
+    )
+
+    result = IncreaseRateAnalyzer().set_close_prices(close_prices).build(duration=1)
+
+    assert result.loc[0, ["d1", "d2"]].tolist() == [0.0, 0.0]
+
+
+def test_analyzers_treat_non_numeric_cells_as_missing() -> None:
+    close_prices = pd.DataFrame(
+        [["2330", "TSMC", 10, "--", 12]], columns=["code", "name", "d1", "d2", "d3"]
+    )
+    averages = MovingAverageAnalyzer()
+    averages.set_close_prices(close_prices)
+
+    result = averages.build(window_days=2, history_days=2)
+
+    assert result.loc[0, ["d2", "d3"]].isna().all()

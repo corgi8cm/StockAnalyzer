@@ -1,20 +1,21 @@
-import time
-import logging
+from __future__ import annotations
+
 import datetime
+import logging
 import re
 import sqlite3
-import shioaji as sj
-import pandas as pd
-
+import time
+from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
-from shioaji.data import Kbars
-from shioaji.contracts import Stock
+
+import pandas as pd
+import shioaji as sj
 
 from src.constants import SHEET_CLOSE_PRICES, STOCK_DATA_FILENAME_SUFFIX
-from src.data_processor import DateCalculator
+from src.data_processor import DateCalculator, normalize_stock_code
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,11 @@ class Retriever:
 
     KBAR_DAYS_LIMIT = 20  # Maximum number of workdays per API call
     CLOSE_CACHE_FILENAME = ".stock_close_cache.sqlite3"
+    # Closes of the current session are not final until after-hours trading ends.
+    SESSION_FINAL_TIME = datetime.time(14, 30)
+    # Below this share of requested weekdays served by daily_quotes, assume the
+    # API cannot reach that far back and fall back to 1-minute kbars.
+    DAILY_QUOTES_MIN_COVERAGE = 0.5
 
     def __init__(
         self,
@@ -40,14 +46,14 @@ class Retriever:
         price_cache_path: Optional[Path] = None,
     ):
         """Initialize Retriever with Shioaji API.
-        
+
         Parameters
         ----------
         api : sj.Shioaji
             Shioaji API instance.
         price_cache_path : Optional[Path]
             Location for the persistent cache of first-seen daily close prices.
-            
+
         Raises
         ------
         ValueError
@@ -56,47 +62,46 @@ class Retriever:
         self.api = api
         self.stocks = self.api.Contracts.Stocks
         if self.stocks is None:
-            raise ValueError(f"Stock contract not found")
-        self.kbars: Dict[str, Kbars] = {}
+            raise ValueError("Stock contract not found")
         self.price_cache_path = price_cache_path or (
             Path(__file__).resolve().parent.parent / self.CLOSE_CACHE_FILENAME
         )
-        
-    def get_stock(self, code: str) -> Stock:
+
+    def get_stock(self, code: str) -> sj.Stock:
         """Return the stock contract for a given stock code.
-        
+
         Parameters
         ----------
         code : str
             Stock code.
-            
+
         Returns
         -------
         Stock
             Stock contract object.
         """
         return self.stocks[code]
-    
-    def get_close_series_map(self, kbars: Dict[str, KbarsData]) -> Optional[Dict[str, pd.Series]]:
+
+    def get_close_series_map(self, kbars: Dict[str, KbarsData]) -> Dict[str, pd.Series]:
         """Return the close price series map for all stocks."""
         return self._get_series_map(kbars, "Close")
 
-    def get_volume_series_map(self, kbars: Dict[str, KbarsData]) -> Optional[Dict[str, pd.Series]]:
+    def get_volume_series_map(self, kbars: Dict[str, KbarsData]) -> Dict[str, pd.Series]:
         return self._get_series_map(kbars, "Volume")
 
     def get_open_series_map(
         self, kbars: Dict[str, KbarsData]
-    ) -> Optional[Dict[str, pd.Series]]:
+    ) -> Dict[str, pd.Series]:
         return self._get_series_map(kbars, "Open")
 
     def get_high_series_map(
         self, kbars: Dict[str, KbarsData]
-    ) -> Optional[Dict[str, pd.Series]]:
+    ) -> Dict[str, pd.Series]:
         return self._get_series_map(kbars, "High")
 
     def get_low_series_map(
         self, kbars: Dict[str, KbarsData]
-    ) -> Optional[Dict[str, pd.Series]]:
+    ) -> Dict[str, pd.Series]:
         return self._get_series_map(kbars, "Low")
 
     @staticmethod
@@ -120,14 +125,93 @@ class Retriever:
             ).sort_index()
         return series_map
 
+    def get_daily_kbars_map(
+        self,
+        codes: Sequence[str],
+        end_dt: datetime.date,
+        n: int,
+    ) -> Optional[Dict[str, KbarsData]]:
+        """Fetch daily OHLCV for ``codes`` with one ``daily_quotes`` call per session.
+
+        One request returns every stock for that date, so this needs about
+        ``n`` calls instead of several 1-minute kbar requests per stock. Rows
+        whose date differs from the requested session are ignored.
+
+        Returns ``None`` when fewer than ``DAILY_QUOTES_MIN_COVERAGE`` of the
+        requested weekdays are served, so the caller can fall back to
+        :meth:`get_kbars`. Stocks without any quote are omitted.
+        """
+        wanted = set(codes)
+        sessions = sorted(DateCalculator.get_workdays(end_dt, n))
+        rows: Dict[str, List[tuple[datetime.date, float, float, float, float, float]]] = {
+            code: [] for code in wanted
+        }
+        served_sessions = 0
+        for session in sessions:
+            try:
+                quotes = self.api.daily_quotes(date=session)
+            except Exception as exc:  # noqa: BLE001 - any API failure means "no data"
+                logger.warning("daily_quotes failed for %s: %s", session, exc)
+                continue
+            finally:
+                time.sleep(0.1)  # To avoid hitting API rate limits
+            served = False
+            for index, code in enumerate(getattr(quotes, "Code", None) or []):
+                if pd.Timestamp(quotes.Date[index]).date() != session:
+                    continue
+                served = True
+                code = str(code).strip()
+                if code in wanted:
+                    rows[code].append(
+                        (
+                            session,
+                            float(quotes.Open[index]),
+                            float(quotes.High[index]),
+                            float(quotes.Low[index]),
+                            float(quotes.Close[index]),
+                            float(quotes.Volume[index]),
+                        )
+                    )
+            served_sessions += served
+
+        if served_sessions < len(sessions) * self.DAILY_QUOTES_MIN_COVERAGE:
+            logger.warning(
+                "daily_quotes served %s of %s requested weekdays; "
+                "falling back to 1-minute kbars.",
+                served_sessions,
+                len(sessions),
+            )
+            return None
+
+        kbars_by_code: Dict[str, KbarsData] = {}
+        for code in codes:
+            stock_rows = sorted(rows.get(code, []))
+            if not stock_rows:
+                logger.warning("No daily quotes found for %s; skipping series.", code)
+                continue
+            kbars = KbarsData(
+                ts=[pd.Timestamp(row[0]).value for row in stock_rows],
+                Open=[row[1] for row in stock_rows],
+                High=[row[2] for row in stock_rows],
+                Low=[row[3] for row in stock_rows],
+                Close=[row[4] for row in stock_rows],
+                Volume=[row[5] for row in stock_rows],
+            )
+            if stock_rows[-1][0] != end_dt:
+                logger.warning(
+                    f"{code}: latest data point is {stock_rows[-1][0]}, expected {end_dt}"
+                )
+            kbars_by_code[code] = self._preserve_first_seen_closes(code, kbars)
+        return kbars_by_code
+
     def get_kbars(
-        self, 
-        code: str, 
-        end_dt: datetime.date, 
+        self,
+        code: str,
+        end_dt: datetime.date,
         n: int
     ) -> Optional[KbarsData]:
         """Update the kbars data for a given stock code and date range.
-        
+
         Parameters
         ----------
         code : str
@@ -136,7 +220,7 @@ class Retriever:
             End date for data retrieval.
         n : int
             Number of workdays to retrieve.
-            
+
         Returns
         -------
         Optional[KbarsData]
@@ -148,7 +232,7 @@ class Retriever:
             return None
 
         kbars_list = []
-        
+
         if n > self.KBAR_DAYS_LIMIT:
             logger.warning(
                 f"Requested {n} workdays, which exceeds the limit of {self.KBAR_DAYS_LIMIT}. "
@@ -160,18 +244,18 @@ class Retriever:
             while remaining_days > 0:
                 chunk_size = min(remaining_days, self.KBAR_DAYS_LIMIT)
                 current_start = DateCalculator.get_workdays_before(current_end, chunk_size)
-                
+
                 kbars_chunk = self.retrieve_kbars(stocks, current_start, current_end)
                 if kbars_chunk is None or len(kbars_chunk.Close) == 0:
                     logger.warning(f"Failed to retrieve kbars chunk for {code} from {current_start} to {current_end}")
                     return None
-                    
+
                 kbars_list.append(kbars_chunk)
                 remaining_days -= chunk_size
                 current_end = DateCalculator.get_workdays_before(current_start, 1)
 
             kbars_list = kbars_list[::-1]
-            
+
             combined_kbars = KbarsData(
                 Close=[item for chunk in kbars_list for item in chunk.Close],
                 Volume=[item for chunk in kbars_list for item in chunk.Volume],
@@ -189,22 +273,73 @@ class Retriever:
             logger.error(f"No kbar data found for {code} up to {end_dt} (requested {n} days)")
             return None
 
-        latest_date = datetime.datetime.fromtimestamp(kbars.ts[-1] / 1e9).strftime('%Y-%m-%d')
+        kbars = self._aggregate_daily(code, kbars)
+        latest_date = pd.Timestamp(kbars.ts[-1], unit="ns").strftime("%Y-%m-%d")
         if latest_date != str(end_dt):
             logger.warning(
                 f"{code}: latest data point is {latest_date}, expected {end_dt}"
             )
-            
+
         return self._preserve_first_seen_closes(code, kbars)
 
     @staticmethod
-    def _normalize_stock_code(value: object) -> Optional[str]:
-        if pd.isna(value):
-            return None
-        code = str(value).strip()
-        if code.endswith(".0") and code[:-2].isdigit():
-            code = code[:-2]
-        return code.zfill(4) if code.isdigit() and len(code) < 4 else code
+    def _aggregate_daily(code: str, kbars: KbarsData) -> KbarsData:
+        """Collapse Shioaji's 1-minute kbars into one OHLCV bar per session.
+
+        Open is the first bar's open, High/Low the session extremes, Close the
+        last bar's close, Volume the session total, and ts the last bar's time.
+        Optional OHLC fields left empty stay empty.
+        """
+        series = {"Close": kbars.Close, "Volume": kbars.Volume}
+        for attribute in ("Open", "High", "Low"):
+            if getattr(kbars, attribute):
+                series[attribute] = getattr(kbars, attribute)
+        for attribute, values in series.items():
+            if len(values) != len(kbars.ts):
+                raise ValueError(
+                    f"{attribute} and timestamp counts do not match for {code}: "
+                    f"{len(values)} values, {len(kbars.ts)} timestamps"
+                )
+
+        frame = pd.DataFrame({"ts": kbars.ts, **series}).sort_values(
+            "ts", kind="stable"
+        )
+        frame["session"] = pd.to_datetime(frame["ts"], unit="ns").dt.normalize()
+        aggregations = {
+            "ts": "last",
+            "Close": "last",
+            "Volume": "sum",
+            "Open": "first",
+            "High": "max",
+            "Low": "min",
+        }
+        daily = frame.groupby("session", sort=True).agg(
+            {
+                column: function
+                for column, function in aggregations.items()
+                if column in frame.columns
+            }
+        )
+        return KbarsData(
+            Close=daily["Close"].tolist(),
+            Volume=daily["Volume"].tolist(),
+            ts=daily["ts"].tolist(),
+            Open=daily["Open"].tolist() if "Open" in daily else [],
+            High=daily["High"].tolist() if "High" in daily else [],
+            Low=daily["Low"].tolist() if "Low" in daily else [],
+        )
+
+    @staticmethod
+    def _current_time() -> datetime.datetime:
+        return datetime.datetime.now()
+
+    def _is_final_session(self, trade_date: str) -> bool:
+        """Return whether a ``YYYYMMDD`` session's close can no longer change."""
+        now = self._current_time()
+        today = now.strftime("%Y%m%d")
+        return trade_date < today or (
+            trade_date == today and now.time() >= self.SESSION_FINAL_TIME
+        )
 
     def _seed_close_cache_from_reports(
         self, connection: sqlite3.Connection
@@ -244,7 +379,7 @@ class Retriever:
 
             rows = []
             for _, row in report.iterrows():
-                code = self._normalize_stock_code(row["code"])
+                code = normalize_stock_code(row["code"])
                 if code is None:
                     continue
                 for column, trade_date in date_columns:
@@ -309,6 +444,7 @@ class Retriever:
                     [
                         (code, trade_date, close)
                         for trade_date, close in latest_close_by_date.items()
+                        if self._is_final_session(trade_date)
                     ],
                 )
                 cached_rows = connection.execute(
@@ -324,7 +460,12 @@ class Retriever:
             trade_date: close for trade_date, close in cached_rows
         }
         return KbarsData(
-            Close=[cached_close_by_date[trade_date] for trade_date in dates],
+            Close=[
+                cached_close_by_date.get(
+                    trade_date, latest_close_by_date[trade_date]
+                )
+                for trade_date in dates
+            ],
             Volume=kbars.Volume,
             ts=kbars.ts,
             Open=kbars.Open,
@@ -333,27 +474,27 @@ class Retriever:
         )
 
     def retrieve_kbars(
-        self, stocks: Stock, start: datetime.date, end: datetime.date
+        self, stocks: sj.Stock, start: datetime.date, end: datetime.date
     ) -> KbarsData:
         """Return the kbars data for a given stock code and date range.
-        
+
         Parameters
         ----------
-        stocks : Stock
+        stocks : sj.Stock
             Stock contract.
         start : datetime.date
             Start date.
         end : datetime.date
             End date.
-            
+
         Returns
         -------
         KbarsData
             Kbars data.
         """
         kbars = self.api.kbars(
-            stocks, 
-            start=start.strftime("%Y-%m-%d"), 
+            stocks,
+            start=start.strftime("%Y-%m-%d"),
             end=end.strftime("%Y-%m-%d")
         )
         time.sleep(0.1)  # To avoid hitting API rate limits
@@ -361,7 +502,7 @@ class Retriever:
             Open=kbars.Open,
             High=kbars.High,
             Low=kbars.Low,
-            Close=kbars.Close, 
+            Close=kbars.Close,
             Volume=kbars.Volume,
             ts=kbars.ts
         )
