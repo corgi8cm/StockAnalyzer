@@ -114,8 +114,10 @@ def sell_suggestion(analysis: StockAnalysis) -> SellSuggestion | None:
 def build_trade_suggestions(
     analyze_data_file: str | Path, min_closed_trades: int = BUY_MIN_CLOSED_TRADES
 ) -> TradeSuggestions:
-    """Buy suggestions sorted by win rate then cumulative net return, and sell
-    suggestions sorted by gross return, both highest first."""
+    """Buy and sell suggestions, newest signal date first.
+
+    Buys on the same date are ordered by win rate then cumulative net return,
+    and sells by gross return, highest first."""
     analyses = load_stock_analyses(analyze_data_file)
     buys = [
         s
@@ -123,6 +125,8 @@ def build_trade_suggestions(
         if s is not None
     ]
     sells = [s for s in map(sell_suggestion, analyses) if s is not None]
-    buys.sort(key=lambda s: (s.win_rate, s.cumulative_net_return), reverse=True)
-    sells.sort(key=lambda s: s.gross_return_percent, reverse=True)
+    buys.sort(
+        key=lambda s: (s.signal_date, s.win_rate, s.cumulative_net_return), reverse=True
+    )
+    sells.sort(key=lambda s: (s.sell_date, s.gross_return_percent), reverse=True)
     return TradeSuggestions(buys, sells)
