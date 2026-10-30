@@ -46,6 +46,7 @@ from src.constants import (
 from src.data_processor import DateCalculator
 from src.gui_forms import DEFAULT_ENABLED_TRACKERS, FORMS
 from src.suggestions import (
+    BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
     SELL_GROSS_RETURN_THRESHOLD,
     TradeSuggestions,
@@ -212,8 +213,8 @@ def _us_market_lines(analyze_result: Path) -> list[str]:
 
 def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
     lines = [
-        f"買入建議（{len(suggestions.buys)} 檔；最近連續買入且已平倉勝率 > "
-        f"{BUY_WIN_RATE_THRESHOLD:.1f}%）"
+        f"買入建議（{len(suggestions.buys)} 檔；最近連續買入、已平倉 ≥ "
+        f"{BUY_MIN_CLOSED_TRADES} 筆且勝率 > {BUY_WIN_RATE_THRESHOLD:.1f}%）"
     ]
     lines += [
         f"  {s.code} {s.name}｜最近買入 {s.signal_date}（連續 {s.buy_count} 次）"

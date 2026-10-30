@@ -2,7 +2,8 @@
 
 * Buy: the stock's latest consecutive signal run is BUY and its closed-trade
   win rate (judged by net return, as in the signal charts) is above
-  ``BUY_WIN_RATE_THRESHOLD``.
+  ``BUY_WIN_RATE_THRESHOLD`` over at least ``BUY_MIN_CLOSED_TRADES`` closed
+  trades, so a lucky 2/2 record does not qualify.
 * Sell: the latest run is SELL and the gross return from the average close of
   the BUY run right before it to the latest SELL close is above
   ``SELL_GROSS_RETURN_THRESHOLD``.
@@ -19,6 +20,7 @@ from pathlib import Path
 from src.trade_report import StockAnalysis, load_stock_analyses
 
 BUY_WIN_RATE_THRESHOLD = 60.0
+BUY_MIN_CLOSED_TRADES = 5
 SELL_GROSS_RETURN_THRESHOLD = 0.0
 
 
@@ -56,13 +58,17 @@ class TradeSuggestions:
     sells: list[SellSuggestion]
 
 
-def buy_suggestion(analysis: StockAnalysis) -> BuySuggestion | None:
-    """Suggest ``analysis``'s stock when its latest run is BUY and its
-    closed-trade win rate exceeds the threshold."""
+def buy_suggestion(
+    analysis: StockAnalysis, min_closed_trades: int = BUY_MIN_CLOSED_TRADES
+) -> BuySuggestion | None:
+    """Suggest ``analysis``'s stock when its latest run is BUY and its win rate
+    over at least ``min_closed_trades`` closed trades exceeds the threshold."""
     runs = analysis.runs()
     if not runs or runs[-1][0].signal != "BUY":
         return None
     stats = analysis.performance
+    if stats.closed < min_closed_trades:
+        return None
     if stats.win_rate is None or stats.win_rate <= BUY_WIN_RATE_THRESHOLD:
         return None
     latest = runs[-1][-1]
@@ -105,11 +111,17 @@ def sell_suggestion(analysis: StockAnalysis) -> SellSuggestion | None:
     )
 
 
-def build_trade_suggestions(analyze_data_file: str | Path) -> TradeSuggestions:
+def build_trade_suggestions(
+    analyze_data_file: str | Path, min_closed_trades: int = BUY_MIN_CLOSED_TRADES
+) -> TradeSuggestions:
     """Buy suggestions sorted by win rate then cumulative net return, and sell
     suggestions sorted by gross return, both highest first."""
     analyses = load_stock_analyses(analyze_data_file)
-    buys = [s for s in map(buy_suggestion, analyses) if s is not None]
+    buys = [
+        s
+        for s in (buy_suggestion(analysis, min_closed_trades) for analysis in analyses)
+        if s is not None
+    ]
     sells = [s for s in map(sell_suggestion, analyses) if s is not None]
     buys.sort(key=lambda s: (s.win_rate, s.cumulative_net_return), reverse=True)
     sells.sort(key=lambda s: s.gross_return_percent, reverse=True)

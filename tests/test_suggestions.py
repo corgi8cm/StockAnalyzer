@@ -55,7 +55,7 @@ def _weekdays(values: list) -> list:
 # --- Buy suggestions ------------------------------------------------------------
 
 def test_buy_suggestion_for_latest_buy_run_with_high_win_rate() -> None:
-    suggestion = suggestions.buy_suggestion(_wins_then_buy(wins=2, losses=1))
+    suggestion = suggestions.buy_suggestion(_wins_then_buy(wins=2, losses=1), min_closed_trades=1)
 
     assert suggestion is not None
     assert (suggestion.wins, suggestion.closed_trades) == (2, 3)
@@ -71,7 +71,21 @@ def test_buy_suggestion_for_latest_buy_run_with_high_win_rate() -> None:
     ids=["exactly-60-excluded", "66.7", "100", "0", "no-closed-trades"],
 )
 def test_buy_suggestion_requires_win_rate_above_60(wins: int, losses: int, expected: bool) -> None:
-    assert (suggestions.buy_suggestion(_wins_then_buy(wins, losses)) is not None) is expected
+    suggestion = suggestions.buy_suggestion(_wins_then_buy(wins, losses), min_closed_trades=1)
+
+    assert (suggestion is not None) is expected
+
+
+@pytest.mark.parametrize(
+    ("wins", "expected"),
+    [(4, False), (5, True)],
+    ids=["4-of-4-too-few", "5-of-5"],
+)
+def test_buy_suggestion_requires_minimum_closed_trades(wins: int, expected: bool) -> None:
+    assert suggestions.BUY_MIN_CLOSED_TRADES == 5
+    suggestion = suggestions.buy_suggestion(_wins_then_buy(wins, losses=0))
+
+    assert (suggestion is not None) is expected
 
 
 def test_buy_win_rate_is_judged_by_net_return() -> None:
@@ -94,7 +108,7 @@ def test_buy_suggestion_reports_latest_signal_strategies() -> None:
         strategies=signals,  # the tracker votes exactly like the evaluation
     )
 
-    suggestion = suggestions.buy_suggestion(analysis)
+    suggestion = suggestions.buy_suggestion(analysis, min_closed_trades=1)
 
     assert suggestion is not None and suggestion.strategies == "MACD Short Swing"
 
@@ -181,8 +195,10 @@ def test_build_trade_suggestions_filters_and_sorts_workbook(tmp_path: Path) -> N
         workbook, sheet_name="Analyze Result", index=False
     )
 
-    result = suggestions.build_trade_suggestions(workbook)
+    result = suggestions.build_trade_suggestions(workbook, min_closed_trades=1)
 
     assert [buy.code for buy in result.buys] == ["1101", "1102"]
     assert [sell.code for sell in result.sells] == ["2317", "2330"]
     assert result.sells[1].gross_return_percent == pytest.approx(10.0)
+    # With the default minimum, two or three closed trades are too few.
+    assert suggestions.build_trade_suggestions(workbook).buys == []

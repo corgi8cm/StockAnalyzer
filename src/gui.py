@@ -28,6 +28,7 @@ from src.gui_forms import (  # noqa: F401 - re-exported for callers and tests
 )
 from src.models import AnalysisConfig, TradeSignal
 from src.suggestions import (
+    BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
     SELL_GROSS_RETURN_THRESHOLD,
     TradeSuggestions,
@@ -755,8 +756,8 @@ class StockAnalyzerGUI:
         ttk.Label(
             tab,
             text=(
-                f"買入建議：最近一段連續訊號為買入，且已平倉勝率超過 "
-                f"{BUY_WIN_RATE_THRESHOLD:.1f}%（以扣除成本後的淨報酬判斷）。\n"
+                f"買入建議：最近一段連續訊號為買入，已平倉交易至少 {BUY_MIN_CLOSED_TRADES} 筆，"
+                f"且已平倉勝率超過 {BUY_WIN_RATE_THRESHOLD:.1f}%（以扣除成本後的淨報酬判斷）。\n"
                 f"賣出建議：最近一段連續訊號為賣出，且以前一段連續買入訊號收盤價的平均"
                 f"對比最新一次賣出訊號收盤價計算的毛報酬大於 "
                 f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。"
