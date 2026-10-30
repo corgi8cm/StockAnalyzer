@@ -33,9 +33,12 @@ from src.constants import (
     SHEET_OPEN_PRICES,
     SHEET_SHORT_BIAS_RATIOS,
     SHEET_SHORT_TERM_RSI,
+    SHEET_TARGET_PRICE_STRATEGY,
+    SHEET_TARGET_PRICES,
     SHEET_VOLUME,
     SHEET_VOLUME_MOVING_AVERAGE,
     STOCK_DATA_FILENAME_SUFFIX,
+    TARGET_PRICE_STRATEGIES,
 )
 from src.data_processor import DateCalculator, normalize_stock_code
 from src.models import AnalysisConfig, FilteringConfig
@@ -45,7 +48,10 @@ from src.parser import (
     MACDAnalyzer,
     MovingAverageAnalyzer,
     RSIAnalyzer,
+    TargetPriceAnalyzer,
     VolumeMovingAverageAnalyzer,
+    describe_target_price,
+    target_price_settings,
 )
 from src.report_generator import (
     CalculationReportBuilder,
@@ -167,8 +173,15 @@ def run_calculate(
     df_close_prices: pd.DataFrame,
     config: AnalysisConfig | None = None,
     df_volume: pd.DataFrame | None = None,
+    df_high_prices: pd.DataFrame | None = None,
+    df_low_prices: pd.DataFrame | None = None,
 ) -> None:
-    """Calculate technical indicators for the last ``duration`` sessions."""
+    """Calculate technical indicators and target prices for the last
+    ``duration`` sessions.
+
+    Target prices of a strategy that needs high and low prices are skipped
+    when they are not provided.
+    """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     stock_count = len(df_close_prices["code"])
     if stock_count == 0:
@@ -274,6 +287,28 @@ def run_calculate(
         )
         builder.register_sheet(SHEET_VOLUME_MOVING_AVERAGE, df_volume_ma)
     builder.register_sheet(SHEET_INCREASE_RATE, df_increase_rate)
+
+    strategy, target_days, target_multiple = target_price_settings(analysis_config)
+    if strategy in TargetPriceAnalyzer.NEEDS_HIGH_LOW and (
+        df_high_prices is None or df_low_prices is None
+    ):
+        logger.warning(
+            "未提供最高價與最低價，略過%s目標價計算",
+            TARGET_PRICE_STRATEGIES[strategy],
+        )
+    else:
+        description = describe_target_price(analysis_config)
+        logger.info("計算目標價：%s", description)
+        df_target_prices = TargetPriceAnalyzer(
+            df_close_prices, df_high_prices, df_low_prices
+        ).build(strategy, duration, target_days, target_multiple)
+        builder.register_sheet(SHEET_TARGET_PRICES, df_target_prices)
+        builder.register_sheet(
+            SHEET_TARGET_PRICE_STRATEGY,
+            pd.DataFrame(
+                {"策略": [TARGET_PRICE_STRATEGIES[strategy]], "說明": [description]}
+            ),
+        )
     builder.build(date_obj.strftime("%Y-%m-%d"))
 
 
@@ -362,6 +397,14 @@ def _calculation_report_path(date: str) -> str:
     return f"{date}{CALCULATION_REPORT_FILENAME_SUFFIX}"
 
 
+def _read_optional_sheet(path: str, sheet_name: str) -> pd.DataFrame | None:
+    """``sheet_name`` of the workbook at ``path``, or ``None`` without it."""
+    try:
+        return pd.read_excel(path, sheet_name=sheet_name)
+    except ValueError:
+        return None
+
+
 def _download(
     from_list: str,
     date: str,
@@ -393,6 +436,12 @@ def _calculate(date: str, calculate_duration: int, config: AnalysisConfig) -> No
     volume = pd.read_excel(stock_data, sheet_name=SHEET_VOLUME)
     if close_prices.empty:
         raise ValueError("股票資料沒有任何股票，無法計算技術指標。")
+    high_low: dict[str, pd.DataFrame] = {}
+    if config.target_price_strategy in TargetPriceAnalyzer.NEEDS_HIGH_LOW:
+        high_low = {
+            "df_high_prices": pd.read_excel(stock_data, sheet_name=SHEET_HIGH_PRICES),
+            "df_low_prices": pd.read_excel(stock_data, sheet_name=SHEET_LOW_PRICES),
+        }
     run_calculate(
         calculate_duration,
         date,
@@ -400,6 +449,7 @@ def _calculate(date: str, calculate_duration: int, config: AnalysisConfig) -> No
         close_prices,
         config=config,
         df_volume=volume,
+        **high_low,
     )
 
 
@@ -460,6 +510,17 @@ def _analyze(
             calculation_report, sheet_name=SHEET_VOLUME_MOVING_AVERAGE
         )
 
+    # Calculation reports written before target prices existed have neither sheet.
+    target_prices = _read_optional_sheet(calculation_report, SHEET_TARGET_PRICES)
+    target_price_method: str | None = None
+    if target_prices is not None:
+        optional_data["df_target_prices"] = align_market_data_to_analysis_dates(
+            target_prices, "目標價", analysis_dates
+        )
+        strategy = _read_optional_sheet(calculation_report, SHEET_TARGET_PRICE_STRATEGY)
+        if strategy is not None and "說明" in strategy.columns and not strategy.empty:
+            target_price_method = str(strategy["說明"].iloc[0])
+
     # One fetch covers the previous US session of every analysis date.
     report_date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     signal_dates = [
@@ -483,6 +544,7 @@ def _analyze(
         enabled_trackers=enabled_trackers,
         us_market_moves=us_market_moves,
         us_market_history=us_market_history,
+        target_price_method=target_price_method,
         **optional_data,
     )
 

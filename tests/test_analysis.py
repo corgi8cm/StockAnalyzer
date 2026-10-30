@@ -533,7 +533,11 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
         us_market_history=history,
     )
 
-    assert received == {"us_market_moves": moves, "us_market_history": history}
+    assert received == {
+        "us_market_moves": moves,
+        "us_market_history": history,
+        "target_price_method": None,
+    }
 
 
 @pytest.mark.parametrize(
@@ -564,3 +568,70 @@ def test_build_stock_analysis_series_runs_trackers_whose_inputs_are_present() ->
         "Evaluation", "Close", "Bottom Rebound", "Drawdown Refill",
         "Top Pullback", "MACD Short Swing",
     ]
+
+
+def test_run_analyze_adds_target_prices_to_reports(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    columns = ["code", "name", "2026-10-12", "2026-10-13"]
+    long_rsi = pd.DataFrame([["2330", "TSMC", 25, 25]], columns=columns)
+    short_bias = pd.DataFrame([["2330", "TSMC", 0.1, 0.2]], columns=columns)
+    close_prices = pd.DataFrame([["2330", "TSMC", 100, 101]], columns=columns)
+    target_prices = pd.DataFrame([["2330", "TSMC", 108, 111.1]], columns=columns)
+
+    analysis.run_analyze(
+        "2026-10-13",
+        long_rsi,
+        short_bias,
+        close_prices,
+        enabled_trackers=["Bottom Rebound"],
+        df_target_prices=target_prices,
+        target_price_method="ATR 倍數：收盤價 + 2 × 14 日 ATR",
+    )
+
+    workbook = tmp_path / "2026-10-13_analyze_result.xlsx"
+    result = pd.read_excel(workbook, sheet_name="Analyze Result")
+    assert result["Description"].tolist() == [
+        "Evaluation", "Close", "Target Price", "Bottom Rebound",
+    ]
+    details = pd.read_excel(workbook, sheet_name="訊號明細")
+    assert details[["日期", "訊號", "收盤價", "目標價"]].to_dict("records") == [
+        {"日期": "2026-10-13", "訊號": "BUY", "收盤價": 101, "目標價": 111.1}
+    ]
+    chart = (tmp_path / "2026-10-13_signal_charts.html").read_text(encoding="utf-8")
+    assert '<th class="num">目標價</th>' in chart
+    assert "111.10（" in chart and "+10.00%" in chart
+    assert "｜目標價 111.1（+10.0%）" in chart
+    assert "ATR 倍數：收盤價 + 2 × 14 日 ATR" in chart
+
+
+def test_run_analyze_rejects_target_prices_for_other_stocks() -> None:
+    columns = ["code", "name", "2026-10-12"]
+    frame = pd.DataFrame([["2330", "TSMC", 50]], columns=columns)
+
+    with pytest.raises(ValueError, match="目標價 股票代號不一致"):
+        analysis.run_analyze(
+            "2026-10-13",
+            frame,
+            frame,
+            frame,
+            df_target_prices=pd.DataFrame([["2317", "Hon Hai", 60]], columns=columns),
+        )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"target_price_strategy": "typo"}, "未知的目標價策略"),
+        ({"target_price_atr_days": 0}, "目標價的天數"),
+        ({"target_price_bollinger_std": 0.0}, "目標價的天數"),
+        ({"target_price_atr_multiple": float("inf")}, "目標價的天數"),
+    ],
+)
+def test_validate_analysis_config_rejects_invalid_target_price_settings(
+    changes: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        analysis.validate_analysis_config(AnalysisConfig(**changes))  # type: ignore[arg-type]

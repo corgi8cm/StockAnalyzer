@@ -14,6 +14,7 @@ from src.constants import (
     DEFAULT_API_KEY_NAME,
     SHEET_BUY_SIGNALS,
     SHEET_SELL_SIGNALS,
+    TARGET_PRICE_STRATEGIES,
 )
 from src.models import AnalysisConfig, TradeSignal
 from src.tracker import (
@@ -51,6 +52,8 @@ class Field:
     filetypes: tuple[tuple[str, str], ...] = (("所有檔案", "*.*"),)
     minimum: float | None = None
     maximum: float | None = None
+    # ``(value, label)`` pairs of a ``choice`` field; the form shows labels.
+    choices: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -153,6 +156,26 @@ TRACKER_PARAMETER_FIELDS = {
     ),
 }
 
+TARGET_PRICE_FIELDS = (
+    Field(
+        "target_price_strategy",
+        "目標價策略",
+        "choice",
+        default=TARGET_PRICE_STRATEGIES[_DEFAULT_CONFIG.target_price_strategy],
+        choices=tuple(TARGET_PRICE_STRATEGIES.items()),
+    ),
+    _config_field("target_price_atr_days", "ATR 週期（ATR 倍數）"),
+    _config_field(
+        "target_price_atr_multiple", "ATR 倍數", "decimal", minimum=0.000001
+    ),
+    _config_field("target_price_high_days", "最高價回溯天數（近期高點）"),
+    _config_field("target_price_bollinger_days", "布林通道週期"),
+    _config_field(
+        "target_price_bollinger_std", "布林通道標準差倍數", "decimal", minimum=0.000001
+    ),
+)
+TARGET_PRICE_PARAMETER_KEYS = tuple(field.key for field in TARGET_PRICE_FIELDS)
+
 # Strategy parameters consumed while calculating indicators; every other
 # tracker parameter (plus the volume-average period) is used by analysis.
 CALCULATION_PARAMETER_KEYS = (
@@ -219,6 +242,11 @@ def _parse_field_value(
             raise ValueError(f"請填寫「{field.label}」。")
         return None
 
+    if field.kind == "choice":
+        for choice_value, choice_label in field.choices:
+            if value in {choice_label, choice_value}:
+                return choice_value
+        raise ValueError(f"「{field.label}」的選項無效：{value}")
     if field.kind == "file" and not Path(value).is_file():
         raise ValueError(f"「{field.label}」指定的檔案不存在：\n{value}")
     if field.kind == "save" and not Path(value).parent.is_dir():
@@ -354,6 +382,7 @@ FORMS = (
                     "rsi_long_term_range",
                     "ma_short_term_range",
                     *CALCULATION_PARAMETER_KEYS,
+                    *TARGET_PRICE_PARAMETER_KEYS,
                 ),
             ),
             ("analyze", "分析", ("date", "vip", *ANALYSIS_PARAMETER_KEYS)),

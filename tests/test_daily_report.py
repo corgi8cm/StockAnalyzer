@@ -497,3 +497,23 @@ def test_daily_workflow_saves_price_cache_even_when_run_fails() -> None:
     assert restore["with"]["key"] == save["with"]["key"]
     names = [step.get("name") for step in job["steps"]]
     assert names.index("Restore price cache") < names.index("Analyze and email reports") < names.index("Save price cache")
+
+
+def test_report_email_lists_target_prices(tmp_path: Path) -> None:
+    suggestions = TradeSuggestions(
+        buys=[BuySuggestion("3017", "奇鋐", D(2026, 10, 15), 3000.0, 5, 100.0, 13, 13,
+                            142.28, "", target_price=3150.0)],
+        sells=[SellSuggestion("4958", "臻鼎-KY", D(2026, 10, 12), 581.0, 7,
+                              D(2026, 8, 21), D(2026, 10, 2), 482.79, 20.34, "",
+                              target_price=560.5)],
+    )
+
+    body = _parse(
+        daily_report.build_report_email(_reports(tmp_path), SETTINGS, suggestions)
+    ).get_body(preferencelist=("plain",)).get_content()
+
+    assert "｜收盤 3,000｜目標價 3,150.00（+5.00%）｜勝率" in body
+    assert "均價 482.79｜買入目標價 560.50｜毛報酬" in body
+    assert "目標價" not in daily_report.build_report_email(
+        _reports(tmp_path), SETTINGS, SUGGESTIONS
+    ).get_body(preferencelist=("plain",)).get_content()

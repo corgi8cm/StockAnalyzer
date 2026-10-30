@@ -211,6 +211,16 @@ def _us_market_lines(analyze_result: Path) -> list[str]:
     ]
 
 
+def _target_text(
+    target_price: float | None, upside: float | None = None, label: str = "目標價"
+) -> str:
+    if target_price is None:
+        return ""
+    return f"｜{label} {target_price:,.2f}" + (
+        "" if upside is None else f"（{upside:+.2f}%）"
+    )
+
+
 def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
     lines = [
         f"買入建議（{len(suggestions.buys)} 檔；最近連續買入、已平倉 ≥ "
@@ -218,7 +228,8 @@ def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
     ]
     lines += [
         f"  {s.code} {s.name}｜最近買入 {s.signal_date}（連續 {s.buy_count} 次）"
-        f"｜收盤 {s.close_price:,.10g}｜勝率 {s.win_rate:.1f}%（{s.wins}/{s.closed_trades}）"
+        f"｜收盤 {s.close_price:,.10g}{_target_text(s.target_price, s.target_upside_percent)}"
+        f"｜勝率 {s.win_rate:.1f}%（{s.wins}/{s.closed_trades}）"
         f"｜累計淨報酬 {s.cumulative_net_return:+.2f}%"
         for s in suggestions.buys[:MAX_LISTED_SUGGESTIONS]
     ] or ["  （無）"]
@@ -229,6 +240,7 @@ def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
     lines += [
         f"  {s.code} {s.name}｜賣出 {s.sell_date} 收盤 {s.sell_price:,.10g}"
         f"｜前段 {s.buy_count} 次買入均價 {s.average_buy_price:,.2f}"
+        f"{_target_text(s.target_price, label='買入目標價')}"
         f"｜毛報酬 {s.gross_return_percent:+.2f}%"
         for s in suggestions.sells[:MAX_LISTED_SUGGESTIONS]
     ] or ["  （無）"]

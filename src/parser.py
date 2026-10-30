@@ -13,6 +13,8 @@ import numpy as np
 import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
+from src.constants import TARGET_PRICE_STRATEGIES
+from src.models import AnalysisConfig
 from src.retriever import Retriever
 
 logger = logging.getLogger(__name__)
@@ -429,3 +431,114 @@ class IncreaseRateAnalyzer:
                 _window_sums(increases, duration - 1) / duration * 100, 2
             )
         return _labelled_frame(self.close_prices, output_dates, rates)
+
+
+def target_price_settings(config: AnalysisConfig) -> tuple[str, int, float]:
+    """``(strategy, days, multiple)`` of ``config``'s target-price strategy;
+    ``recent_high`` has no multiple."""
+    strategy = config.target_price_strategy
+    settings = {
+        "atr": (config.target_price_atr_days, config.target_price_atr_multiple),
+        "recent_high": (config.target_price_high_days, 1.0),
+        "bollinger": (
+            config.target_price_bollinger_days,
+            config.target_price_bollinger_std,
+        ),
+    }
+    if strategy not in settings:
+        raise ValueError(f"未知的目標價策略：{strategy}")
+    days, multiple = settings[strategy]
+    return strategy, days, multiple
+
+
+def describe_target_price(config: AnalysisConfig) -> str:
+    """e.g. ``ATR 倍數：收盤價 + 2 × 14 日 ATR``."""
+    strategy, days, multiple = target_price_settings(config)
+    rule = {
+        "atr": f"收盤價 + {multiple:g} × {days} 日 ATR",
+        "recent_high": f"近 {days} 日最高價",
+        "bollinger": f"{days} 日均價 + {multiple:g} 倍標準差",
+    }[strategy]
+    return f"{TARGET_PRICE_STRATEGIES[strategy]}：{rule}"
+
+
+class TargetPriceAnalyzer:
+    """Daily target prices from one of ``TARGET_PRICE_STRATEGIES``.
+
+    * ``atr``: close plus ``multiple`` times the average true range, where the
+      true range is the largest of high − low, |high − previous close| and
+      |low − previous close|.
+    * ``recent_high``: the highest high of the last ``days`` sessions.
+    * ``bollinger``: the ``days``-close average plus ``multiple`` population
+      standard deviations (the upper Bollinger band).
+
+    Dates without a full window are NaN. High and low prices are matched to
+    the closes by stock code.
+    """
+
+    NEEDS_HIGH_LOW = frozenset({"atr", "recent_high"})
+
+    def __init__(
+        self,
+        close_prices: pd.DataFrame,
+        high_prices: pd.DataFrame | None = None,
+        low_prices: pd.DataFrame | None = None,
+    ) -> None:
+        _require_labels(close_prices, "Target price")
+        self.close_prices = close_prices
+        self.high_prices = high_prices
+        self.low_prices = low_prices
+
+    def _aligned(self, frame: pd.DataFrame, dates: Sequence[object]) -> np.ndarray:
+        """``frame``'s values on ``dates`` in close-price stock order."""
+        _require_labels(frame, "Target price")
+        indexed = frame.set_axis(pd.Index(frame["code"].astype(str)), axis=0)
+        indexed = indexed.loc[~indexed.index.duplicated()]
+        rows = indexed.reindex(
+            index=self.close_prices["code"].astype(str), columns=list(dates)
+        )
+        return rows.apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+
+    def build(
+        self,
+        strategy: str,
+        history_days: int,
+        days: int,
+        multiple: float = 1.0,
+    ) -> pd.DataFrame:
+        """Target prices for the last ``history_days`` dates."""
+        if strategy not in TARGET_PRICE_STRATEGIES:
+            raise ValueError(f"未知的目標價策略：{strategy}")
+        if days <= 0 or history_days <= 0:
+            raise ValueError("Target-price periods must be positive.")
+        dates = _date_columns(self.close_prices)
+        closes = pd.DataFrame(_numeric_values(self.close_prices, dates).T)
+        if strategy in self.NEEDS_HIGH_LOW:
+            if self.high_prices is None or self.low_prices is None:
+                raise ValueError(
+                    f"{TARGET_PRICE_STRATEGIES[strategy]}目標價需要最高價與最低價。"
+                )
+            highs = pd.DataFrame(self._aligned(self.high_prices, dates).T)
+            lows = pd.DataFrame(self._aligned(self.low_prices, dates).T)
+        if strategy == "atr":
+            previous = closes.shift(1)
+            true_range = pd.concat(
+                [
+                    highs - lows,
+                    (highs - previous).abs(),
+                    (lows - previous).abs(),
+                ]
+            ).groupby(level=0).max()
+            # The first session has no previous close: its range is high − low.
+            true_range.iloc[0] = (highs - lows).iloc[0]
+            average = true_range.rolling(days, min_periods=days).mean()
+            targets = closes + multiple * average
+        elif strategy == "recent_high":
+            targets = highs.rolling(days, min_periods=days).max()
+        else:
+            window = closes.rolling(days, min_periods=days)
+            targets = window.mean() + multiple * window.std(ddof=0)
+        values = np.round(targets.to_numpy().T, 2)
+        return _labelled_frame(
+            self.close_prices, dates[-history_days:], values[:, -history_days:]
+        )

@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from src.gui.base import GuiBase
 from src.gui_forms import (
     DEFAULT_ENABLED_TRACKERS,
+    TARGET_PRICE_FIELDS,
     TRACKER_PARAMETER_FIELDS,
     TRACKERS,
     Field,
@@ -108,6 +109,7 @@ class WorkflowTab(GuiBase):
         fields_frame.columnconfigure(0, weight=1)
         fields_frame.columnconfigure(1, weight=1)
         if action == "full_analysis":
+            form_fields.update(self._add_target_price_controls(content))
             form_fields.update(self._add_strategy_controls(content, "analyze"))
 
         for action_name, _, field_keys in actions:
@@ -134,6 +136,36 @@ class WorkflowTab(GuiBase):
         )
         for child in widget.winfo_children():
             cls._bind_mousewheel_to_widget_tree(child, canvas)
+
+    def _add_target_price_controls(
+        self, parent: ttk.Frame
+    ) -> dict[str, tuple[Field, tk.StringVar]]:
+        frame = ttk.LabelFrame(parent, text="目標價策略（計算）", padding=(10, 8))
+        frame.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(
+            frame,
+            text=(
+                "計算步驟依所選策略算出每日目標價並寫入計算報表；分析後的訊號圖表、"
+                "訊號明細與買賣建議會顯示訊號當日的目標價。"
+                "ATR 倍數＝收盤價＋倍數×ATR；近期高點＝回溯期間最高價；"
+                "布林通道上緣＝均價＋倍數×標準差。只會使用所選策略的參數。"
+            ),
+            foreground="#334155",
+            wraplength=850,
+        ).grid(row=0, column=0, columnspan=3, sticky=tk.W)
+        fields: dict[str, tuple[Field, tk.StringVar]] = {}
+        for index, field in enumerate(TARGET_PRICE_FIELDS):
+            row, column = divmod(index, 3)
+            variable = tk.StringVar(value=field.default)
+            fields[field.key] = (field, variable)
+            field_frame = ttk.Frame(frame)
+            field_frame.grid(
+                row=row + 1, column=column, sticky=tk.EW, padx=(0, 12), pady=4
+            )
+            self._create_inline_field(field_frame, field, variable, width=16)
+        for column in range(3):
+            frame.columnconfigure(column, weight=1)
+        return fields
 
     def _add_strategy_controls(
         self, parent: ttk.Frame, action: str
@@ -249,7 +281,17 @@ class WorkflowTab(GuiBase):
         ttk.Label(parent, text=field.label).pack(anchor=tk.W)
         input_frame = ttk.Frame(parent)
         input_frame.pack(fill=tk.X, pady=(2, 0))
-        entry = ttk.Entry(input_frame, textvariable=variable, width=width or 28)
+        entry = (
+            ttk.Combobox(
+                input_frame,
+                textvariable=variable,
+                values=[label for _, label in field.choices],
+                state="readonly",
+                width=width or 28,
+            )
+            if field.kind == "choice"
+            else ttk.Entry(input_frame, textvariable=variable, width=width or 28)
+        )
         entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         if field.kind in {"file", "save"}:
             ttk.Button(

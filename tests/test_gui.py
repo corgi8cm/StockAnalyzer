@@ -14,6 +14,7 @@ import pytest
 from src import gui as gui_module
 from src.gui import (
     FORMS,
+    TARGET_PRICE_FIELDS,
     TRACKER_PARAMETER_FIELDS,
     Field,
     HistoryPanel,
@@ -75,7 +76,7 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         field.key
         for tracker_fields in TRACKER_PARAMETER_FIELDS.values()
         for field in tracker_fields
-    }
+    } | {field.key for field in TARGET_PRICE_FIELDS}
     assert MACDTracker in gui_module.TRACKERS
     assert VolumeChipOscillationTracker in gui_module.TRACKERS
     assert {
@@ -129,6 +130,12 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         "macd_signal_period",
         "macd_history_days",
         "volume_chip_ma_days",
+        "target_price_strategy",
+        "target_price_atr_days",
+        "target_price_atr_multiple",
+        "target_price_high_days",
+        "target_price_bollinger_days",
+        "target_price_bollinger_std",
     }
     assert fields_by_action["analyze"] == {
         "date",
@@ -224,6 +231,18 @@ def test_tracker_parameters_start_collapsed_and_can_be_toggled() -> None:
         (False,),
     ]
     toggle_button.configure.assert_called_with(text="顯示策略參數 ▸")
+
+
+def test_parse_field_value_maps_choice_labels_to_values() -> None:
+    (strategy_field,) = (
+        field for field in TARGET_PRICE_FIELDS if field.key == "target_price_strategy"
+    )
+
+    assert strategy_field.default == "ATR 倍數"
+    assert _parse_field_value(strategy_field, "布林通道上緣") == "bollinger"
+    assert _parse_field_value(strategy_field, "recent_high") == "recent_high"
+    with pytest.raises(ValueError, match="選項無效"):
+        _parse_field_value(strategy_field, "typo")
 
 
 def test_parse_field_value_checks_numeric_bounds() -> None:
@@ -1173,12 +1192,13 @@ def test_show_suggestions_fills_both_tables() -> None:
     )
 
     assert app.buy_suggestion_table.rows == [(
-        ("2330", "TSMC", "2026-10-28", 2, "1,035", "66.7%（2/3）", "-1.23%", "Bottom Rebound"),
+        ("2330", "TSMC", "2026-10-28", 2, "1,035", "—", "66.7%（2/3）", "-1.23%",
+         "Bottom Rebound"),
         ("negative",),
     )]
     assert app.sell_suggestion_table.rows == [(
         ("2317", "Hon Hai", "2026-10-28", "220", "3 次（2026-10-20～2026-10-22）",
-         "200.00", "+10.00%", "—"),
+         "200.00", "—", "+10.00%", "—"),
         ("positive",),
     )]
     app._finish.assert_called_once_with("買入建議 1 檔、賣出建議 1 檔")
@@ -1246,3 +1266,45 @@ def test_macd_strategy_is_disabled_by_default() -> None:
         "Top Pullback",
         "Volume & Chip Oscillation",
     )
+
+
+def test_show_suggestions_lists_target_prices() -> None:
+    import datetime
+
+    from src.suggestions import BuySuggestion, SellSuggestion, TradeSuggestions
+
+    app = _suggestion_app()
+    app.buy_suggestion_table = Mock()
+    app.buy_suggestion_table.get_children.return_value = ()
+    app.sell_suggestion_table = Mock()
+    app.sell_suggestion_table.get_children.return_value = ()
+    app._finish = Mock()
+    app._append_log = Mock()
+    day = datetime.date
+
+    app._show_suggestions(
+        TradeSuggestions(
+            buys=[BuySuggestion("2330", "TSMC", day(2026, 10, 28), 1000.0, 2,
+                                66.7, 3, 2, 1.0, "", target_price=1050.0)],
+            sells=[SellSuggestion("2317", "Hon Hai", day(2026, 10, 28), 220.0, 3,
+                                  day(2026, 10, 20), day(2026, 10, 22), 200.0, 10.0, "",
+                                  target_price=215.5)],
+        )
+    )
+
+    buy_values = app.buy_suggestion_table.insert.call_args.kwargs["values"]
+    sell_values = app.sell_suggestion_table.insert.call_args.kwargs["values"]
+    assert buy_values[5] == "1,050.00（+5.00%）"
+    assert sell_values[6] == "215.50"
+
+
+def test_calculate_form_has_a_target_price_strategy_dropdown(real_gui: StockAnalyzerGUI) -> None:
+    field, variable = real_gui.fields["calculate"]["target_price_strategy"]
+
+    assert field.kind == "choice"
+    assert variable.get() == "ATR 倍數"
+    variable.set("近期高點")
+    try:
+        assert _parse_field_value(field, variable.get()) == "recent_high"
+    finally:
+        variable.set(field.default)

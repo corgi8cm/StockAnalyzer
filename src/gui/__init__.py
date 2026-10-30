@@ -17,6 +17,7 @@ from src.gui.order_tab import (
 )
 from src.gui_forms import (
     FORMS,
+    TARGET_PRICE_FIELDS,
     TRACKER_PARAMETER_FIELDS,
     TRACKERS,
     Field,
@@ -29,6 +30,7 @@ from src.gui_forms import (
 __all__ = [
     "FORMS",
     "TRACKERS",
+    "TARGET_PRICE_FIELDS",
     "TRACKER_PARAMETER_FIELDS",
     "Field",
     "Form",

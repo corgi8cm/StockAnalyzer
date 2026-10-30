@@ -33,6 +33,7 @@ from src.signal_report import (
     compounded_return_percent,
     net_return_percent,
     summarize_analyze_signals,
+    target_price_value,
 )
 from src.us_market import (
     US_INDICES,
@@ -44,12 +45,14 @@ from src.us_market import (
 
 @dataclass(frozen=True)
 class StockSignal:
-    """A BUY or SELL signal with a valid close and the strategies behind it."""
+    """A BUY or SELL signal with a valid close, the strategies behind it and
+    its date's target price (``None`` when the report has none)."""
 
     signal_date: datetime.date
     signal: str
     close_price: float
     strategies: tuple[str, ...]
+    target_price: float | None = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,7 @@ def _analyze_stock(
                 signal,
                 price,
                 tuple(_strategies_voting(stock.strategies, column, signal.lower())),
+                target_price_value(stock.target, column),
             )
         )
 
@@ -198,7 +202,8 @@ def load_trade_history(analyze_data_file: str | Path) -> TradeHistory:
 
 
 SIGNAL_DETAIL_COLUMNS = [
-    "股票代號", "股票名稱", "日期", "訊號", "收盤價", "判斷策略", "平倉淨報酬(%)",
+    "股票代號", "股票名稱", "日期", "訊號", "收盤價", "目標價", "判斷策略",
+    "平倉淨報酬(%)",
 ]
 US_MARKET_DETAIL_COLUMNS = [
     "前一交易日美股", "美股交易日", *(f"{name}(%)" for _, name in US_INDICES),
@@ -247,6 +252,7 @@ def build_report_sheets(
                 "日期": signal.signal_date.isoformat(),
                 "訊號": signal.signal,
                 "收盤價": signal.close_price,
+                "目標價": signal.target_price,
                 "判斷策略": "、".join(signal.strategies),
                 "平倉淨報酬(%)": _percent(
                     exit_returns.get(signal.signal_date.isoformat())

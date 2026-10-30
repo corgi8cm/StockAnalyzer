@@ -47,6 +47,12 @@ class AnalysisConfig:
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
     increase_rate_duration: int = 30
+    target_price_strategy: str = "atr"
+    target_price_atr_days: int = 14
+    target_price_atr_multiple: float = 2.0
+    target_price_high_days: int = 60
+    target_price_bollinger_days: int = 20
+    target_price_bollinger_std: float = 2.0
 
     def get_max_value(self) -> float:
         """Get the maximum value among all numeric configuration parameters."""
