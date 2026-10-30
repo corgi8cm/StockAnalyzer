@@ -699,8 +699,11 @@ def test_daily_quotes_logs_progress(
         retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 59)
 
     assert "daily_quotes: 0 of 60 sessions cached; requesting 60" in caplog.text
-    assert "daily_quotes progress: 25/60 sessions" in caplog.text
-    assert "daily_quotes progress: 50/60 sessions" in caplog.text
+    progress = [line for line in caplog.text.splitlines() if "daily_quotes progress" in line]
+    assert [line.split("progress: ")[1].split(" sessions")[0] for line in progress] == [
+        "10/60", "20/60", "30/60", "40/60", "50/60", "60/60",
+    ]
+    assert progress[0].endswith("? MB traffic left)")
 
 
 def test_daily_quotes_keeps_progress_when_run_is_cancelled(
@@ -728,3 +731,69 @@ def test_daily_quotes_keeps_progress_when_run_is_cancelled(
 
     assert answered == [datetime.date(2024, 1, 8), datetime.date(2024, 1, 5)]
     assert requests == [datetime.date(2024, 1, day) for day in (4, 3, 2, 1)]
+
+
+def test_daily_quotes_skip_stocks_without_complete_prices(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Regression: NaN prices (no trades that day) were stored as NULL and
+    # raised "NOT NULL constraint failed: daily_quotes.open".
+    friday = datetime.date(2024, 1, 5)
+    nan = float("nan")
+    quotes = SimpleNamespace(
+        Date=[friday] * 6,
+        Code=["2330", "9999", "8888", "7777", "6666", "5555"],
+        Open=[590, nan, None, 10, 0, 20],
+        High=[595, nan, None, 11, 1, 21],
+        Low=[585, nan, None, 9, 0, 19],
+        Close=[592, nan, None, 10, 0, 20],
+        Volume=[1000, 0, None, float("inf"), 5, -1],
+    )
+    retriever, _ = _daily_quotes_retriever(monkeypatch, tmp_path, {friday: quotes})
+
+    result = retriever.get_daily_kbars_map(["2330", "9999", "8888"], friday, 0)
+
+    assert result is not None
+    assert list(result) == ["2330"]
+    assert result["2330"].Close == [592.0]
+    cached, requests = _daily_quotes_retriever(monkeypatch, tmp_path, {})
+    assert cached.get_daily_kbars_map(["2330"], friday, 0)["2330"].Open == [590.0]
+    assert requests == []
+
+
+def test_daily_quotes_stop_when_daily_traffic_runs_low(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    sessions = sorted(DateCalculator.get_workdays(datetime.date(2024, 6, 28), 29))
+    retriever, requests = _daily_quotes_retriever(monkeypatch, tmp_path, _quotes_by_date(sessions))
+    remaining = iter([200, 40])  # MB left at the 10th and 20th session
+    retriever.api.usage = lambda: SimpleNamespace(remaining_bytes=next(remaining) * 1024 * 1024)
+
+    with caplog.at_level("INFO", logger="src.retriever"):
+        result = retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 29)
+
+    assert len(requests) == 20
+    # The newest 20 of 30 sessions (above coverage) are used now ...
+    assert result is not None and len(result["2330"].Close) == 20
+    assert "(0 s, 200.0 MB traffic left)" in caplog.text
+    assert "Stopping daily_quotes with 40.0 MB of Shioaji traffic left" in caplog.text
+    # ... and the next run only fetches the 10 oldest ones.
+    resumed, more = _daily_quotes_retriever(monkeypatch, tmp_path, _quotes_by_date(sessions))
+    full = resumed.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 29)
+    assert sorted(more) == sessions[:10]
+    assert full is not None and len(full["2330"].Close) == 30
+
+
+def test_daily_quotes_continue_when_usage_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sessions = sorted(DateCalculator.get_workdays(datetime.date(2024, 6, 28), 19))
+    retriever, requests = _daily_quotes_retriever(monkeypatch, tmp_path, _quotes_by_date(sessions))
+
+    def broken_usage() -> object:
+        raise RuntimeError("usage endpoint down")
+
+    retriever.api.usage = broken_usage
+
+    assert retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 19) is not None
+    assert len(requests) == 20

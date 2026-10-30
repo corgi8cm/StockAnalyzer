@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import math
 import re
 import sqlite3
 import time
@@ -46,7 +47,11 @@ class Retriever:
     # Sessions are requested newest first; this many failures in a row means
     # older dates are out of the API's reach, so stop asking.
     DAILY_QUOTES_MAX_CONSECUTIVE_FAILURES = 10
-    DAILY_QUOTES_PROGRESS_EVERY = 25
+    # Progress is logged, and the daily traffic budget checked, this often.
+    DAILY_QUOTES_PROGRESS_EVERY = 10
+    # Stop downloading below this much Shioaji traffic left for the day so the
+    # account is not locked out; the cache lets the next run continue.
+    DAILY_QUOTES_MIN_REMAINING_BYTES = 50 * 1024 * 1024
 
     def __init__(
         self,
@@ -191,12 +196,21 @@ class Retriever:
             if self._is_final_session(session.strftime("%Y%m%d")):
                 self._store_daily_quotes(session, session_rows)
             if index % self.DAILY_QUOTES_PROGRESS_EVERY == 0:
+                remaining = self._remaining_usage_bytes()
                 logger.info(
-                    "daily_quotes progress: %s/%s sessions (%.0f s)",
+                    "daily_quotes progress: %s/%s sessions (%.0f s, %s MB traffic left)",
                     index,
                     len(missing),
                     time.monotonic() - started,
+                    "?" if remaining is None else f"{remaining / 1024 / 1024:.1f}",
                 )
+                if remaining is not None and remaining < self.DAILY_QUOTES_MIN_REMAINING_BYTES:
+                    logger.warning(
+                        "Stopping daily_quotes with %.1f MB of Shioaji traffic left; "
+                        "cached sessions are kept and the rest will be fetched next run.",
+                        remaining / 1024 / 1024,
+                    )
+                    break
 
         if len(served) < len(sessions) * self.DAILY_QUOTES_MIN_COVERAGE:
             logger.warning(
@@ -251,22 +265,36 @@ class Retriever:
     def _daily_quote_rows(
         quotes: object, session: datetime.date
     ) -> List[tuple[str, float, float, float, float, float]]:
-        """``(code, open, high, low, close, volume)`` rows dated ``session``."""
-        rows = []
+        """``(code, open, high, low, close, volume)`` rows dated ``session``.
+
+        Stocks without a complete quote that day (e.g. no trades, reported as
+        NaN/None prices) are skipped.
+        """
+        rows: List[tuple[str, float, float, float, float, float]] = []
         for index, code in enumerate(getattr(quotes, "Code", None) or []):
             if pd.Timestamp(quotes.Date[index]).date() != session:  # type: ignore[attr-defined]
                 continue
-            rows.append(
-                (
-                    str(code).strip(),
-                    float(quotes.Open[index]),  # type: ignore[attr-defined]
-                    float(quotes.High[index]),  # type: ignore[attr-defined]
-                    float(quotes.Low[index]),  # type: ignore[attr-defined]
-                    float(quotes.Close[index]),  # type: ignore[attr-defined]
-                    float(quotes.Volume[index]),  # type: ignore[attr-defined]
+            try:
+                values = tuple(
+                    float(getattr(quotes, field)[index])
+                    for field in ("Open", "High", "Low", "Close", "Volume")
                 )
-            )
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(value) for value in values):
+                continue
+            if min(values[:4]) <= 0 or values[4] < 0:
+                continue
+            open_, high, low, close, volume = values
+            rows.append((str(code).strip(), open_, high, low, close, volume))
         return rows
+
+    def _remaining_usage_bytes(self) -> int | None:
+        """Remaining Shioaji traffic for today, or ``None`` if unavailable."""
+        try:
+            return int(self.api.usage().remaining_bytes)
+        except Exception:  # noqa: BLE001 - usage is advisory only
+            return None
 
     def _daily_quotes_connection(self) -> sqlite3.Connection:
         self.price_cache_path.parent.mkdir(parents=True, exist_ok=True)
