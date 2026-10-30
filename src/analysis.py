@@ -5,7 +5,6 @@ import datetime
 import logging
 import math
 from collections.abc import Mapping, Sequence
-from typing import Any
 
 import pandas as pd
 
@@ -18,7 +17,6 @@ from src.data_processor import normalize_stock_code
 from src.models import AnalysisConfig
 from src.signal_report import generate_signal_html_report
 from src.tracker import (
-    NAN,
     BottomRebound,
     DailyBar,
     DrawdownRefill,
@@ -173,12 +171,6 @@ def build_trackers(
     return [tracker for tracker in trackers if tracker.NAME in selected_names]
 
 
-def _number(value: Any) -> float:
-    """``value`` as a float, with blanks and non-numbers as NaN."""
-    number = pd.to_numeric(value, errors="coerce")
-    return NAN if pd.isna(number) else float(number)
-
-
 def build_stock_analysis_series(
     inputs: Mapping[str, pd.Series],
     is_vip: bool = False,
@@ -244,9 +236,14 @@ def build_stock_analysis_series(
         "Close": {},
         **{tracker.NAME: {} for tracker in active_trackers},
     }
-    for column in data_cols:
+    # One float array per input; blanks and non-numbers become NaN.
+    values_by_field = {
+        field: pd.to_numeric(row[data_cols], errors="coerce").to_numpy(dtype=float)
+        for field, row in inputs.items()
+    }
+    for index, column in enumerate(data_cols):
         bar = DailyBar(
-            **{field: _number(row[column]) for field, row in inputs.items()}
+            **{field: float(values[index]) for field, values in values_by_field.items()}
         )
         for tracker in active_trackers:
             tracker.update(bar)
@@ -276,8 +273,9 @@ def _rows_by_stock_code(
     label: str,
     expected_codes: set[str] | None = None,
     expected_dates: set[object] | None = None,
-) -> tuple[dict[str, pd.Series], set[object]]:
-    """Index one analysis input by stock code and validate its shape."""
+) -> tuple[pd.DataFrame, set[object]]:
+    """Index one analysis input by normalized stock code and validate its
+    shape; each row keeps its ``code`` and ``name`` columns."""
     required_columns = {"code", "name"}
     missing_columns = required_columns.difference(frame.columns)
     if missing_columns:
@@ -293,16 +291,18 @@ def _rows_by_stock_code(
     if expected_dates is not None and date_columns != expected_dates:
         raise ValueError(f"{label} 的日期欄位與其他分析資料不一致。")
 
-    rows: dict[str, pd.Series] = {}
-    for _, row in frame.iterrows():
-        code = normalize_stock_code(row["code"]) or str(row["code"])
-        if code in rows:
-            raise ValueError(f"{label} 包含重複股票代號：{code}。")
-        rows[code] = row
+    codes = [
+        normalize_stock_code(code) or str(code) for code in frame["code"].tolist()
+    ]
+    rows = frame.set_axis(pd.Index(codes), axis=0)
+    duplicated = rows.index[rows.index.duplicated()]
+    if len(duplicated):
+        raise ValueError(f"{label} 包含重複股票代號：{duplicated[0]}。")
 
-    if expected_codes is not None and rows.keys() != expected_codes:
-        missing = expected_codes.difference(rows)
-        unexpected = rows.keys() - expected_codes
+    row_codes = set(codes)
+    if expected_codes is not None and row_codes != expected_codes:
+        missing = expected_codes.difference(row_codes)
+        unexpected = row_codes - expected_codes
         details = []
         if missing:
             details.append("缺少 " + "、".join(sorted(missing)))
@@ -372,12 +372,12 @@ def run_analyze(
     long_rsi_rows, date_columns = _rows_by_stock_code(
         df_long_rsi, "長期 RSI"
     )
-    short_rsi_rows: dict[str, pd.Series] | None = None
+    short_rsi_rows: pd.DataFrame | None = None
     if df_short_rsi is not None:
         short_rsi_rows, _ = _rows_by_stock_code(
             df_short_rsi,
             "短期 RSI",
-            expected_codes=set(long_rsi_rows),
+            expected_codes=set(long_rsi_rows.index),
             expected_dates=date_columns,
         )
     elif BottomRebound.NAME in (enabled_trackers or [BottomRebound.NAME]):
@@ -387,13 +387,13 @@ def run_analyze(
     short_bias_rows, _ = _rows_by_stock_code(
         df_short_bias,
         "短期 BIAS",
-        expected_codes=set(long_rsi_rows),
+        expected_codes=set(long_rsi_rows.index),
         expected_dates=date_columns,
     )
     close_price_rows, _ = _rows_by_stock_code(
         df_close_prices,
         "收盤價",
-        expected_codes=set(long_rsi_rows),
+        expected_codes=set(long_rsi_rows.index),
         expected_dates=date_columns,
     )
     volume_chip_frames = (
@@ -416,7 +416,7 @@ def run_analyze(
         raise ValueError(
             "啟用成交量與籌碼震盪策略時必須提供 Open、High、Low、Volume 與 Volume MA。"
         )
-    volume_chip_rows: tuple[dict[str, pd.Series], ...] | None = None
+    volume_chip_rows: tuple[pd.DataFrame, ...] | None = None
     if all(frame is not None for frame in volume_chip_frames):
         labels = (
             "開盤價",
@@ -429,7 +429,7 @@ def run_analyze(
             _rows_by_stock_code(
                 frame,
                 label,
-                expected_codes=set(long_rsi_rows),
+                expected_codes=set(long_rsi_rows.index),
                 expected_dates=date_columns,
             )[0]
             for frame, label in zip(volume_chip_frames, labels)
@@ -444,11 +444,7 @@ def run_analyze(
         frame is not None for frame in macd_frames
     ):
         raise ValueError("啟用 MACD 策略時必須提供 DIF、Signal 與 Histogram。")
-    macd_rows: tuple[
-        dict[str, pd.Series],
-        dict[str, pd.Series],
-        dict[str, pd.Series],
-    ] | None = None
+    macd_rows: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame] | None = None
     if (
         df_macd_dif is not None
         and df_macd_signal is not None
@@ -458,19 +454,19 @@ def run_analyze(
             _rows_by_stock_code(
                 df_macd_dif,
                 "MACD DIF",
-                expected_codes=set(long_rsi_rows),
+                expected_codes=set(long_rsi_rows.index),
                 expected_dates=date_columns,
             )[0],
             _rows_by_stock_code(
                 df_macd_signal,
                 "MACD Signal",
-                expected_codes=set(long_rsi_rows),
+                expected_codes=set(long_rsi_rows.index),
                 expected_dates=date_columns,
             )[0],
             _rows_by_stock_code(
                 df_macd_histogram,
                 "MACD Histogram",
-                expected_codes=set(long_rsi_rows),
+                expected_codes=set(long_rsi_rows.index),
                 expected_dates=date_columns,
             )[0],
         )
@@ -491,7 +487,7 @@ def run_analyze(
         "套用於清單內股票" if df_vip is not None else "未使用",
     )
 
-    rows_by_input: dict[str, dict[str, pd.Series]] = {
+    rows_by_input: dict[str, pd.DataFrame] = {
         "long_rsi": long_rsi_rows,
         "bias": short_bias_rows,
         "close": close_price_rows,
@@ -506,10 +502,10 @@ def run_analyze(
         rows_by_input.update(
             zip(("open", "high", "low", "volume", "volume_ma"), volume_chip_rows)
         )
-    for code in long_rsi_rows:
+    for code in long_rsi_rows.index:
         series_results.extend(
             build_stock_analysis_series(
-                {field: rows[code] for field, rows in rows_by_input.items()},
+                {field: rows.loc[code] for field, rows in rows_by_input.items()},
                 is_vip=code in vip_codes,
                 config=config,
                 enabled_trackers=enabled_trackers,

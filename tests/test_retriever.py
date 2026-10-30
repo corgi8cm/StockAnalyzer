@@ -1,4 +1,5 @@
 import datetime
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -247,6 +248,39 @@ def test_get_kbars_seeds_cache_from_existing_stock_data_reports(
 
     assert result is not None
     assert result.Close == [100]
+
+
+def test_cache_seeding_skips_blank_closes_and_rows_without_a_code(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    pd.DataFrame(
+        {
+            "code": [2330, None, 50],
+            "name": ["TSMC", "Blank", "ETF"],
+            "20240104": [99, 1, None],
+            "20240105": [100, 2, 150],
+        }
+    ).to_excel(tmp_path / "2024-01-08_stock_data.xlsx", sheet_name="Close Prices", index=False)
+    cache = tmp_path / "prices.sqlite3"
+    retriever = make_retriever(price_cache_path=cache)
+    monkeypatch.setattr(
+        retriever,
+        "retrieve_kbars",
+        lambda *_: KbarsData(Close=[98], Volume=[25], ts=[pd.Timestamp("2024-01-05").value]),
+    )
+
+    retriever.get_kbars("2330", datetime.date(2024, 1, 8), 1)
+
+    with sqlite3.connect(cache) as connection:
+        rows = connection.execute(
+            "SELECT code, trade_date, close FROM close_prices ORDER BY code, trade_date"
+        ).fetchall()
+    assert rows == [
+        ("0050", "20240105", 150.0),
+        ("2330", "20240104", 99.0),
+        ("2330", "20240105", 100.0),
+    ]
 
 
 def test_retrieve_kbars_calls_api_and_converts_response(

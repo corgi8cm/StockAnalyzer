@@ -730,7 +730,11 @@ def _us_market_by_signal(analyze_data_file: str | Path) -> dict[tuple[str, str],
     if not {"股票代號", "日期", "前一交易日美股"}.issubset(details.columns):
         return {}
     return {
-        (normalize_stock_code(row["股票代號"]) or str(row["股票代號"]), str(row["日期"])[:10]):
-            "" if pd.isna(row["前一交易日美股"]) else str(row["前一交易日美股"])
-        for _, row in details.iterrows()
+        (normalize_stock_code(code) or str(code), str(date)[:10]):
+            "" if pd.isna(moves) else str(moves)
+        for code, date, moves in zip(
+            details["股票代號"].tolist(),
+            details["日期"].tolist(),
+            details["前一交易日美股"].tolist(),
+        )
     }

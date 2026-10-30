@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, cast
 
 import pandas as pd
 import shioaji as sj
@@ -554,15 +554,22 @@ class Retriever:
                 )
                 continue
 
-            rows = []
-            for _, row in report.iterrows():
-                code = normalize_stock_code(row["code"])
-                if code is None:
-                    continue
-                for column, trade_date in date_columns:
-                    value = row[column]
-                    if not pd.isna(value):
-                        rows.append((code, trade_date, float(value)))
+            codes = [normalize_stock_code(code) for code in report["code"].tolist()]
+            closes = report[[column for column, _ in date_columns]].set_axis(
+                [trade_date for _, trade_date in date_columns], axis=1
+            )
+            closes = closes.set_axis(pd.Index(codes), axis=0)
+            closes = closes[closes.index.notna()]
+            # Row by row, as the report lists them, skipping blank cells.
+            stacked = cast(pd.Series, closes.stack(future_stack=True)).dropna()
+            rows = [
+                (code, trade_date, float(value))
+                for code, trade_date, value in zip(
+                    stacked.index.get_level_values(0),
+                    stacked.index.get_level_values(1),
+                    stacked.tolist(),
+                )
+            ]
             connection.executemany(
                 """
                 INSERT OR IGNORE INTO close_prices (code, trade_date, close)
