@@ -1,6 +1,6 @@
 [project]
 name = "stock-analyzer"
-version = "4.3.0"
+version = "4.4.0"
 description = "Taiwan stock screening, technical analysis and order tooling on the Shioaji API."
 requires-python = ">=3.10"
 
