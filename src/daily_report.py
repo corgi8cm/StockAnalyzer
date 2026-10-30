@@ -20,6 +20,7 @@ import datetime
 import io
 import logging
 import os
+import re
 import smtplib
 import sys
 import tempfile
@@ -70,7 +71,7 @@ class MailSettings:
     port: int
     username: str
     password: str
-    recipient: str
+    recipient: str  # one or more addresses, ", "-separated
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> MailSettings:
@@ -84,8 +85,25 @@ class MailSettings:
             port=int(env.get("SMTP_PORT") or 465),
             username=username,
             password=env["SMTP_PASSWORD"],
-            recipient=env.get("MAIL_TO") or username,
+            recipient=", ".join(parse_recipients(env.get("MAIL_TO") or username)),
         )
+
+
+_ADDRESS = re.compile(r"[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+")
+
+
+def parse_recipients(raw: str) -> list[str]:
+    """Split ``MAIL_TO`` on commas, semicolons or newlines.
+
+    Raises:
+        ValueError: If an entry is not a plain email address, so a typo never
+            silently drops a recipient.
+    """
+    addresses = [part.strip() for part in re.split(r"[,;\n]", raw) if part.strip()]
+    invalid = [address for address in addresses if not _ADDRESS.fullmatch(address)]
+    if invalid or not addresses:
+        raise ValueError("MAIL_TO 收件人格式不正確：" + ("、".join(invalid) or "（空白）"))
+    return addresses
 
 
 @dataclass(frozen=True)

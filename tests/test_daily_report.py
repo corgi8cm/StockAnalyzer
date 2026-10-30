@@ -1,6 +1,8 @@
 import datetime
 import email
+import email.utils
 import io
+import re
 import subprocess
 import zipfile
 from email import policy
@@ -435,3 +437,44 @@ def test_daily_workflow_stock_list_is_committed_not_ignored() -> None:
         cwd=ROOT, capture_output=True,
     )
     assert ignored.returncode == 1  # 1 = not ignored
+
+
+# --- Multiple recipients -----------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "a@gmail.com, b@yahoo.com.tw",
+        "a@gmail.com;b@yahoo.com.tw",
+        "a@gmail.com\nb@yahoo.com.tw\n",
+        " a@gmail.com ,, ; b@yahoo.com.tw ",
+    ],
+    ids=["comma", "semicolon", "newline", "messy"],
+)
+def test_mail_to_accepts_several_recipients(raw: str) -> None:
+    settings = MailSettings.from_env({**ENV, "MAIL_TO": raw})
+    message = daily_report.build_report_email(DailyResult(D(2026, 10, 30), False), settings)
+
+    assert settings.recipient == "a@gmail.com, b@yahoo.com.tw"
+    # smtplib.send_message takes the envelope recipients from the To header.
+    assert [address for _, address in email.utils.getaddresses(message.get_all("To", []))] == [
+        "a@gmail.com",
+        "b@yahoo.com.tw",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("raw", "bad"),
+    [("a@gmail.com, b-at-yahoo", "b-at-yahoo"), ("a@gmail.com, Bob <b@x.com>", "Bob <b@x.com>")],
+)
+def test_mail_to_rejects_malformed_addresses(raw: str, bad: str) -> None:
+    with pytest.raises(ValueError, match=f"MAIL_TO 收件人格式不正確：{re.escape(bad)}"):
+        MailSettings.from_env({**ENV, "MAIL_TO": raw})
+
+
+def test_failure_email_goes_to_every_recipient() -> None:
+    settings = MailSettings.from_env({**ENV, "MAIL_TO": "a@gmail.com; b@yahoo.com.tw"})
+
+    message = daily_report.build_failure_email(D(2026, 10, 30), RuntimeError("x"), settings)
+
+    assert message["To"] == "a@gmail.com, b@yahoo.com.tw"

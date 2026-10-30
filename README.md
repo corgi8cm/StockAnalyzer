@@ -104,7 +104,7 @@ GitHub Actions（`.github/workflows/ci.yml`）會在 push 與 pull request 時�
 | `SHIOAJI_SECRET_KEY` | Shioaji Secret Key |
 | `SMTP_USERNAME` | 寄件 Gmail 帳號，例如 `you@gmail.com` |
 | `SMTP_PASSWORD` | Gmail「應用程式密碼」（Google 帳戶需開啟兩步驟驗證，再到 https://myaccount.google.com/apppasswords 產生；不是 Gmail 登入密碼） |
-| `MAIL_TO` | 選填，收件人；未設定時寄給 `SMTP_USERNAME` |
+| `MAIL_TO` | 選填，收件人；未設定時寄給 `SMTP_USERNAME`。多位收件人以逗號、分號或換行分隔，例如 `a@gmail.com, b@yahoo.com.tw`（每位收件人都看得到彼此的信箱）；格式錯誤時會直接報錯而不會漏寄 |
 
 本機可先預覽信件而不寄出（需要 Shioaji 憑證 YAML；`--skip-download` 可改用目錄中既有的 `{日期}_stock_data.xlsx`）：
 ```bash
