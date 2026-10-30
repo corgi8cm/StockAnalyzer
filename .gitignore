@@ -18,3 +18,7 @@ order_audit.jsonl
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+
+# The daily GitHub Actions report reads this stock list.
+!etf_200.xlsx
+*.eml

@@ -92,6 +92,26 @@ python -m pytest --cov=src --cov=main
 ```
 GitHub Actions（`.github/workflows/ci.yml`）會在 push 與 pull request 時於 Windows、Python 3.10／3.13 執行相同檢查。
 
+### 每日自動報告（GitHub Actions）
+
+`.github/workflows/daily-report.yml` 會在每個工作日 UTC 09:00（台灣時間 17:00；GitHub 排程可能延遲數分鐘）以 `etf_200.xlsx` 執行「下載 → 計算 → 分析」（參數與 GUI 預設值相同、啟用全部策略），再把當天的 `analyze_result.xlsx` 與 `signal_charts.html` 寄到信箱。信件內文附前一交易日美股與買賣建議摘要；HTML 超過 8 MB 時會壓縮成 zip 附加。當天沒有交易資料（休市日）時只寄簡短通知；執行失敗時會寄出錯誤訊息。報告檔也會保留在該次 Actions 執行的 Artifacts 14 天。排程只會在預設分支（master）執行，也可以在 GitHub 的 Actions 頁面選「Daily report → Run workflow」手動執行（可指定日期）。
+
+第一次使用前，到 GitHub repo 的 **Settings → Secrets and variables → Actions → New repository secret** 新增：
+
+| Secret | 內容 |
+|---|---|
+| `SHIOAJI_API_KEY` | Shioaji API Key |
+| `SHIOAJI_SECRET_KEY` | Shioaji Secret Key |
+| `SMTP_USERNAME` | 寄件 Gmail 帳號，例如 `you@gmail.com` |
+| `SMTP_PASSWORD` | Gmail「應用程式密碼」（Google 帳戶需開啟兩步驟驗證，再到 https://myaccount.google.com/apppasswords 產生；不是 Gmail 登入密碼） |
+| `MAIL_TO` | 選填，收件人；未設定時寄給 `SMTP_USERNAME` |
+
+本機可先預覽信件而不寄出（需要 Shioaji 憑證 YAML；`--skip-download` 可改用目錄中既有的 `{日期}_stock_data.xlsx`）：
+```bash
+python -m src.daily_report --date 2026-10-29 --api-key path/to/api_key.yaml --dry-run
+```
+信件會存成 `{日期}_daily_report.eml`，可用 Outlook 等郵件程式開啟。
+
 ### 程式流程
 
 1. **登入與下載** - 使用 API 認證登入 Shioaji，下載分析所需的歷史資料
@@ -112,6 +132,7 @@ StockAnalyzer/
 └── src/
     ├── analysis.py         # 逐股策略評估與分析結果報表
     ├── api.py              # 憑證載入與 Shioaji 生命週期
+    ├── daily_report.py     # 每日自動分析與寄送報告（GitHub Actions）
     ├── data_processor.py   # CSV、日期、股票代號及股票清單工具
     ├── gui.py              # Tkinter 視窗
     ├── gui_forms.py        # GUI 表單欄位定義與輸入驗證

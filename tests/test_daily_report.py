@@ -1,0 +1,437 @@
+import datetime
+import email
+import io
+import subprocess
+import zipfile
+from email import policy
+from pathlib import Path
+
+import pandas as pd
+import pytest
+import yaml
+
+from src import daily_report
+from src.api import ConfigLoader
+from src.daily_report import DailyResult, MailSettings
+from src.gui_forms import TRACKERS
+from src.suggestions import BuySuggestion, SellSuggestion, TradeSuggestions
+
+ROOT = Path(__file__).resolve().parents[1]
+D = datetime.date
+SETTINGS = MailSettings("smtp.example.com", 465, "me@example.com", "app-password", "me@example.com")
+ENV = {
+    "SMTP_USERNAME": "me@example.com",
+    "SMTP_PASSWORD": "app-password",
+    "SHIOAJI_API_KEY": "key",
+    "SHIOAJI_SECRET_KEY": "secret",
+}
+
+
+# --- Settings ----------------------------------------------------------------
+
+def test_mail_settings_default_to_gmail_and_self() -> None:
+    assert MailSettings.from_env(ENV) == MailSettings(
+        "smtp.gmail.com", 465, "me@example.com", "app-password", "me@example.com"
+    )
+
+
+def test_mail_settings_accept_overrides_and_blank_recipient() -> None:
+    env = {**ENV, "SMTP_HOST": "mail.example.com", "SMTP_PORT": "2465", "MAIL_TO": "you@example.com"}
+
+    assert MailSettings.from_env(env) == MailSettings(
+        "mail.example.com", 2465, "me@example.com", "app-password", "you@example.com"
+    )
+    assert MailSettings.from_env({**ENV, "MAIL_TO": ""}).recipient == "me@example.com"
+
+
+def test_mail_settings_name_missing_variables() -> None:
+    with pytest.raises(ValueError, match="SMTP_USERNAME、SMTP_PASSWORD"):
+        MailSettings.from_env({})
+
+
+@pytest.mark.parametrize(
+    ("utc", "expected"),
+    [
+        (datetime.datetime(2026, 10, 30, 9, 0, tzinfo=datetime.timezone.utc), D(2026, 10, 30)),
+        (datetime.datetime(2026, 10, 30, 15, 59, tzinfo=datetime.timezone.utc), D(2026, 10, 30)),
+        (datetime.datetime(2026, 10, 30, 16, 0, tzinfo=datetime.timezone.utc), D(2026, 10, 31)),
+    ],
+)
+def test_taipei_today(utc: datetime.datetime, expected: datetime.date) -> None:
+    assert daily_report.taipei_today(utc) == expected
+
+
+def test_form_defaults_follow_gui() -> None:
+    assert daily_report.form_default("data_duration") == "365"
+    assert daily_report.form_default("calculate_duration") == "300"
+    with pytest.raises(KeyError):
+        daily_report.form_default("no_such_field")
+
+
+def test_api_key_file_is_readable_by_config_loader(tmp_path: Path) -> None:
+    path = daily_report.write_api_key_file(ENV, tmp_path)
+
+    assert ConfigLoader.get_api_key(path, daily_report.GENERATED_API_KEY_NAME) == {
+        "api_key": "key",
+        "secret_key": "secret",
+    }
+
+
+def test_api_key_file_requires_both_secrets(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="SHIOAJI_SECRET_KEY"):
+        daily_report.write_api_key_file({"SHIOAJI_API_KEY": "key"}, tmp_path)
+
+
+# --- Daily run ------------------------------------------------------------------
+
+def _write_stock_data(directory: Path, report_date: str, dates: list[str]) -> None:
+    pd.DataFrame([["0050", "ETF", *range(len(dates))]], columns=["code", "name", *dates]).to_excel(
+        directory / f"{report_date}_stock_data.xlsx", sheet_name="Close Prices", index=False
+    )
+
+
+@pytest.fixture
+def workflow_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, object]]]:
+    calls: list[tuple[str, dict[str, object]]] = []
+    for name in ("download_data", "calculate", "analyze"):
+        monkeypatch.setattr(
+            daily_report.workflow, name,
+            lambda name=name, **kwargs: calls.append((name, kwargs)),
+        )
+    return calls
+
+
+def test_has_session(tmp_path: Path) -> None:
+    _write_stock_data(tmp_path, "2026-10-30", ["20261029", "20261030"])
+    path = tmp_path / "2026-10-30_stock_data.xlsx"
+
+    assert daily_report.has_session(path, D(2026, 10, 30))
+    assert not daily_report.has_session(path, D(2026, 10, 31))
+
+
+def test_trading_day_runs_download_calculate_analyze_with_gui_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow_calls: list
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _write_stock_data(tmp_path, "2026-10-30", ["20261029", "20261030"])
+
+    result = daily_report.run_daily_analysis(
+        D(2026, 10, 30), Path("etf_200.xlsx"), Path("key.yaml"), "DailyReport"
+    )
+
+    assert result == DailyResult(
+        D(2026, 10, 30), True,
+        Path("2026-10-30_analyze_result.xlsx"), Path("2026-10-30_signal_charts.html"),
+    )
+    assert workflow_calls == [
+        ("download_data", {"from_list": "etf_200.xlsx", "date": "2026-10-30",
+                           "data_duration": 365, "api_key": "key.yaml",
+                           "api_key_name": "DailyReport"}),
+        ("calculate", {"date": "2026-10-30", "calculate_duration": 300}),
+        ("analyze", {"date": "2026-10-30", "vip": None,
+                     "enabled_trackers": [tracker.NAME for tracker in TRACKERS]}),
+    ]
+
+
+def test_holiday_skips_calculation_and_analysis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow_calls: list
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _write_stock_data(tmp_path, "2026-10-30", ["20261028", "20261029"])
+
+    result = daily_report.run_daily_analysis(D(2026, 10, 30), Path("l.xlsx"), Path("k"), "n")
+
+    assert result == DailyResult(D(2026, 10, 30), traded=False)
+    assert [name for name, _ in workflow_calls] == ["download_data"]
+
+
+def test_skip_download_reuses_existing_stock_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow_calls: list
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _write_stock_data(tmp_path, "2026-10-30", ["20261030"])
+
+    daily_report.run_daily_analysis(D(2026, 10, 30), Path("l"), Path("k"), "n", skip_download=True)
+
+    assert [name for name, _ in workflow_calls] == ["calculate", "analyze"]
+
+
+# --- Email content -------------------------------------------------------------------
+
+def _reports(tmp_path: Path, html: str = "<html>chart</html>", us_sheet: bool = True) -> DailyResult:
+    workbook = tmp_path / "2026-10-30_analyze_result.xlsx"
+    with pd.ExcelWriter(workbook) as writer:
+        pd.DataFrame({"x": [1]}).to_excel(writer, sheet_name="Analyze Result", index=False)
+        if us_sheet:
+            pd.DataFrame(
+                [{"指數": "S&P 500", "代號": "^GSPC", "美股交易日": "2026-10-29",
+                  "收盤": 7743.98, "漲跌": 21.38, "漲跌幅(%)": 0.28},
+                 {"指數": "費城半導體", "代號": "^SOX", "美股交易日": "2026-10-29",
+                  "收盤": 11000.0, "漲跌": -200.0, "漲跌幅(%)": -1.79}]
+            ).to_excel(writer, sheet_name="前一交易日美股", index=False)
+    chart = tmp_path / "2026-10-30_signal_charts.html"
+    chart.write_text(html, encoding="utf-8")
+    return DailyResult(D(2026, 10, 30), True, workbook, chart)
+
+
+SUGGESTIONS = TradeSuggestions(
+    buys=[BuySuggestion("3017", "奇鋐", D(2026, 10, 15), 3085.0, 5, 100.0, 13, 13, 142.28, "")],
+    sells=[SellSuggestion("4958", "臻鼎-KY", D(2026, 10, 12), 581.0, 7,
+                          D(2026, 8, 21), D(2026, 10, 2), 482.79, 20.34, "")],
+)
+
+
+def _parse(message: email.message.EmailMessage) -> email.message.EmailMessage:
+    return email.message_from_bytes(bytes(message), policy=policy.default)
+
+
+def test_report_email_has_summary_and_both_attachments(tmp_path: Path) -> None:
+    message = _parse(daily_report.build_report_email(_reports(tmp_path), SETTINGS, SUGGESTIONS))
+
+    assert message["Subject"] == "台股每日分析 2026-10-30｜買入建議 1 檔、賣出建議 1 檔"
+    assert (message["From"], message["To"]) == ("me@example.com", "me@example.com")
+    body = message.get_body(preferencelist=("plain",)).get_content()
+    assert "美股交易日 2026-10-29" in body
+    assert "  S&P 500：7,743.98（+0.28%）" in body
+    assert "  費城半導體：11,000.00（-1.79%）" in body
+    assert "  3017 奇鋐｜最近買入 2026-10-15（連續 5 次）｜收盤 3,085｜勝率 100.0%（13/13）｜累計淨報酬 +142.28%" in body
+    assert "  4958 臻鼎-KY｜賣出 2026-10-12 收盤 581｜前段 7 次買入均價 482.79｜毛報酬 +20.34%" in body
+    assert "zip" not in body
+    attachments = {part.get_filename(): part for part in message.iter_attachments()}
+    assert set(attachments) == {"2026-10-30_analyze_result.xlsx", "2026-10-30_signal_charts.html"}
+    assert attachments["2026-10-30_signal_charts.html"].get_content_type() == "text/html"
+    assert attachments["2026-10-30_signal_charts.html"].get_content() == "<html>chart</html>"
+    assert attachments["2026-10-30_analyze_result.xlsx"].get_content() == (
+        tmp_path / "2026-10-30_analyze_result.xlsx"
+    ).read_bytes()
+
+
+def test_report_email_zips_large_html(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(daily_report, "HTML_ZIP_THRESHOLD_BYTES", 10)
+    html = "<html>" + "x" * 1000 + "</html>"
+
+    message = _parse(
+        daily_report.build_report_email(_reports(tmp_path, html), SETTINGS, SUGGESTIONS)
+    )
+
+    attachments = {part.get_filename(): part for part in message.iter_attachments()}
+    archive = attachments["2026-10-30_signal_charts.zip"]
+    assert archive.get_content_type() == "application/zip"
+    with zipfile.ZipFile(io.BytesIO(archive.get_content())) as zipped:
+        assert zipped.read("2026-10-30_signal_charts.html").decode("utf-8") == html
+    assert "已壓縮成 zip" in message.get_body(preferencelist=("plain",)).get_content()
+
+
+def test_report_email_lists_at_most_20_suggestions(tmp_path: Path) -> None:
+    many = TradeSuggestions(buys=SUGGESTIONS.buys * 25, sells=[])
+
+    body = _parse(
+        daily_report.build_report_email(_reports(tmp_path), SETTINGS, many)
+    ).get_body(preferencelist=("plain",)).get_content()
+
+    assert body.count("3017 奇鋐") == 20
+    assert "各列出前 20 檔" in body
+    assert "賣出建議（0 檔" in body and "  （無）" in body
+
+
+@pytest.mark.parametrize("us_sheet", [False, True])
+def test_report_email_without_us_market_data(tmp_path: Path, us_sheet: bool) -> None:
+    result = _reports(tmp_path, us_sheet=us_sheet)
+    if us_sheet:
+        with pd.ExcelWriter(result.analyze_result, mode="a", if_sheet_exists="replace") as writer:
+            pd.DataFrame(columns=["指數"]).to_excel(writer, sheet_name="前一交易日美股", index=False)
+
+    body = _parse(daily_report.build_report_email(result, SETTINGS, SUGGESTIONS)).get_body(
+        preferencelist=("plain",)
+    ).get_content()
+
+    assert ("（無法取得美股資料）" if us_sheet else "（無資料）") in body
+
+
+def test_report_email_builds_suggestions_from_workbook(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = _reports(tmp_path)
+    seen: list[Path] = []
+    monkeypatch.setattr(
+        daily_report, "build_trade_suggestions",
+        lambda path: (seen.append(path), SUGGESTIONS)[1],
+    )
+
+    daily_report.build_report_email(result, SETTINGS)
+
+    assert seen == [result.analyze_result]
+
+
+def test_holiday_email_is_a_short_notice() -> None:
+    message = _parse(
+        daily_report.build_report_email(DailyResult(D(2026, 10, 30), traded=False), SETTINGS)
+    )
+
+    assert message["Subject"] == "台股每日分析 2026-10-30｜今日無交易資料"
+    assert "可能是休市日" in message.get_content()
+    assert list(message.iter_attachments()) == []
+
+
+def test_failure_email_includes_error_and_traceback() -> None:
+    try:
+        raise RuntimeError("login rejected")
+    except RuntimeError as error:
+        message = daily_report.build_failure_email(D(2026, 10, 30), error, SETTINGS)
+
+    assert message["Subject"] == "台股每日分析 2026-10-30｜執行失敗"
+    content = message.get_content()
+    assert "執行失敗：login rejected" in content
+    assert "Traceback" in content and "RuntimeError: login rejected" in content
+
+
+def test_send_email_uses_ssl_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[tuple[object, ...]] = []
+
+    class FakeSMTP:
+        def __init__(self, host: str, port: int, timeout: int) -> None:
+            events.append(("connect", host, port, timeout))
+
+        def __enter__(self) -> "FakeSMTP":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            events.append(("quit",))
+
+        def login(self, username: str, password: str) -> None:
+            events.append(("login", username, password))
+
+        def send_message(self, message: object) -> None:
+            events.append(("send", message))
+
+    monkeypatch.setattr(daily_report.smtplib, "SMTP_SSL", FakeSMTP)
+    message = daily_report.build_report_email(DailyResult(D(2026, 10, 30), False), SETTINGS)
+
+    daily_report.send_email(message, SETTINGS)
+
+    assert events == [
+        ("connect", "smtp.example.com", 465, 60),
+        ("login", "me@example.com", "app-password"),
+        ("send", message),
+        ("quit",),
+    ]
+
+
+# --- main -------------------------------------------------------------------------
+
+@pytest.fixture
+def sent(monkeypatch: pytest.MonkeyPatch) -> list[email.message.EmailMessage]:
+    messages: list[email.message.EmailMessage] = []
+    monkeypatch.setattr(daily_report, "send_email", lambda message, settings: messages.append(message))
+    return messages
+
+
+def test_main_builds_credentials_from_env_and_sends_report(
+    monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_run(report_date, stock_list, api_key, api_key_name, skip_download):
+        seen.update(
+            date=report_date, list=stock_list, name=api_key_name, skip=skip_download,
+            key=yaml.safe_load(Path(api_key).read_text(encoding="utf-8")),
+        )
+        return DailyResult(report_date, traded=False)
+
+    monkeypatch.setattr(daily_report, "run_daily_analysis", fake_run)
+
+    assert daily_report.main(["--date", "2026-10-30"], ENV) == 0
+    assert seen == {
+        "date": D(2026, 10, 30), "list": Path("etf_200.xlsx"), "name": "DailyReport",
+        "skip": False, "key": {"DailyReport": {"api_key": "key", "secret_key": "secret"}},
+    }
+    assert [message["Subject"] for message in sent] == ["台股每日分析 2026-10-30｜今日無交易資料"]
+
+
+def test_main_uses_given_key_file_and_gui_default_section(
+    monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    seen: list[tuple[object, object]] = []
+    monkeypatch.setattr(
+        daily_report, "run_daily_analysis",
+        lambda d, _list, key, name, _skip: (seen.append((key, name)), DailyResult(d, False))[1],
+    )
+
+    daily_report.main(["--date", "2026-10-30", "--api-key", "mine.yaml"], ENV)
+
+    assert seen == [(Path("mine.yaml"), "SecondKey")]
+
+
+def test_main_sends_failure_email_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    def broken(*_args: object) -> DailyResult:
+        raise RuntimeError("Shioaji login failed")
+
+    monkeypatch.setattr(daily_report, "run_daily_analysis", broken)
+
+    assert daily_report.main(["--date", "2026-10-30"], ENV) == 1
+    assert [message["Subject"] for message in sent] == ["台股每日分析 2026-10-30｜執行失敗"]
+    assert "Shioaji login failed" in sent[0].get_content()
+
+
+def test_main_still_exits_1_when_failure_email_cannot_be_sent(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda *_: 1 / 0)
+
+    def refuse(*_: object) -> None:
+        raise OSError("smtp down")
+
+    monkeypatch.setattr(daily_report, "send_email", refuse)
+
+    assert daily_report.main(["--date", "2026-10-30"], ENV) == 1
+    assert "Could not send the failure email" in caplog.text
+
+
+def test_main_fails_fast_without_mail_settings() -> None:
+    with pytest.raises(ValueError, match="SMTP_USERNAME"):
+        daily_report.main(["--date", "2026-10-30"], {"SHIOAJI_API_KEY": "k"})
+
+
+def test_main_dry_run_saves_eml_without_smtp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        daily_report, "run_daily_analysis", lambda d, *_: DailyResult(d, traded=False)
+    )
+
+    assert daily_report.main(["--date", "2026-10-30", "--dry-run", "--skip-download"], {}) == 0
+    saved = email.message_from_bytes(
+        (tmp_path / "2026-10-30_daily_report.eml").read_bytes(), policy=policy.default
+    )
+    assert saved["Subject"] == "台股每日分析 2026-10-30｜今日無交易資料"
+    assert sent == []
+
+
+# --- GitHub Actions workflow ------------------------------------------------------
+
+def test_daily_workflow_runs_weekdays_at_1700_taipei_with_required_secrets() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "daily-report.yml").read_text(encoding="utf-8")
+    )
+    triggers = workflow.get("on", workflow.get(True))
+
+    assert triggers["schedule"] == [{"cron": "0 9 * * 1-5"}]
+    assert "workflow_dispatch" in triggers
+    steps = workflow["jobs"]["report"]["steps"]
+    run_step = next(step for step in steps if "src.daily_report" in step.get("run", ""))
+    assert set(run_step["env"]) >= {
+        "SHIOAJI_API_KEY", "SHIOAJI_SECRET_KEY", "SMTP_USERNAME", "SMTP_PASSWORD", "MAIL_TO",
+    }
+    assert "--stock-list etf_200.xlsx" in run_step["run"]
+
+
+def test_daily_workflow_stock_list_is_committed_not_ignored() -> None:
+    assert (ROOT / "etf_200.xlsx").is_file()
+    ignored = subprocess.run(
+        ["git", "check-ignore", "-q", "--no-index", "etf_200.xlsx"],
+        cwd=ROOT, capture_output=True,
+    )
+    assert ignored.returncode == 1  # 1 = not ignored

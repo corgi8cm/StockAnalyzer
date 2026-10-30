@@ -1,0 +1,380 @@
+"""Unattended daily run: download, calculate, analyze, then email the reports.
+
+Run ``python -m src.daily_report --help`` for options. Settings that hold
+secrets come from environment variables so they never live in the repository:
+
+* ``SHIOAJI_API_KEY`` / ``SHIOAJI_SECRET_KEY`` - used when ``--api-key`` is
+  not given.
+* ``SMTP_USERNAME`` / ``SMTP_PASSWORD`` - SMTP login (for Gmail, an app
+  password). ``MAIL_TO`` defaults to ``SMTP_USERNAME``; ``SMTP_HOST`` and
+  ``SMTP_PORT`` default to Gmail's SSL endpoint.
+
+On a weekday without that day's quotes (a market holiday) a short notice is
+sent instead of the reports. Any failure sends an error email and exits 1.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import io
+import logging
+import os
+import smtplib
+import sys
+import tempfile
+import traceback
+import zipfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from email.message import EmailMessage
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pandas as pd
+import yaml
+
+from src import workflow
+from src.constants import (
+    ANALYZE_RESULT_FILENAME_SUFFIX,
+    SHEET_CLOSE_PRICES,
+    SHEET_US_MARKET,
+    SIGNAL_CHARTS_FILENAME_SUFFIX,
+    STOCK_DATA_FILENAME_SUFFIX,
+)
+from src.data_processor import DateCalculator
+from src.gui_forms import FORMS, TRACKERS
+from src.suggestions import (
+    BUY_WIN_RATE_THRESHOLD,
+    SELL_GROSS_RETURN_THRESHOLD,
+    TradeSuggestions,
+    build_trade_suggestions,
+)
+
+logger = logging.getLogger(__name__)
+
+TAIPEI = ZoneInfo("Asia/Taipei")
+GENERATED_API_KEY_NAME = "DailyReport"
+# Larger HTML reports are zipped so both attachments stay well under Gmail's
+# 25 MB limit (base64 adds about a third).
+HTML_ZIP_THRESHOLD_BYTES = 8 * 1024 * 1024
+# Suggestions listed in the email body; the workbook has all of them.
+MAX_LISTED_SUGGESTIONS = 20
+
+XLSX_MIME = ("application", "vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@dataclass(frozen=True)
+class MailSettings:
+    host: str
+    port: int
+    username: str
+    password: str
+    recipient: str
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> MailSettings:
+        """Read SMTP settings; raises ``ValueError`` naming missing variables."""
+        missing = [name for name in ("SMTP_USERNAME", "SMTP_PASSWORD") if not env.get(name)]
+        if missing:
+            raise ValueError("缺少寄信設定的環境變數：" + "、".join(missing))
+        username = env["SMTP_USERNAME"]
+        return cls(
+            host=env.get("SMTP_HOST") or "smtp.gmail.com",
+            port=int(env.get("SMTP_PORT") or 465),
+            username=username,
+            password=env["SMTP_PASSWORD"],
+            recipient=env.get("MAIL_TO") or username,
+        )
+
+
+@dataclass(frozen=True)
+class DailyResult:
+    """What the run produced: reports for a trading day, or a holiday."""
+
+    report_date: datetime.date
+    traded: bool
+    analyze_result: Path | None = None
+    signal_charts: Path | None = None
+
+
+def taipei_today(now: datetime.datetime | None = None) -> datetime.date:
+    """Today's date in Taiwan, whatever the machine's time zone."""
+    return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(TAIPEI).date()
+
+
+def form_default(key: str) -> str:
+    """The GUI's default for a form field, so the daily run matches the GUI."""
+    for form in FORMS:
+        for field in form.fields:
+            if field.key == key:
+                return field.default
+    raise KeyError(key)
+
+
+def write_api_key_file(env: Mapping[str, str], directory: Path) -> Path:
+    """Write Shioaji credentials from the environment to a YAML file."""
+    missing = [name for name in ("SHIOAJI_API_KEY", "SHIOAJI_SECRET_KEY") if not env.get(name)]
+    if missing:
+        raise ValueError("缺少 Shioaji 憑證環境變數：" + "、".join(missing))
+    path = directory / "api_key.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                GENERATED_API_KEY_NAME: {
+                    "api_key": env["SHIOAJI_API_KEY"],
+                    "secret_key": env["SHIOAJI_SECRET_KEY"],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
+def has_session(stock_data: Path, report_date: datetime.date) -> bool:
+    """Whether the downloaded close prices include ``report_date``."""
+    closes = pd.read_excel(stock_data, sheet_name=SHEET_CLOSE_PRICES)
+    return any(
+        DateCalculator.parse_date(str(column)) == report_date
+        for column in closes.columns
+    )
+
+
+def run_daily_analysis(
+    report_date: datetime.date,
+    stock_list: Path,
+    api_key: Path,
+    api_key_name: str,
+    skip_download: bool = False,
+) -> DailyResult:
+    """Download, check for a trading session, then calculate and analyze."""
+    date_text = report_date.isoformat()
+    if not skip_download:
+        workflow.download_data(
+            from_list=str(stock_list),
+            date=date_text,
+            data_duration=int(form_default("data_duration")),
+            api_key=str(api_key),
+            api_key_name=api_key_name,
+        )
+    if not has_session(Path(f"{date_text}{STOCK_DATA_FILENAME_SUFFIX}"), report_date):
+        logger.warning("%s 沒有交易資料，視為休市日", date_text)
+        return DailyResult(report_date, traded=False)
+    workflow.calculate(
+        date=date_text,
+        calculate_duration=int(form_default("calculate_duration")),
+    )
+    workflow.analyze(
+        date=date_text,
+        vip=None,
+        enabled_trackers=[tracker.NAME for tracker in TRACKERS],
+    )
+    return DailyResult(
+        report_date,
+        traded=True,
+        analyze_result=Path(f"{date_text}{ANALYZE_RESULT_FILENAME_SUFFIX}"),
+        signal_charts=Path(f"{date_text}{SIGNAL_CHARTS_FILENAME_SUFFIX}"),
+    )
+
+
+def _us_market_lines(analyze_result: Path) -> list[str]:
+    try:
+        moves = pd.read_excel(analyze_result, sheet_name=SHEET_US_MARKET)
+    except ValueError:
+        return ["（無資料）"]
+    if moves.empty:
+        return ["（無法取得美股資料）"]
+    session = moves.iloc[0]["美股交易日"]
+    return [f"美股交易日 {session}"] + [
+        f"  {row['指數']}：{row['收盤']:,.2f}（{row['漲跌幅(%)']:+.2f}%）"
+        for _, row in moves.iterrows()
+    ]
+
+
+def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
+    lines = [
+        f"買入建議（{len(suggestions.buys)} 檔；最近連續買入且已平倉勝率 > "
+        f"{BUY_WIN_RATE_THRESHOLD:.1f}%）"
+    ]
+    lines += [
+        f"  {s.code} {s.name}｜最近買入 {s.signal_date}（連續 {s.buy_count} 次）"
+        f"｜收盤 {s.close_price:,.10g}｜勝率 {s.win_rate:.1f}%（{s.wins}/{s.closed_trades}）"
+        f"｜累計淨報酬 {s.cumulative_net_return:+.2f}%"
+        for s in suggestions.buys[:MAX_LISTED_SUGGESTIONS]
+    ] or ["  （無）"]
+    lines.append(
+        f"賣出建議（{len(suggestions.sells)} 檔；最近連續賣出且毛報酬 > "
+        f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%）"
+    )
+    lines += [
+        f"  {s.code} {s.name}｜賣出 {s.sell_date} 收盤 {s.sell_price:,.10g}"
+        f"｜前段 {s.buy_count} 次買入均價 {s.average_buy_price:,.2f}"
+        f"｜毛報酬 {s.gross_return_percent:+.2f}%"
+        for s in suggestions.sells[:MAX_LISTED_SUGGESTIONS]
+    ] or ["  （無）"]
+    if max(len(suggestions.buys), len(suggestions.sells)) > MAX_LISTED_SUGGESTIONS:
+        lines.append(
+            f"（各列出前 {MAX_LISTED_SUGGESTIONS} 檔；完整清單可在 GUI 的「買賣建議」頁面"
+            "載入附件的 analyze_result.xlsx 查看）"
+        )
+    return lines
+
+
+def _attachment(path: Path) -> tuple[bytes, str, str, str]:
+    """``(data, maintype, subtype, filename)``; large HTML is zipped."""
+    data = path.read_bytes()
+    if path.suffix == ".html":
+        if len(data) <= HTML_ZIP_THRESHOLD_BYTES:
+            return data, "text", "html", path.name
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(path.name, data)
+        return buffer.getvalue(), "application", "zip", f"{path.stem}.zip"
+    return data, *XLSX_MIME, path.name
+
+
+def build_report_email(
+    result: DailyResult,
+    settings: MailSettings,
+    suggestions: TradeSuggestions | None = None,
+) -> EmailMessage:
+    """The daily email: reports with a summary, or a holiday notice."""
+    date_text = result.report_date.isoformat()
+    message = EmailMessage()
+    message["From"] = settings.username
+    message["To"] = settings.recipient
+    if not result.traded:
+        message["Subject"] = f"台股每日分析 {date_text}｜今日無交易資料"
+        message.set_content(
+            f"{date_text} 沒有取得台股當日交易資料（可能是休市日），因此未產生分析報告。\n"
+            "排程仍正常運作，下一個交易日會照常寄出報告。\n"
+        )
+        return message
+
+    assert result.analyze_result is not None and result.signal_charts is not None
+    suggestions = suggestions or build_trade_suggestions(result.analyze_result)
+    attachments = [_attachment(result.analyze_result), _attachment(result.signal_charts)]
+    message["Subject"] = (
+        f"台股每日分析 {date_text}｜買入建議 {len(suggestions.buys)} 檔、"
+        f"賣出建議 {len(suggestions.sells)} 檔"
+    )
+    body = [
+        f"台股每日分析報告 {date_text}",
+        "",
+        "【前一交易日美股】",
+        *_us_market_lines(result.analyze_result),
+        "",
+        *_suggestion_lines(suggestions),
+        "",
+        "附件：" + "、".join(filename for *_, filename in attachments),
+    ]
+    if any(filename.endswith(".zip") for *_, filename in attachments):
+        body.append("（HTML 圖表檔案較大，已壓縮成 zip，解壓縮後即可用瀏覽器開啟。）")
+    message.set_content("\n".join(body) + "\n")
+    for data, maintype, subtype, filename in attachments:
+        message.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
+    return message
+
+
+def build_failure_email(
+    report_date: datetime.date,
+    error: BaseException,
+    settings: MailSettings,
+) -> EmailMessage:
+    message = EmailMessage()
+    message["From"] = settings.username
+    message["To"] = settings.recipient
+    message["Subject"] = f"台股每日分析 {report_date.isoformat()}｜執行失敗"
+    details = "".join(traceback.format_exception(type(error), error, error.__traceback__))
+    message.set_content(
+        f"{report_date.isoformat()} 的每日分析執行失敗：{error}\n\n"
+        "請到 GitHub repo 的 Actions 頁面查看完整紀錄。\n\n"
+        f"{details[-4000:]}"
+    )
+    return message
+
+
+def send_email(message: EmailMessage, settings: MailSettings) -> None:
+    with smtplib.SMTP_SSL(settings.host, settings.port, timeout=60) as smtp:
+        smtp.login(settings.username, settings.password)
+        smtp.send_message(message)
+
+
+def _deliver(
+    message: EmailMessage,
+    settings: MailSettings | None,
+    report_date: datetime.date,
+) -> None:
+    """Send ``message``, or save it as an .eml file when ``settings`` is None."""
+    if settings is None:
+        path = Path(f"{report_date.isoformat()}_daily_report.eml")
+        path.write_bytes(bytes(message))
+        logger.info("Dry run: email saved to %s", path)
+        return
+    send_email(message, settings)
+    logger.info("Email sent to %s: %s", settings.recipient, message["Subject"])
+
+
+def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Run the daily analysis and email the reports.")
+    parser.add_argument("--date", type=datetime.date.fromisoformat,
+                        help="Report date YYYY-MM-DD (default: today in Taiwan).")
+    parser.add_argument("--stock-list", type=Path, default=Path("etf_200.xlsx"))
+    parser.add_argument("--api-key", type=Path,
+                        help="Shioaji credential YAML (default: built from SHIOAJI_* env vars).")
+    parser.add_argument("--api-key-name", default=None,
+                        help="Credential section in --api-key (default: the GUI default).")
+    parser.add_argument("--skip-download", action="store_true",
+                        help="Reuse an existing {date}_stock_data.xlsx.")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Save the email as an .eml file instead of sending it.")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
+    env = os.environ if env is None else env
+    args = parse_args(argv)
+    report_date = args.date or taipei_today()
+    settings = None if args.dry_run else MailSettings.from_env(env)
+
+    try:
+        with tempfile.TemporaryDirectory() as secrets_dir:
+            if args.api_key is not None:
+                api_key, api_key_name = args.api_key, args.api_key_name or form_default("api_key_name")
+            elif args.skip_download:
+                api_key, api_key_name = Path(), ""
+            else:
+                api_key = write_api_key_file(env, Path(secrets_dir))
+                api_key_name = GENERATED_API_KEY_NAME
+            result = run_daily_analysis(
+                report_date, args.stock_list, api_key, api_key_name, args.skip_download
+            )
+        _deliver(
+            build_report_email(result, settings or _dry_run_settings()), settings, report_date
+        )
+    except Exception as error:
+        logger.exception("Daily report failed for %s", report_date)
+        try:
+            _deliver(
+                build_failure_email(report_date, error, settings or _dry_run_settings()),
+                settings,
+                report_date,
+            )
+        except Exception:
+            logger.exception("Could not send the failure email")
+        return 1
+    return 0
+
+
+def _dry_run_settings() -> MailSettings:
+    return MailSettings("localhost", 0, "daily-report@localhost", "", "daily-report@localhost")
+
+
+if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        stream=sys.stdout,
+    )
+    sys.exit(main())
