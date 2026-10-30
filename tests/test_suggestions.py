@@ -170,15 +170,17 @@ def test_sell_suggestion_excluded_cases(signals: list[str], closes: list[float])
 
 # --- Workbook end to end ------------------------------------------------------------
 
-def test_build_trade_suggestions_filters_and_sorts_workbook(tmp_path: Path) -> None:
+def test_build_trade_suggestions_filters_and_sorts_newest_first(tmp_path: Path) -> None:
     stocks = {
         # code: (signals, closes)
         "1101": (["buy", "sell", "buy", "sell", "buy"], [100, 110, 100, 120, 100]),   # 2/2 buy
         "1102": (["buy", "sell", "buy", "sell", "buy", "sell", "buy"],
                  [100, 110, 100, 110, 100, 90, 100]),                                  # 2/3 buy
         "1103": (["buy", "sell", "buy"], [100, 90, 100]),                              # 0/1 no
+        "1104": (["buy", "sell", "buy", "sell", "buy"], [100, 105, 100, 105, 100]),   # 2/2, less return
         "2330": (["buy", "buy", "sell"], [100, 110, 115.5]),                            # +10% sell
         "2317": (["buy", "sell"], [100, 130]),                                          # +30% sell
+        "2603": (["buy", "sell"], [100, 120]),                                          # +20% sell
         "2412": (["buy", "sell"], [100, 95]),                                           # loss no
     }
     width = max(len(signals) for signals, _ in stocks.values())
@@ -197,8 +199,13 @@ def test_build_trade_suggestions_filters_and_sorts_workbook(tmp_path: Path) -> N
 
     result = suggestions.build_trade_suggestions(workbook, min_closed_trades=1)
 
-    assert [buy.code for buy in result.buys] == ["1101", "1102"]
-    assert [sell.code for sell in result.sells] == ["2317", "2330"]
-    assert result.sells[1].gross_return_percent == pytest.approx(10.0)
+    # Newest signal date first; on the same date, buys by win rate then
+    # cumulative net return and sells by gross return.
+    assert [buy.code for buy in result.buys] == ["1102", "1101", "1104"]
+    assert [buy.signal_date for buy in result.buys] == sorted(
+        (buy.signal_date for buy in result.buys), reverse=True
+    )
+    assert [sell.code for sell in result.sells] == ["2330", "2317", "2603"]
+    assert result.sells[0].gross_return_percent == pytest.approx(10.0)
     # With the default minimum, two or three closed trades are too few.
     assert suggestions.build_trade_suggestions(workbook).buys == []
