@@ -1,5 +1,9 @@
 import queue
+import tkinter as tk
+from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 from types import SimpleNamespace
 from typing import Callable
 from unittest.mock import Mock
@@ -12,6 +16,7 @@ from src.gui import (
     FORMS,
     TRACKER_PARAMETER_FIELDS,
     Field,
+    HistoryPanel,
     OrderReview,
     OrderReviewItem,
     OrderSubmission,
@@ -20,10 +25,39 @@ from src.gui import (
     _field_validation_error,
     _parse_field_value,
     _write_trade_history_report,
+    export_trade_history,
+    submit_orders,
 )
+from src.gui import base as gui_base
 from src.models import TradeSignal
 from src.tracker import MACDTracker, VolumeChipOscillationTracker
 from src.trading import OrderRecommendation, OrderSession
+
+
+@dataclass(frozen=True)
+class BackgroundTask:
+    work: Callable[[], object]
+    success_kind: str
+    failure: str
+    error_kind: str
+
+
+@pytest.fixture
+def background(monkeypatch: pytest.MonkeyPatch) -> list[BackgroundTask]:
+    """Record the work the GUI hands to a worker thread instead of running it."""
+    tasks: list[BackgroundTask] = []
+
+    def record(
+        _messages: object,
+        work: Callable[[], object],
+        success_kind: str,
+        failure: str,
+        error_kind: str = "error",
+    ) -> None:
+        tasks.append(BackgroundTask(work, success_kind, failure, error_kind))
+
+    monkeypatch.setattr(gui_base, "run_in_background", record)
+    return tasks
 
 
 def test_analysis_form_exposes_three_independent_actions() -> None:
@@ -232,7 +266,7 @@ def test_start_shows_inline_error_for_invalid_field(
     field = Field("ratio", "拉回比例", "decimal", maximum=1.0)
     error_var = Mock()
     showerror = Mock()
-    monkeypatch.setattr(gui_module.messagebox, "showerror", showerror)
+    monkeypatch.setattr(messagebox, "showerror", showerror)
     app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
     app.running = False
     app.fields = {
@@ -283,27 +317,12 @@ def test_parse_field_value_checks_existing_input_file(tmp_path: Path) -> None:
 
 def test_order_setup_treats_credential_section_as_text(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    background: list[BackgroundTask],
 ) -> None:
     api_key_path = tmp_path / "api_key.yaml"
     api_key_path.touch()
     report_path = tmp_path / "analysis.xlsx"
     report_path.touch()
-    threads: list[object] = []
-
-    class ThreadSpy:
-        def __init__(
-            self, *, target: object, args: tuple[object, ...], daemon: bool
-        ) -> None:
-            self.target = target
-            self.args = args
-            self.daemon = daemon
-            threads.append(self)
-
-        def start(self) -> None:
-            pass
-
-    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
 
     def variable(value: object) -> SimpleNamespace:
         return SimpleNamespace(get=lambda: value, set=Mock())
@@ -324,15 +343,14 @@ def test_order_setup_treats_credential_section_as_text(
 
     app._load_order_setup()
 
-    assert len(threads) == 1
-    assert threads[0].args == (
-        handler,
-        {
-            "api_key": str(api_key_path),
-            "api_key_name": "SecondKey",
-            "analyze_report": str(report_path),
-            "simulation": True,
-        },
+    (task,) = background
+    assert task.success_kind == "order_setup_success"
+    task.work()
+    handler.assert_called_once_with(
+        api_key=str(api_key_path),
+        api_key_name="SecondKey",
+        analyze_report=str(report_path),
+        simulation=True,
     )
 
 
@@ -344,49 +362,32 @@ def test_parse_field_value_checks_date_format() -> None:
         _parse_field_value(field, "10/14/2026")
 
 
-@pytest.mark.parametrize(
-    ("handler_error", "expected_message"),
-    [(None, ("success", "工作流程已執行完畢。")), (RuntimeError("failed"), ("error", "failed"))],
-)
-def test_run_handler_reports_result_to_message_queue(
-    handler_error: Exception | None,
-    expected_message: tuple[str, str],
-    caplog: pytest.LogCaptureFixture,
+def test_load_history_summarizes_report_in_background(
+    tmp_path: Path,
+    background: list[BackgroundTask],
 ) -> None:
-    handler = Mock(side_effect=handler_error)
+    report = tmp_path / "analysis.xlsx"
+    report.touch()
+    handler = Mock(return_value=[])
     app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
-    app.handlers = {"analysis": handler}
+    app.running = False
+    app.history_file_var = SimpleNamespace(get=lambda: str(report))
+    app.handlers = {"trade_history": handler}
+    app.status_var = Mock()
+    app.run_buttons = []
     app.messages = queue.Queue()
+    app.closed_history = HistoryPanel(Mock(), Mock(winfo_children=Mock(return_value=[])), {})
+    app.open_history = HistoryPanel(Mock(), Mock(winfo_children=Mock(return_value=[])), {})
+    app.export_history_button = Mock()
 
-    app._run_handler("analysis", {"duration": 5})
+    app._load_history()
 
-    assert app.messages.get_nowait() == expected_message
-    handler.assert_called_once_with(duration=5)
-    if handler_error is not None:
-        assert "GUI workflow failed: analysis" in caplog.text
-
-
-@pytest.mark.parametrize(
-    "handler_error",
-    [None, RuntimeError("report unavailable")],
-)
-def test_run_history_reports_result_to_message_queue(
-    handler_error: Exception | None,
-) -> None:
-    rows = [object()]
-    handler = Mock(side_effect=handler_error, return_value=rows)
-    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
-    app.messages = queue.Queue()
-
-    app._run_history(handler, "analysis.xlsx")
-
-    expected = (
-        ("error", str(handler_error))
-        if handler_error is not None
-        else ("history_success", rows)
-    )
-    assert app.messages.get_nowait() == expected
-    handler.assert_called_once_with("analysis.xlsx")
+    (task,) = background
+    assert (task.success_kind, task.error_kind) == ("history_success", "error")
+    assert task.failure == f"Failed to summarize analyze report: {report}"
+    assert task.work() == []
+    handler.assert_called_once_with(str(report))
+    assert app.history_signals is None
 
 
 def test_selected_order_submissions_include_checked_rows_and_edits() -> None:
@@ -456,22 +457,8 @@ def test_selected_order_submissions_require_at_least_one_selection() -> None:
 
 def test_submit_reviewed_orders_dispatches_selected_batch_after_confirmation(
     monkeypatch: pytest.MonkeyPatch,
+    background: list[BackgroundTask],
 ) -> None:
-    threads: list[object] = []
-
-    class ThreadSpy:
-        def __init__(
-            self, *, target: object, args: tuple[object, ...], daemon: bool
-        ) -> None:
-            self.target = target
-            self.args = args
-            self.daemon = daemon
-            threads.append(self)
-
-        def start(self) -> None:
-            pass
-
-    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
     handler = Mock()
     session = OrderSession(Mock(), Mock(), [], simulation=True)
     account = object()
@@ -506,14 +493,14 @@ def test_submit_reviewed_orders_dispatches_selected_batch_after_confirmation(
     app.run_buttons = []
     app.messages = queue.Queue()
     confirm = Mock(return_value=True)
-    monkeypatch.setattr(gui_module.messagebox, "askyesno", confirm)
+    monkeypatch.setattr(messagebox, "askyesno", confirm)
 
     app._submit_reviewed_orders()
 
-    assert len(threads) == 1
-    thread = threads[0]
-    assert thread.target == app._run_order_submission
-    assert thread.args == (
+    (task,) = background
+    assert task.success_kind == "order_batch_submit_complete"
+    assert isinstance(task.work, partial) and task.work.func is submit_orders
+    assert task.work.args == (
         handler,
         session,
         account,
@@ -532,7 +519,7 @@ def test_submit_reviewed_orders_requires_valid_checked_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     showerror = Mock()
-    monkeypatch.setattr(gui_module.messagebox, "showerror", showerror)
+    monkeypatch.setattr(messagebox, "showerror", showerror)
     session = OrderSession(Mock(), Mock(), [], simulation=True)
     row = OrderReviewItem(
         OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
@@ -565,7 +552,7 @@ def test_submit_reviewed_orders_does_not_dispatch_when_confirmation_is_cancelled
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     confirm = Mock(return_value=False)
-    monkeypatch.setattr(gui_module.messagebox, "askyesno", confirm)
+    monkeypatch.setattr(messagebox, "askyesno", confirm)
     session = OrderSession(Mock(), Mock(), [], simulation=True)
     row = OrderReviewItem(
         OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
@@ -594,7 +581,7 @@ def test_submit_reviewed_orders_does_not_dispatch_when_confirmation_is_cancelled
     assert app.running is False
 
 
-def test_run_order_submission_reports_partial_failure_and_continues() -> None:
+def test_submit_orders_reports_partial_failure_and_continues() -> None:
     submissions = [
         OrderSubmission(
             OrderRecommendation("2330", "TSMC", "BUY", 100, 2),
@@ -610,13 +597,9 @@ def test_run_order_submission_reports_partial_failure_and_continues() -> None:
     handler = Mock(side_effect=["accepted", RuntimeError("broker rejected")])
     session = OrderSession(Mock(), Mock(), [], simulation=True)
     account = Mock()
-    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
-    app.messages = queue.Queue()
 
-    app._run_order_submission(handler, session, account, submissions)
+    outcomes = submit_orders(handler, session, account, submissions)
 
-    kind, outcomes = app.messages.get_nowait()
-    assert kind == "order_batch_submit_complete"
     assert outcomes == [
         OrderSubmissionOutcome(submissions[0], result="accepted"),
         OrderSubmissionOutcome(
@@ -661,7 +644,7 @@ def test_drain_messages_summarizes_partial_batch_order_results(
     app._finish = Mock()
     app._order_result_description = Mock(return_value="委託編號 123")
     notify = Mock()
-    monkeypatch.setattr(gui_module.messagebox, "showwarning", notify)
+    monkeypatch.setattr(messagebox, "showwarning", notify)
 
     app._drain_messages()
 
@@ -739,7 +722,7 @@ def test_write_trade_history_report_keeps_headers_when_no_signals(
 
 
 def test_start_dispatches_parsed_values_and_selected_trackers(
-    monkeypatch: pytest.MonkeyPatch,
+    background: list[BackgroundTask],
 ) -> None:
     class Variable:
         def __init__(self, value: str | bool) -> None:
@@ -748,20 +731,6 @@ def test_start_dispatches_parsed_values_and_selected_trackers(
         def get(self) -> str | bool:
             return self.value
 
-    threads: list[object] = []
-
-    class ThreadSpy:
-        def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool) -> None:
-            self.target = target
-            self.args = args
-            self.daemon = daemon
-            self.started = False
-            threads.append(self)
-
-        def start(self) -> None:
-            self.started = True
-
-    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
     handler = Mock()
     app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
     app.running = False
@@ -786,20 +755,19 @@ def test_start_dispatches_parsed_values_and_selected_trackers(
 
     assert app.running is True
     app.progress_bar.start.assert_called_once_with(10)
-    assert threads[0].started is True
-    assert threads[0].daemon is True
-    assert threads[0].args == (
-        "analysis",
-        {"duration": 5, "enabled_trackers": ["Buy"]},
-    )
+    (task,) = background
+    assert task.success_kind == "workflow_success"
+    assert task.failure == "GUI workflow failed: analysis"
     assert app.messages.get_nowait() == ("log", "開始執行：analysis")
     assert handler.call_count == 0
+    task.work()
+    handler.assert_called_once_with(duration=5, enabled_trackers=["Buy"])
 
 
 @pytest.mark.parametrize(
     ("message", "expected_status", "dialog"),
     [
-        (("success", "done"), "完成", "showinfo"),
+        (("workflow_success", None), "完成", "showinfo"),
         (("error", "failed"), "執行失敗", "showerror"),
     ],
 )
@@ -820,14 +788,14 @@ def test_drain_messages_finishes_workflow_and_notifies_user(
     app.export_history_button = Mock()
     app.log_widget = Mock()
     notify = Mock()
-    monkeypatch.setattr(gui_module.messagebox, dialog, notify)
+    monkeypatch.setattr(messagebox, dialog, notify)
 
     app._drain_messages()
 
     assert app.running is False
     app.status_var.set.assert_called_once_with(expected_status)
     app.progress_bar.stop.assert_called_once_with()
-    app.run_buttons[0].configure.assert_called_once_with(state=gui_module.tk.NORMAL)
+    app.run_buttons[0].configure.assert_called_once_with(state=tk.NORMAL)
     notify.assert_called_once()
     app.root.after.assert_called_once_with(100, app._drain_messages)
 
@@ -855,13 +823,13 @@ def test_history_success_retains_signals_and_enables_export(
     monkeypatch.setattr(
         StockAnalyzerGUI, "_populate_trade_history", populate
     )
-    monkeypatch.setattr(gui_module.messagebox, "showinfo", notify)
+    monkeypatch.setattr(messagebox, "showinfo", notify)
 
     app._drain_messages()
 
     assert app.history_signals == [signal]
     app.export_history_button.configure.assert_called_with(
-        state=gui_module.tk.NORMAL
+        state=tk.NORMAL
     )
     populate.assert_called_once_with(
         app.closed_history, app.open_history, [signal], performance
@@ -894,7 +862,7 @@ def test_show_history_panel_displays_selected_signal_only(
         row=0,
         column=0,
         columnspan=2,
-        sticky=gui_module.tk.NSEW,
+        sticky=tk.NSEW,
         padx=4,
         pady=5,
     )
@@ -912,8 +880,8 @@ def test_history_table_mousewheel_scrolls_history_panel(
     canvas = Mock()
     parent = Mock()
     parent.master = canvas
-    monkeypatch.setattr(gui_module.ttk, "LabelFrame", Mock(return_value=table))
-    monkeypatch.setattr(gui_module.ttk, "Treeview", Mock(return_value=history))
+    monkeypatch.setattr(ttk, "LabelFrame", Mock(return_value=table))
+    monkeypatch.setattr(ttk, "Treeview", Mock(return_value=history))
     signal = TradeSignal("9904", "寶成", "SELL", "2026-10-28", 30, -1.5)
 
     StockAnalyzerGUI._create_stock_history_table(parent, signal)
@@ -934,27 +902,14 @@ def test_history_table_mousewheel_scrolls_history_panel(
 def test_export_history_starts_background_excel_export(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    background: list[BackgroundTask],
 ) -> None:
     output = tmp_path / "history.xlsx"
     monkeypatch.setattr(
-        gui_module.filedialog,
+        filedialog,
         "asksaveasfilename",
         Mock(return_value=str(output)),
     )
-    threads: list[object] = []
-
-    class ThreadSpy:
-        def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool) -> None:
-            self.target = target
-            self.args = args
-            self.daemon = daemon
-            self.started = False
-            threads.append(self)
-
-        def start(self) -> None:
-            self.started = True
-
-    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
     signal = TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5)
     app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
     app.running = False
@@ -966,30 +921,24 @@ def test_export_history_starts_background_excel_export(
     app._export_history()
 
     assert app.running is True
-    assert threads[0].started is True
-    assert threads[0].daemon is True
-    assert threads[0].args == (output, [signal])
+    (task,) = background
+    assert task.success_kind == "history_export_success"
+    assert isinstance(task.work, partial) and task.work.func is export_trade_history
+    assert task.work.args == (output, [signal])
     assert app.messages.get_nowait() == (
         "log",
         f"輸出買賣紀錄整理結果：{output}",
     )
 
 
-def test_run_history_export_reports_saved_file(
+def test_export_trade_history_writes_file_and_returns_its_path(
     tmp_path: Path,
 ) -> None:
-    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
-    app.messages = queue.Queue()
     output = tmp_path / "history.xlsx"
     signal = TradeSignal("2330", "TSMC", "BUY", "2026-10-13", 1000, 2.5)
 
-    app._run_history_export(output, [signal])
-
+    assert export_trade_history(output, [signal]) == str(output)
     assert output.is_file()
-    assert app.messages.get_nowait() == (
-        "history_export_success",
-        str(output),
-    )
 
 
 def test_gui_window_builds_with_real_tk_and_workflow_handlers() -> None:
@@ -1051,18 +1000,9 @@ def _us_market_app() -> StockAnalyzerGUI:
     return app
 
 
-def test_us_market_banner_starts_background_load(monkeypatch: pytest.MonkeyPatch) -> None:
-    started: list[tuple[object, tuple[object, ...]]] = []
-
-    class ThreadSpy:
-        def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool) -> None:
-            assert daemon
-            started.append((target, args))
-
-        def start(self) -> None:
-            pass
-
-    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
+def test_us_market_banner_starts_background_load(
+    background: list[BackgroundTask],
+) -> None:
     handler = Mock()
     app = _us_market_app()
     app.handlers = {"us_market": handler}
@@ -1070,8 +1010,10 @@ def test_us_market_banner_starts_background_load(monkeypatch: pytest.MonkeyPatch
     app._load_us_market()
 
     app.us_market_status_var.set.assert_called_once_with("載入中…")
-    app.us_market_refresh_button.configure.assert_called_once_with(state=gui_module.tk.DISABLED)
-    assert started == [(app._run_us_market, (handler,))]
+    app.us_market_refresh_button.configure.assert_called_once_with(state=tk.DISABLED)
+    (task,) = background
+    assert task.work is handler
+    assert (task.success_kind, task.error_kind) == ("us_market", "us_market_error")
 
 
 def test_us_market_banner_without_handler_shows_notice() -> None:
@@ -1081,17 +1023,6 @@ def test_us_market_banner_without_handler_shows_notice() -> None:
     app._load_us_market()
 
     app.us_market_status_var.set.assert_called_once_with("未設定美股資料來源")
-
-
-def test_us_market_worker_queues_result_or_error() -> None:
-    app = _us_market_app()
-    moves = [object()]
-
-    app._run_us_market(lambda: moves)
-    app._run_us_market(Mock(side_effect=RuntimeError("timeout")))
-
-    assert app.messages.get_nowait() == ("us_market", moves)
-    assert app.messages.get_nowait() == ("us_market_error", "timeout")
 
 
 def test_show_us_market_colors_rises_red_and_falls_green(
@@ -1110,7 +1041,7 @@ def test_show_us_market_colors_rises_red_and_falls_green(
         def pack(self, **_kwargs: object) -> None:
             pass
 
-    monkeypatch.setattr(gui_module.ttk, "Label", LabelSpy)
+    monkeypatch.setattr(ttk, "Label", LabelSpy)
     old_label = Mock()
     app = _us_market_app()
     app.us_market_values.winfo_children.return_value = [old_label]
@@ -1128,7 +1059,7 @@ def test_show_us_market_colors_rises_red_and_falls_green(
     app.us_market_status_var.set.assert_called_once_with("美股 2026-10-28：S&P 500 上漲 3.00%")
     assert [label["foreground"] for label in labels] == ["#c0392b", "#16803c", "#334155"]
     assert labels[0]["text"] == "S&P 500 103.00 ▲ +3.00 (+3.00%)"
-    app.us_market_refresh_button.configure.assert_called_once_with(state=gui_module.tk.NORMAL)
+    app.us_market_refresh_button.configure.assert_called_once_with(state=tk.NORMAL)
 
 
 def test_drain_messages_routes_us_market_results() -> None:
@@ -1143,7 +1074,7 @@ def test_drain_messages_routes_us_market_results() -> None:
 
     app._show_us_market.assert_called_once_with(moves)
     app.us_market_status_var.set.assert_called_once_with("無法取得美股資料：offline")
-    app.us_market_refresh_button.configure.assert_called_once_with(state=gui_module.tk.NORMAL)
+    app.us_market_refresh_button.configure.assert_called_once_with(state=tk.NORMAL)
 
 
 def test_indicator_history_defaults_to_300_days() -> None:
@@ -1187,7 +1118,7 @@ def test_load_suggestions_validates_before_starting(
         path = str(tmp_path / "result.xlsx")
         Path(path).write_text("x", encoding="utf-8")
     showerror = Mock()
-    monkeypatch.setattr(gui_module.messagebox, "showerror", showerror)
+    monkeypatch.setattr(messagebox, "showerror", showerror)
     app = _suggestion_app(path)
     app.handlers = handlers
     app._set_running = Mock()
@@ -1199,19 +1130,9 @@ def test_load_suggestions_validates_before_starting(
 
 
 def test_load_suggestions_runs_handler_in_background(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    background: list[BackgroundTask],
 ) -> None:
-    started: list[tuple[object, tuple[object, ...]]] = []
-
-    class ThreadSpy:
-        def __init__(self, *, target: object, args: tuple[object, ...], daemon: bool) -> None:
-            started.append((target, args))
-
-        def start(self) -> None:
-            pass
-
-    monkeypatch.setattr(gui_module.threading, "Thread", ThreadSpy)
     path = tmp_path / "result.xlsx"
     path.write_text("x", encoding="utf-8")
     handler = Mock()
@@ -1222,18 +1143,10 @@ def test_load_suggestions_runs_handler_in_background(
     app._load_suggestions()
 
     app._set_running.assert_called_once_with("產生買賣建議…")
-    assert started == [(app._run_suggestions, (handler, str(path)))]
-
-
-def test_run_suggestions_queues_result_or_error() -> None:
-    app = _suggestion_app()
-    result = object()
-
-    app._run_suggestions(lambda path: result, "a.xlsx")
-    app._run_suggestions(Mock(side_effect=ValueError("bad workbook")), "a.xlsx")
-
-    assert app.messages.get_nowait() == ("suggestions_success", result)
-    assert app.messages.get_nowait() == ("error", "bad workbook")
+    (task,) = background
+    assert task.success_kind == "suggestions_success"
+    task.work()
+    handler.assert_called_once_with(str(path))
 
 
 def test_show_suggestions_fills_both_tables() -> None:
@@ -1285,14 +1198,30 @@ def test_show_suggestions_fills_both_tables() -> None:
 
 
 def test_drain_messages_routes_suggestions() -> None:
+    from src.suggestions import TradeSuggestions
+
     app = _suggestion_app()
     app._show_suggestions = Mock()
-    result = object()
+    result = TradeSuggestions([], [])
     app.messages.put(("suggestions_success", result))
 
     app._drain_messages()
 
     app._show_suggestions.assert_called_once_with(result)
+
+
+def test_drain_messages_rejects_malformed_suggestions_and_ignores_unknown_kinds() -> None:
+    app = _suggestion_app()
+    app._show_suggestions = Mock()
+    app._fail = Mock()
+    app.messages.put(("suggestions_success", object()))
+    app.messages.put(("no_such_kind", None))
+
+    app._drain_messages()
+
+    app._show_suggestions.assert_not_called()
+    app._fail.assert_called_once_with("買賣建議回傳格式不正確。")
+    assert app.messages.empty()
 
 
 def test_history_table_title_includes_stock_performance(
@@ -1303,11 +1232,11 @@ def test_history_table_title_includes_stock_performance(
     frames: list[dict[str, object]] = []
     trees: list[dict[str, object]] = []
     monkeypatch.setattr(
-        gui_module.ttk, "LabelFrame",
+        ttk, "LabelFrame",
         lambda *args, **kwargs: (frames.append(kwargs), Mock())[1],
     )
     monkeypatch.setattr(
-        gui_module.ttk, "Treeview",
+        ttk, "Treeview",
         lambda *args, **kwargs: (trees.append(kwargs), Mock())[1],
     )
     signal = TradeSignal("2330", "TSMC", "BUY", "2026-10-28", 1000, 1.0)
