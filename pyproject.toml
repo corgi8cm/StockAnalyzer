@@ -10,9 +10,8 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 branch = true
-# The Tkinter window code needs a display and is exercised manually; its form
-# definitions and validation live in src/gui_forms.py, which is measured.
-omit = ["src/gui.py"]
+# The GUI is measured too: tab logic is tested with patched dialogs and the
+# order tab against a real (hidden) Tk window.
 
 [tool.coverage.report]
 fail_under = 90

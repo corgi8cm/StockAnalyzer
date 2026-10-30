@@ -83,7 +83,7 @@ HTML 圖表報告（`{日期}_signal_charts.html`）中，滑鼠移到買賣點�
 
 ### 開發與測試
 
-安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（90%，`src/gui.py` 的 Tkinter 視窗程式不計入）：
+安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（90%，包含 `src/gui/` 的 GUI 程式；部分 GUI 測試需要可用的 Tk 顯示環境，沒有時會自動略過）：
 ```bash
 pip install -r requirements-dev.txt
 python -m ruff check .
@@ -134,7 +134,14 @@ StockAnalyzer/
     ├── api.py              # 憑證載入與 Shioaji 生命週期
     ├── daily_report.py     # 每日自動分析與寄送報告（GitHub Actions）
     ├── data_processor.py   # CSV、日期、股票代號及股票清單工具
-    ├── gui.py              # Tkinter 視窗
+    ├── gui/                # Tkinter 視窗
+    │   ├── app.py          # 主視窗、美股橫幅與關閉流程
+    │   ├── base.py         # 共用狀態、執行紀錄與訊息分派（_on_<kind>）
+    │   ├── background.py   # 背景執行與錯誤回報
+    │   ├── workflow_tab.py # 下載／計算／分析與基本面表單
+    │   ├── history_tab.py  # 買賣紀錄查詢
+    │   ├── suggestion_tab.py # 買賣建議
+    │   └── order_tab.py    # 下單建議、批次審核與送出
     ├── gui_forms.py        # GUI 表單欄位定義與輸入驗證
     ├── models.py           # 設定與資料模型
     ├── parser.py           # RSI、MA、BIAS、MACD、量能與漲勢（向量化計算）
