@@ -1,7 +1,51 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterator
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 import requests
+
+if TYPE_CHECKING:
+    from src.gui import StockAnalyzerGUI
+
+
+@pytest.fixture(scope="session")
+def real_gui() -> Iterator[StockAnalyzerGUI]:
+    """One hidden main window shared by every real-Tk test.
+
+    Creating Tk interpreters repeatedly in one process intermittently fails
+    on Windows (Tcl cannot read its own library files), so the window is
+    built once, with a few retries, and tests reset what they change.
+    """
+    import tkinter as tk
+
+    from src import workflow
+    from src.gui import StockAnalyzerGUI
+
+    # No us_market handler: the banner would fetch from the network.
+    handlers = {
+        name: handler
+        for name, handler in workflow.build_handlers().items()
+        if name != "us_market"
+    }
+    error: tk.TclError | None = None
+    for _attempt in range(3):
+        try:
+            window = StockAnalyzerGUI(handlers, "test")
+            break
+        except tk.TclError as exc:
+            error = exc
+    else:
+        pytest.skip(f"Tk is not available: {error}")
+    window.root.withdraw()
+    try:
+        yield window
+    finally:
+        logging.getLogger().removeHandler(window.log_handler)
+        window.root.destroy()
 
 
 @pytest.fixture(autouse=True)

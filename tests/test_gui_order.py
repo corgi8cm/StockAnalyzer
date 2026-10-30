@@ -1,6 +1,5 @@
 """Order-tab flows against a real Tk window (skipped without a display)."""
 
-import logging
 import tkinter as tk
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -61,26 +60,11 @@ def background(monkeypatch: pytest.MonkeyPatch) -> list[BackgroundTask]:
     return tasks
 
 
-@pytest.fixture(scope="module")
-def shared_gui() -> Iterator[StockAnalyzerGUI]:
-    # One window for the module: creating many Tk interpreters in one
-    # process intermittently fails on Windows.
-    try:
-        window = StockAnalyzerGUI({}, "test")
-    except tk.TclError as error:
-        pytest.skip(f"No display available for Tk: {error}")
-    window.root.withdraw()
-    try:
-        yield window
-    finally:
-        logging.getLogger().removeHandler(window.log_handler)
-        window.root.destroy()
-
-
 @pytest.fixture
-def gui(shared_gui: StockAnalyzerGUI, dialogs: Dialogs) -> StockAnalyzerGUI:
-    """The shared window with a logged-out order tab and fresh handlers."""
-    window = shared_gui
+def gui(real_gui: StockAnalyzerGUI, dialogs: Dialogs) -> Iterator[StockAnalyzerGUI]:
+    """The shared window with a logged-out order tab and fake handlers."""
+    window = real_gui
+    original_handlers = window.handlers
     if window.order_review is not None:
         window.order_review.window.destroy()
         window.order_review = None
@@ -99,7 +83,15 @@ def gui(shared_gui: StockAnalyzerGUI, dialogs: Dialogs) -> StockAnalyzerGUI:
     window.order_mode_label_var.set("尚未登入")
     window._populate_order_recommendations([])
     window._finish("就緒")
-    return window
+    try:
+        yield window
+    finally:
+        if window.order_review is not None:
+            window.order_review.window.destroy()
+            window.order_review = None
+        window.order_session = None
+        window.running = False
+        window.handlers = original_handlers
 
 
 def _session(accounts: list[object] | None = None) -> OrderSession:

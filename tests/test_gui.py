@@ -941,39 +941,26 @@ def test_export_trade_history_writes_file_and_returns_its_path(
     assert output.is_file()
 
 
-def test_gui_window_builds_with_real_tk_and_workflow_handlers() -> None:
+def test_gui_window_builds_with_real_tk_and_workflow_handlers(
+    real_gui: StockAnalyzerGUI,
+) -> None:
     """Smoke test: constructing the real window catches startup errors."""
-    import logging
-    import tkinter as tk
-
-    from src import workflow
-
-    try:
-        probe = tk.Tk()
-    except tk.TclError as error:
-        pytest.skip(f"No display available for Tk: {error}")
-    probe.destroy()
-
-    gui = StockAnalyzerGUI(workflow.build_handlers(), "test")
-    try:
-        gui.root.update_idletasks()
-        assert gui.root.title().startswith("Stock Analyzer")
-        assert set(gui.fields) >= {"download_data", "calculate", "analyze"}
-        checked = {
-            name: variable.get()
-            for variables in gui.strategy_vars.values()
-            for name, variable in variables.items()
-        }
-        assert checked == {
-            "Drawdown Refill": True,
-            "Bottom Rebound": True,
-            "Top Pullback": True,
-            "MACD Short Swing": False,
-            "Volume & Chip Oscillation": True,
-        }
-    finally:
-        logging.getLogger().removeHandler(gui.log_handler)
-        gui.root.destroy()
+    real_gui.root.update_idletasks()
+    assert real_gui.root.title().startswith("Stock Analyzer")
+    assert set(real_gui.fields) >= {"download_data", "calculate", "analyze"}
+    assert {"place_order", "order_setup", "trade_suggestions"} <= set(real_gui.handlers)
+    checked = {
+        name: variable.get()
+        for variables in real_gui.strategy_vars.values()
+        for name, variable in variables.items()
+    }
+    assert checked == {
+        "Drawdown Refill": True,
+        "Bottom Rebound": True,
+        "Top Pullback": True,
+        "MACD Short Swing": False,
+        "Volume & Chip Oscillation": True,
+    }
 
 
 def test_download_defaults_to_one_year_of_kbars() -> None:
