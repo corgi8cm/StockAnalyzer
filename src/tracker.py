@@ -2,8 +2,9 @@ import logging
 import math
 from collections import Counter, deque
 from collections.abc import Sequence
+from dataclasses import dataclass
 from enum import Enum
-from typing import Protocol
+from typing import ClassVar, Protocol
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -16,14 +17,53 @@ class Vote(Enum):
     HOLD = "--"
 
 
+NAN = float("nan")
+
+
+@dataclass(frozen=True)
+class DailyBar:
+    """One stock's inputs for one trading session.
+
+    Inputs a run does not provide stay NaN; each tracker lists the fields it
+    reads in ``REQUIRED_FIELDS``. ``short_rsi`` drives Bottom Rebound's RSI
+    change and falls back to the long-term RSI when no short RSI is given.
+    """
+
+    close: float = NAN
+    long_rsi: float = NAN
+    short_rsi: float = NAN
+    bias: float = NAN
+    open: float = NAN
+    high: float = NAN
+    low: float = NAN
+    volume: float = NAN
+    volume_ma: float = NAN
+    macd_dif: float = NAN
+    macd_signal: float = NAN
+    macd_histogram: float = NAN
+
+
 class Tracker(Protocol):
     """Structural interface implemented by each buy/sell strategy."""
 
     NAME: str
+    # DailyBar fields the strategy reads.
+    REQUIRED_FIELDS: ClassVar[frozenset[str]] = frozenset()
+    # A SELL from this strategy overrides the combined vote, so a position
+    # exit is not delayed by other strategies' BUY votes.
+    SELL_OVERRIDES_VOTE: ClassVar[bool] = False
+
+    def update(self, bar: DailyBar) -> None:
+        """Advance the strategy by one trading session."""
+        ...
 
     def evaluate(self) -> Vote:
         """Return the current strategy's vote."""
         ...
+
+    def record_evaluation(self, evaluation: Vote, bar: DailyBar) -> None:
+        """Observe the combined vote for the session; no-op by default."""
+        return None
 
 
 class EvaluationVote:
@@ -68,13 +108,33 @@ class DrawdownRefill(Tracker):
     """Detects drawdown refill patterns in stock prices."""
 
     NAME: str = "Drawdown Refill"
+    REQUIRED_FIELDS = frozenset({"close"})
 
-    def __init__(self) -> None:
+    def __init__(self, seed_reference: bool = False) -> None:
         self.previous_buy_prices: float | None = None
         self.close_prices_data: float | None = None
         self.diff_ratio: float = 0.9
+        # Without Bottom Rebound nothing else sets the first reference price,
+        # so the first valid close is used instead.
+        self.seed_reference = seed_reference
 
-    def update(self) -> float | None:
+    def update(self, bar: DailyBar) -> None:
+        self.close_prices_data = bar.close
+        # A missing first session (suspension, new listing) must not pin the
+        # reference to NaN.
+        if (
+            self.seed_reference
+            and self.previous_buy_prices is None
+            and _is_valid_price(bar.close)
+        ):
+            self.previous_buy_prices = bar.close
+
+    def record_evaluation(self, evaluation: Vote, bar: DailyBar) -> None:
+        """Use the close of every combined BUY as the next reference."""
+        if evaluation is Vote.BUY and _is_valid_price(bar.close):
+            self.previous_buy_prices = bar.close
+
+    def change_ratio(self) -> float | None:
         if self.close_prices_data is None or self.previous_buy_prices is None:
             return None
         if not (
@@ -93,7 +153,7 @@ class DrawdownRefill(Tracker):
     def evaluate(self) -> Vote:
         """Get the previous buy price for the most recent stock."""
         close, reference = self.close_prices_data, self.previous_buy_prices
-        if self.update() is None or close is None or reference is None:
+        if self.change_ratio() is None or close is None or reference is None:
             return Vote.HOLD
         if close < reference * self.diff_ratio:
             return Vote.BUY
@@ -104,6 +164,7 @@ class BottomRebound(Tracker):
     """Detects bottom rebound patterns in stock prices."""
 
     NAME: str = "Bottom Rebound"
+    REQUIRED_FIELDS = frozenset({"long_rsi", "bias", "close", "short_rsi"})
 
     def __init__(self) -> None:
         self.long_rsi_data: float | None = None
@@ -141,7 +202,10 @@ class BottomRebound(Tracker):
             self.close_diff_restriction = 0.0
             self.rsi_diff_restriction = -10.0
 
-    def update(
+    def update(self, bar: DailyBar) -> None:
+        self.step(bar.long_rsi, bar.bias, bar.close, bar.short_rsi)
+
+    def step(
         self,
         long_rsi_data: float,
         bias: float,
@@ -180,6 +244,7 @@ class TopPullback(Tracker):
     """Detects top pullback patterns in stock prices."""
 
     NAME: str = "Top Pullback"
+    REQUIRED_FIELDS = frozenset({"long_rsi", "bias"})
 
     def __init__(self) -> None:
         self.long_rsi_data: float | None = None
@@ -189,7 +254,10 @@ class TopPullback(Tracker):
         self.previous_bias: float | None = None
         self.bias_diff: float | None = None
 
-    def update(
+    def update(self, bar: DailyBar) -> None:
+        self.step(bar.long_rsi, bar.bias)
+
+    def step(
         self,
         long_rsi_data: float,
         bias: float,
@@ -220,6 +288,8 @@ class MACDTracker(Tracker):
     ZERO_AXIS_ABSOLUTE_LIMIT = 0.5
     ZERO_AXIS_PRICE_RATIO = 0.01
     MAX_HOLDING_DAYS = 20
+    REQUIRED_FIELDS = frozenset({"macd_dif", "macd_signal", "macd_histogram", "close"})
+    SELL_OVERRIDES_VOTE = True
 
     def __init__(
         self,
@@ -252,7 +322,10 @@ class MACDTracker(Tracker):
         self.bullish_streak = 0
         self.bearish_streak = 0
 
-    def update(
+    def update(self, bar: DailyBar) -> None:
+        self.step(bar.macd_dif, bar.macd_signal, bar.macd_histogram, bar.close)
+
+    def step(
         self,
         dif: float,
         signal: float,
@@ -396,6 +469,7 @@ class VolumeChipOscillationTracker(Tracker):
     """Buy on a low-price reversal accompanied by a volume surge."""
 
     NAME: str = "Volume & Chip Oscillation"
+    REQUIRED_FIELDS = frozenset({"open", "high", "low", "close", "volume", "volume_ma"})
 
     def __init__(
         self,
@@ -450,7 +524,10 @@ class VolumeChipOscillationTracker(Tracker):
         self.recent_closes: deque[float] = deque(maxlen=low_mild_days)
         self.current_vote = Vote.HOLD
 
-    def update(
+    def update(self, bar: DailyBar) -> None:
+        self.step(bar.open, bar.high, bar.low, bar.close, bar.volume, bar.volume_ma)
+
+    def step(
         self,
         open_price: float,
         high_price: float,
@@ -505,3 +582,7 @@ class VolumeChipOscillationTracker(Tracker):
     def evaluate(self) -> Vote:
         """Return the current buy-only strategy vote."""
         return self.current_vote
+
+
+def _is_valid_price(value: float | None) -> bool:
+    return value is not None and math.isfinite(value) and value > 0

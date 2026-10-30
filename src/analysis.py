@@ -1,9 +1,10 @@
 """Per-stock strategy evaluation and the analysis-result report."""
 
+import dataclasses
 import datetime
 import logging
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pandas as pd
@@ -17,11 +18,14 @@ from src.data_processor import normalize_stock_code
 from src.models import AnalysisConfig
 from src.signal_report import generate_signal_html_report
 from src.tracker import (
+    NAN,
     BottomRebound,
+    DailyBar,
     DrawdownRefill,
     EvaluationVote,
     MACDTracker,
     TopPullback,
+    Tracker,
     VolumeChipOscillationTracker,
     Vote,
 )
@@ -91,251 +95,180 @@ def validate_analysis_config(config: AnalysisConfig) -> None:
         )
 
 
-def build_stock_analysis_series(
-    long_rsi_data: pd.Series,
-    short_bias_data: pd.Series,
-    close_prices_data: pd.Series,
-    is_vip: bool = False,
-    config: AnalysisConfig | None = None,
-    enabled_trackers: list[str] | None = None,
-    macd_dif_data: pd.Series | None = None,
-    macd_signal_data: pd.Series | None = None,
-    macd_histogram_data: pd.Series | None = None,
-    open_prices_data: pd.Series | None = None,
-    high_prices_data: pd.Series | None = None,
-    low_prices_data: pd.Series | None = None,
-    volume_data: pd.Series | None = None,
-    volume_moving_average_data: pd.Series | None = None,
-    short_rsi_data: pd.Series | None = None,
-) -> list[pd.Series]:
-    """Build the analysis rows for one stock.
+# Inputs that are only provided together, with the error raised when a run
+# provides some of them.
+_INPUT_GROUPS: tuple[tuple[frozenset[str], str], ...] = (
+    (
+        frozenset({"macd_dif", "macd_signal", "macd_histogram"}),
+        "MACD 分析資料必須同時提供 DIF、Signal 與 Histogram。",
+    ),
+    (
+        frozenset({"open", "high", "low", "volume", "volume_ma"}),
+        "成交量與籌碼震盪分析資料必須同時提供 Open、High、Low、Volume 與 Volume MA。",
+    ),
+)
+_MISSING_INPUT_MESSAGES = {
+    MACDTracker.NAME: "啟用 MACD 策略時必須提供 DIF、Signal 與 Histogram。",
+    VolumeChipOscillationTracker.NAME: (
+        "啟用成交量與籌碼震盪策略時必須提供 Open、High、Low、Volume 與 Volume MA。"
+    ),
+}
+_BAR_FIELDS = frozenset(field.name for field in dataclasses.fields(DailyBar))
+REQUIRED_INPUTS = frozenset({"long_rsi", "bias", "close"})
+# Every strategy, in report-row order.
+TRACKER_CLASSES: tuple[type[Tracker], ...] = (
+    BottomRebound,
+    DrawdownRefill,
+    TopPullback,
+    MACDTracker,
+    VolumeChipOscillationTracker,
+)
 
-    Bottom Rebound compares the long-term RSI with its threshold and uses the
-    day-over-day change of ``short_rsi_data``; without short-term RSI data it
-    falls back to the long-term RSI change.
-    """
-    config = config or AnalysisConfig()
-    rsi_change_data = (
-        short_rsi_data if short_rsi_data is not None else long_rsi_data
-    )
-    validate_analysis_config(config)
-    data_cols = [
-        column
-        for column in long_rsi_data.index
-        if column not in ["code", "name"]
-    ]
-    code = long_rsi_data["code"]
-    name = long_rsi_data["name"]
 
-    drawdown_refill_tracker = DrawdownRefill()
-    bottom_rebound_tracker = BottomRebound()
-    bottom_rebound_tracker.set_vip(is_vip)
-    bottom_rebound_tracker.long_rsi_restriction = (
+def build_trackers(
+    config: AnalysisConfig, is_vip: bool, selected_names: Sequence[str]
+) -> list[Tracker]:
+    """The ``selected_names`` strategies configured from ``config``, in
+    report-row order."""
+    bottom_rebound = BottomRebound()
+    bottom_rebound.set_vip(is_vip)
+    bottom_rebound.long_rsi_restriction = (
         config.bottom_rebound_vip_rsi_limit
         if is_vip
         else config.bottom_rebound_rsi_limit
     )
-    bottom_rebound_tracker.bias_diff_restriction = (
-        config.bottom_rebound_bias_change_min
+    bottom_rebound.bias_diff_restriction = config.bottom_rebound_bias_change_min
+    bottom_rebound.close_diff_restriction = config.bottom_rebound_price_change_min
+    bottom_rebound.rsi_diff_restriction = config.bottom_rebound_rsi_change_min
+
+    drawdown_refill = DrawdownRefill(
+        seed_reference=BottomRebound.NAME not in selected_names
     )
-    bottom_rebound_tracker.close_diff_restriction = (
-        config.bottom_rebound_price_change_min
-    )
-    bottom_rebound_tracker.rsi_diff_restriction = (
-        config.bottom_rebound_rsi_change_min
-    )
-    top_pullback_tracker = TopPullback()
-    top_pullback_tracker.long_rsi_restriction = config.top_pullback_rsi_limit
-    macd_data = (
-        macd_dif_data,
-        macd_signal_data,
-        macd_histogram_data,
-    )
-    if any(data is not None for data in macd_data) and not all(
-        data is not None for data in macd_data
-    ):
-        raise ValueError("MACD 分析資料必須同時提供 DIF、Signal 與 Histogram。")
-    macd_tracker = MACDTracker(
-        config.macd_confirmation_days,
-        config.macd_opposite_signal_cooldown_days,
-    )
-    volume_chip_tracker = VolumeChipOscillationTracker(
-        config.volume_chip_low_days,
-        config.volume_chip_surge_ratio,
-        config.volume_chip_low_mild_days,
-        config.volume_chip_volume_mild_ratio,
-        config.volume_chip_volume_high_score,
-        config.volume_chip_volume_mild_score,
-        config.volume_chip_low_high_score,
-        config.volume_chip_low_mild_score,
-        config.volume_chip_reversal_score,
-        config.volume_chip_buy_score_threshold,
-    )
-    volume_chip_data = (
-        open_prices_data,
-        high_prices_data,
-        low_prices_data,
-        volume_data,
-        volume_moving_average_data,
-    )
-    if any(data is not None for data in volume_chip_data) and not all(
-        data is not None for data in volume_chip_data
-    ):
-        raise ValueError(
-            "成交量與籌碼震盪分析資料必須同時提供 Open、High、Low、Volume 與 Volume MA。"
-        )
-    trackers_by_name = {
-        tracker.NAME: tracker
-        for tracker in (
-            drawdown_refill_tracker,
-            bottom_rebound_tracker,
-            top_pullback_tracker,
-            macd_tracker,
-            volume_chip_tracker,
-        )
-    }
+    drawdown_refill.diff_ratio = config.drawdown_refill_trigger_ratio
+
+    top_pullback = TopPullback()
+    top_pullback.long_rsi_restriction = config.top_pullback_rsi_limit
+
+    trackers: list[Tracker] = [
+        bottom_rebound,
+        drawdown_refill,
+        top_pullback,
+        MACDTracker(
+            config.macd_confirmation_days,
+            config.macd_opposite_signal_cooldown_days,
+        ),
+        VolumeChipOscillationTracker(
+            config.volume_chip_low_days,
+            config.volume_chip_surge_ratio,
+            config.volume_chip_low_mild_days,
+            config.volume_chip_volume_mild_ratio,
+            config.volume_chip_volume_high_score,
+            config.volume_chip_volume_mild_score,
+            config.volume_chip_low_high_score,
+            config.volume_chip_low_mild_score,
+            config.volume_chip_reversal_score,
+            config.volume_chip_buy_score_threshold,
+        ),
+    ]
+    return [tracker for tracker in trackers if tracker.NAME in selected_names]
+
+
+def _number(value: Any) -> float:
+    """``value`` as a float, with blanks and non-numbers as NaN."""
+    number = pd.to_numeric(value, errors="coerce")
+    return NAN if pd.isna(number) else float(number)
+
+
+def build_stock_analysis_series(
+    inputs: Mapping[str, pd.Series],
+    is_vip: bool = False,
+    config: AnalysisConfig | None = None,
+    enabled_trackers: list[str] | None = None,
+) -> list[pd.Series]:
+    """Build the analysis rows for one stock.
+
+    ``inputs`` maps :class:`DailyBar` field names to the stock's row of that
+    input (``code``, ``name`` and one value per date); ``long_rsi``, ``bias``
+    and ``close`` are required. Bottom Rebound uses the day-over-day change
+    of ``short_rsi`` and, without it, the long-term RSI change. Without
+    ``enabled_trackers``, every strategy whose inputs are present runs.
+    """
+    config = config or AnalysisConfig()
+    validate_analysis_config(config)
+    unknown_inputs = inputs.keys() - _BAR_FIELDS
+    if unknown_inputs:
+        raise ValueError("未知的分析資料：" + "、".join(sorted(unknown_inputs)))
+    missing_inputs = REQUIRED_INPUTS - inputs.keys()
+    if missing_inputs:
+        raise ValueError("缺少必要分析資料：" + "、".join(sorted(missing_inputs)))
+    for group, message in _INPUT_GROUPS:
+        if group & inputs.keys() and not group <= inputs.keys():
+            raise ValueError(message)
+    if "short_rsi" not in inputs:
+        inputs = {**inputs, "short_rsi": inputs["long_rsi"]}
+
     selected_names = (
         [
-            DrawdownRefill.NAME,
-            BottomRebound.NAME,
-            TopPullback.NAME,
-            *(
-                [MACDTracker.NAME]
-                if all(data is not None for data in macd_data)
-                else []
-            ),
-            *(
-                [VolumeChipOscillationTracker.NAME]
-                if all(data is not None for data in volume_chip_data)
-                else []
-            ),
+            tracker.NAME
+            for tracker in TRACKER_CLASSES
+            if tracker.REQUIRED_FIELDS <= inputs.keys()
         ]
         if enabled_trackers is None
         else enabled_trackers
     )
-    unknown_trackers = set(selected_names).difference(trackers_by_name)
+    unknown_trackers = set(selected_names).difference(
+        tracker.NAME for tracker in TRACKER_CLASSES
+    )
     if unknown_trackers:
         raise ValueError(
             "未知的買賣策略：" + "、".join(sorted(unknown_trackers))
         )
     if len(selected_names) != len(set(selected_names)):
         raise ValueError("買賣策略清單不可包含重複項目。")
-    if MACDTracker.NAME in selected_names and not all(
-        data is not None for data in macd_data
-    ):
-        raise ValueError("啟用 MACD 策略時必須提供 DIF、Signal 與 Histogram。")
-    if (
-        VolumeChipOscillationTracker.NAME in selected_names
-        and not all(data is not None for data in volume_chip_data)
-    ):
-        raise ValueError(
-            "啟用成交量與籌碼震盪策略時必須提供 Open、High、Low、Volume 與 Volume MA。"
-        )
-    active_trackers = [trackers_by_name[name] for name in selected_names]
-    has_drawdown_refill = drawdown_refill_tracker.NAME in selected_names
-    has_bottom_rebound = bottom_rebound_tracker.NAME in selected_names
-    drawdown_refill_tracker.diff_ratio = config.drawdown_refill_trigger_ratio
+    active_trackers = build_trackers(config, is_vip, selected_names)
+    for tracker in active_trackers:
+        if not tracker.REQUIRED_FIELDS <= inputs.keys():
+            raise ValueError(
+                _MISSING_INPUT_MESSAGES.get(
+                    tracker.NAME, f"啟用 {tracker.NAME} 策略時缺少必要分析資料。"
+                )
+            )
     evaluation_vote = EvaluationVote().register(active_trackers)
 
+    close_row = inputs["close"]
+    data_cols = [
+        column for column in close_row.index if column not in ["code", "name"]
+    ]
     result_dicts: dict[str, dict[object, object]] = {
         "Evaluation": {},
         "Close": {},
-        **{
-            name: {}
-            for name in (
-                bottom_rebound_tracker.NAME,
-                drawdown_refill_tracker.NAME,
-                top_pullback_tracker.NAME,
-                macd_tracker.NAME,
-                volume_chip_tracker.NAME,
-            )
-            if name in selected_names
-        },
+        **{tracker.NAME: {} for tracker in active_trackers},
     }
-
     for column in data_cols:
+        bar = DailyBar(
+            **{field: _number(row[column]) for field, row in inputs.items()}
+        )
         for tracker in active_trackers:
-            if tracker is drawdown_refill_tracker:
-                drawdown_refill_tracker.close_prices_data = close_prices_data[column]
-                # Seed the baseline with the first valid close; a missing first
-                # session (suspension, new listing) must not pin it to NaN.
-                if (
-                    not has_bottom_rebound
-                    and drawdown_refill_tracker.previous_buy_prices is None
-                    and is_valid_price(close_prices_data[column])
-                ):
-                    drawdown_refill_tracker.previous_buy_prices = close_prices_data[
-                        column
-                    ]
-            elif tracker is bottom_rebound_tracker:
-                bottom_rebound_tracker.update(
-                    long_rsi_data[column],
-                    short_bias_data[column],
-                    close_prices_data[column],
-                    rsi_change_data[column],
-                )
-            elif tracker is top_pullback_tracker:
-                top_pullback_tracker.update(
-                    long_rsi_data[column],
-                    short_bias_data[column],
-                )
-            elif tracker is macd_tracker:
-                assert (
-                    macd_dif_data is not None
-                    and macd_signal_data is not None
-                    and macd_histogram_data is not None
-                )
-                macd_tracker.update(
-                    float(macd_dif_data[column]),
-                    float(macd_signal_data[column]),
-                    float(macd_histogram_data[column]),
-                    float(close_prices_data[column]),
-                )
-            elif tracker is volume_chip_tracker:
-                assert (
-                    open_prices_data is not None
-                    and high_prices_data is not None
-                    and low_prices_data is not None
-                    and volume_data is not None
-                    and volume_moving_average_data is not None
-                )
-                volume_chip_tracker.update(
-                    float(open_prices_data[column]),
-                    float(high_prices_data[column]),
-                    float(low_prices_data[column]),
-                    float(close_prices_data[column]),
-                    float(volume_data[column]),
-                    float(volume_moving_average_data[column]),
-                )
+            tracker.update(bar)
 
         evaluation = evaluation_vote.evaluate()
-        if (
-            MACDTracker.NAME in selected_names
-            and macd_tracker.evaluate() is Vote.SELL
+        if any(
+            tracker.SELL_OVERRIDES_VOTE and tracker.evaluate() is Vote.SELL
+            for tracker in active_trackers
         ):
             evaluation = Vote.SELL
         result_dicts["Evaluation"][column] = evaluation.value
-        result_dicts["Close"][column] = close_prices_data[column]
+        result_dicts["Close"][column] = close_row[column]
         for tracker in active_trackers:
             result_dicts[tracker.NAME][column] = tracker.evaluate().value
+            tracker.record_evaluation(evaluation, bar)
 
-        if (
-            has_drawdown_refill
-            and evaluation == Vote.BUY
-            and is_valid_price(close_prices_data[column])
-        ):
-            drawdown_refill_tracker.previous_buy_prices = close_prices_data[column]
-
+    code = inputs["long_rsi"]["code"]
+    name = inputs["long_rsi"]["name"]
     return [
         pd.Series(values, name=(code, name, description))
         for description, values in result_dicts.items()
     ]
-
-
-def is_valid_price(value: Any) -> bool:
-    """Return whether ``value`` is a finite, positive price."""
-    price = pd.to_numeric(value, errors="coerce")
-    return bool(pd.notna(price) and math.isfinite(float(price)) and price > 0)
 
 
 def _rows_by_stock_code(
@@ -558,36 +491,28 @@ def run_analyze(
         "套用於清單內股票" if df_vip is not None else "未使用",
     )
 
-    for code, long_rsi_data in long_rsi_rows.items():
-        short_bias_data = short_bias_rows[code]
-        close_prices_data = close_price_rows[code]
+    rows_by_input: dict[str, dict[str, pd.Series]] = {
+        "long_rsi": long_rsi_rows,
+        "bias": short_bias_rows,
+        "close": close_price_rows,
+    }
+    if short_rsi_rows is not None:
+        rows_by_input["short_rsi"] = short_rsi_rows
+    if macd_rows is not None:
+        rows_by_input.update(
+            zip(("macd_dif", "macd_signal", "macd_histogram"), macd_rows)
+        )
+    if volume_chip_rows is not None:
+        rows_by_input.update(
+            zip(("open", "high", "low", "volume", "volume_ma"), volume_chip_rows)
+        )
+    for code in long_rsi_rows:
         series_results.extend(
             build_stock_analysis_series(
-                long_rsi_data,
-                short_bias_data,
-                close_prices_data,
+                {field: rows[code] for field, rows in rows_by_input.items()},
                 is_vip=code in vip_codes,
                 config=config,
                 enabled_trackers=enabled_trackers,
-                macd_dif_data=macd_rows[0][code] if macd_rows else None,
-                macd_signal_data=macd_rows[1][code] if macd_rows else None,
-                macd_histogram_data=macd_rows[2][code] if macd_rows else None,
-                open_prices_data=(
-                    volume_chip_rows[0][code] if volume_chip_rows else None
-                ),
-                high_prices_data=(
-                    volume_chip_rows[1][code] if volume_chip_rows else None
-                ),
-                low_prices_data=(
-                    volume_chip_rows[2][code] if volume_chip_rows else None
-                ),
-                volume_data=(
-                    volume_chip_rows[3][code] if volume_chip_rows else None
-                ),
-                volume_moving_average_data=(
-                    volume_chip_rows[4][code] if volume_chip_rows else None
-                ),
-                short_rsi_data=short_rsi_rows[code] if short_rsi_rows else None,
             )
         )
 

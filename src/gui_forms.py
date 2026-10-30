@@ -21,10 +21,11 @@ from src.tracker import (
     DrawdownRefill,
     MACDTracker,
     TopPullback,
+    Tracker,
     VolumeChipOscillationTracker,
 )
 
-TRACKERS = (
+TRACKERS: tuple[type[Tracker], ...] = (
     DrawdownRefill,
     BottomRebound,
     TopPullback,

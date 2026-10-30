@@ -7,6 +7,17 @@ from src import analysis
 from src.models import AnalysisConfig
 
 
+def _inputs(
+    long_rsi: pd.Series,
+    bias: pd.Series,
+    close: pd.Series,
+    **extra: pd.Series | None,
+) -> dict[str, pd.Series]:
+    """The builder's input rows; ``None`` extras are left out."""
+    rows = {"long_rsi": long_rsi, "bias": bias, "close": close, **extra}
+    return {field: row for field, row in rows.items() if row is not None}
+
+
 def test_run_analyze_writes_excel_and_signal_chart(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -98,10 +109,10 @@ def test_build_stock_analysis_series_applies_vip_thresholds() -> None:
     )
 
     vip_result = analysis.build_stock_analysis_series(
-        long_rsi, short_bias, close_prices, is_vip=True
+        _inputs(long_rsi, short_bias, close_prices), is_vip=True
     )
     regular_result = analysis.build_stock_analysis_series(
-        long_rsi, short_bias, close_prices, is_vip=False
+        _inputs(long_rsi, short_bias, close_prices), is_vip=False
     )
 
     assert [series.name[2] for series in vip_result] == [
@@ -147,9 +158,7 @@ def test_build_stock_analysis_series_uses_selected_trackers_and_drawdown_ratio()
     )
 
     result = analysis.build_stock_analysis_series(
-        long_rsi,
-        short_bias,
-        close_prices,
+        _inputs(long_rsi, short_bias, close_prices),
         config=AnalysisConfig(drawdown_refill_trigger_ratio=0.85),
         enabled_trackers=["Bottom Rebound", "Drawdown Refill"],
     )
@@ -186,17 +195,19 @@ def test_build_stock_analysis_series_adds_macd_tracker_signals() -> None:
     )
 
     result = analysis.build_stock_analysis_series(
-        long_rsi,
-        short_bias,
-        close_prices,
+        _inputs(
+            long_rsi,
+            short_bias,
+            close_prices,
+            macd_dif=macd_dif,
+            macd_signal=macd_signal,
+            macd_histogram=macd_histogram,
+        ),
         config=AnalysisConfig(
             macd_confirmation_days=1,
             macd_opposite_signal_cooldown_days=0,
         ),
         enabled_trackers=["MACD Short Swing"],
-        macd_dif_data=macd_dif,
-        macd_signal_data=macd_signal,
-        macd_histogram_data=macd_histogram,
     )
     rows_by_description = {
         series.name[2]: series.tolist() for series in result
@@ -234,19 +245,21 @@ def test_build_stock_analysis_series_adds_volume_chip_buy_signal() -> None:
     )
 
     result = analysis.build_stock_analysis_series(
-        long_rsi,
-        short_bias,
-        close_prices,
+        _inputs(
+            long_rsi,
+            short_bias,
+            close_prices,
+            open=open_prices,
+            high=high_prices,
+            low=low_prices,
+            volume=volumes,
+            volume_ma=volume_ma,
+        ),
         config=AnalysisConfig(
             volume_chip_low_days=3,
             volume_chip_surge_ratio=1.5,
         ),
         enabled_trackers=["Volume & Chip Oscillation"],
-        open_prices_data=open_prices,
-        high_prices_data=high_prices,
-        low_prices_data=low_prices,
-        volume_data=volumes,
-        volume_moving_average_data=volume_ma,
     )
     rows_by_description = {
         series.name[2]: series.tolist() for series in result
@@ -273,9 +286,7 @@ def test_build_stock_analysis_series_requires_macd_data_when_enabled() -> None:
 
     with pytest.raises(ValueError, match="必須提供 DIF、Signal 與 Histogram"):
         analysis.build_stock_analysis_series(
-            long_rsi,
-            short_bias,
-            close_prices,
+            _inputs(long_rsi, short_bias, close_prices),
             enabled_trackers=["MACD Short Swing"],
         )
 
@@ -302,17 +313,19 @@ def test_macd_exit_overrides_a_conflicting_buy_vote() -> None:
     )
 
     result = analysis.build_stock_analysis_series(
-        long_rsi,
-        short_bias,
-        close_prices,
+        _inputs(
+            long_rsi,
+            short_bias,
+            close_prices,
+            macd_dif=macd_dif,
+            macd_signal=macd_signal,
+            macd_histogram=macd_histogram,
+        ),
         config=AnalysisConfig(
             macd_confirmation_days=1,
             macd_opposite_signal_cooldown_days=0,
         ),
         enabled_trackers=["Bottom Rebound", "MACD Short Swing"],
-        macd_dif_data=macd_dif,
-        macd_signal_data=macd_signal,
-        macd_histogram_data=macd_histogram,
     )
     rows_by_description = {
         series.name[2]: series.tolist() for series in result
@@ -335,9 +348,7 @@ def test_drawdown_refill_uses_first_close_as_reference_without_bottom_rebound() 
     )
 
     result = analysis.build_stock_analysis_series(
-        long_rsi,
-        short_bias,
-        close_prices,
+        _inputs(long_rsi, short_bias, close_prices),
         enabled_trackers=["Drawdown Refill"],
     )
 
@@ -364,22 +375,11 @@ def test_drawdown_refill_skips_missing_first_close_when_seeding_reference() -> N
     )
 
     result = analysis.build_stock_analysis_series(
-        long_rsi,
-        short_bias,
-        close_prices,
+        _inputs(long_rsi, short_bias, close_prices),
         enabled_trackers=["Drawdown Refill"],
     )
 
     assert result[0].tolist() == ["--", "--", "buy"]
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [(100, True), ("12.5", True), (0, False), (-1, False), (float("nan"), False),
-     (float("inf"), False), ("--", False), (None, False)],
-)
-def test_is_valid_price(value: object, expected: bool) -> None:
-    assert analysis.is_valid_price(value) is expected
 
 
 def test_analysis_config_applies_each_tracker_threshold() -> None:
@@ -394,9 +394,7 @@ def test_analysis_config_applies_each_tracker_threshold() -> None:
     )
 
     result = analysis.build_stock_analysis_series(
-        long_rsi,
-        short_bias,
-        close_prices,
+        _inputs(long_rsi, short_bias, close_prices),
         config=AnalysisConfig(
             bottom_rebound_rsi_limit=40,
             bottom_rebound_bias_change_min=-1,
@@ -419,12 +417,9 @@ def _bottom_rebound_series(short_rsi: pd.Series | None) -> list[str]:
     short_bias = pd.Series({"code": "2330", "name": "TSMC", dates[0]: -1, dates[1]: 0})
     close_prices = pd.Series({"code": "2330", "name": "TSMC", dates[0]: 100, dates[1]: 101})
     result = analysis.build_stock_analysis_series(
-        long_rsi,
-        short_bias,
-        close_prices,
+        _inputs(long_rsi, short_bias, close_prices, short_rsi=short_rsi),
         config=AnalysisConfig(bottom_rebound_rsi_change_min=-5),
         enabled_trackers=["Bottom Rebound"],
-        short_rsi_data=short_rsi,
     )
     return result[2].tolist()
 
@@ -539,3 +534,33 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
     )
 
     assert received == {"us_market_moves": moves, "us_market_history": history}
+
+
+@pytest.mark.parametrize(
+    ("inputs", "message"),
+    [
+        ({"long_rsi", "bias"}, "缺少必要分析資料：close"),
+        ({"long_rsi", "bias", "close", "rsi"}, "未知的分析資料：rsi"),
+        ({"long_rsi", "bias", "close", "open"}, "必須同時提供 Open、High"),
+    ],
+    ids=["missing", "unknown", "partial-group"],
+)
+def test_build_stock_analysis_series_validates_input_names(
+    inputs: set[str], message: str
+) -> None:
+    row = pd.Series({"code": "2330", "name": "TSMC", "2026-10-07": 1})
+
+    with pytest.raises(ValueError, match=message):
+        analysis.build_stock_analysis_series(dict.fromkeys(inputs, row))
+
+
+def test_build_stock_analysis_series_runs_trackers_whose_inputs_are_present() -> None:
+    row = pd.Series({"code": "2330", "name": "TSMC", "2026-10-07": 1})
+    macd = dict.fromkeys(("macd_dif", "macd_signal", "macd_histogram"), row)
+
+    result = analysis.build_stock_analysis_series(_inputs(row, row, row, **macd))
+
+    assert [series.name[2] for series in result] == [
+        "Evaluation", "Close", "Bottom Rebound", "Drawdown Refill",
+        "Top Pullback", "MACD Short Swing",
+    ]
