@@ -768,6 +768,10 @@ def test_daily_quotes_stop_when_daily_traffic_runs_low(
     retriever, requests = _daily_quotes_retriever(monkeypatch, tmp_path, _quotes_by_date(sessions))
     remaining = iter([200, 40])  # MB left at the 10th and 20th session
     retriever.api.usage = lambda: SimpleNamespace(remaining_bytes=next(remaining) * 1024 * 1024)
+    # A fake clock (one second per reading) keeps the logged elapsed time
+    # independent of how fast the machine running the tests is.
+    clock = iter(range(1000))
+    monkeypatch.setattr("src.retriever.time.monotonic", lambda: next(clock))
 
     with caplog.at_level("INFO", logger="src.retriever"):
         result = retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 29)
@@ -775,7 +779,7 @@ def test_daily_quotes_stop_when_daily_traffic_runs_low(
     assert len(requests) == 20
     # The newest 20 of 30 sessions (above coverage) are used now ...
     assert result is not None and len(result["2330"].Close) == 20
-    assert "(0 s, 200.0 MB traffic left)" in caplog.text
+    assert "daily_quotes progress: 10/30 sessions (1 s, 200.0 MB traffic left)" in caplog.text
     assert "Stopping daily_quotes with 40.0 MB of Shioaji traffic left" in caplog.text
     # ... and the next run only fetches the 10 oldest ones.
     resumed, more = _daily_quotes_retriever(monkeypatch, tmp_path, _quotes_by_date(sessions))
