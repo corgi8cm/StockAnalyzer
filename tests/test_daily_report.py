@@ -15,7 +15,6 @@ import yaml
 from src import daily_report
 from src.api import ConfigLoader
 from src.daily_report import DailyResult, MailSettings
-from src.gui_forms import TRACKERS
 from src.suggestions import BuySuggestion, SellSuggestion, TradeSuggestions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -131,7 +130,10 @@ def test_trading_day_runs_download_calculate_analyze_with_gui_defaults(
                            "api_key_name": "DailyReport"}),
         ("calculate", {"date": "2026-10-30", "calculate_duration": 300}),
         ("analyze", {"date": "2026-10-30", "vip": None,
-                     "enabled_trackers": [tracker.NAME for tracker in TRACKERS]}),
+                     "enabled_trackers": [
+                         "Drawdown Refill", "Bottom Rebound", "Top Pullback",
+                         "Volume & Chip Oscillation",
+                     ]}),
     ]
 
 

@@ -16,6 +16,7 @@ import shioaji as sj
 
 from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
 from src.gui_forms import (  # noqa: F401 - re-exported for callers and tests
+    DEFAULT_ENABLED_TRACKERS,
     FORMS,
     TRACKER_PARAMETER_FIELDS,
     TRACKERS,
@@ -445,7 +446,7 @@ class StockAnalyzerGUI:
         )
         strategies_frame.pack(fill=tk.X, pady=(10, 0))
         for index, tracker in enumerate(TRACKERS):
-            variable = tk.BooleanVar(value=True)
+            variable = tk.BooleanVar(value=tracker.NAME in DEFAULT_ENABLED_TRACKERS)
             variables[tracker.NAME] = variable
             ttk.Checkbutton(
                 strategies_frame,

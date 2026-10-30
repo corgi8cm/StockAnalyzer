@@ -1010,6 +1010,18 @@ def test_gui_window_builds_with_real_tk_and_workflow_handlers() -> None:
         gui.root.update_idletasks()
         assert gui.root.title().startswith("Stock Analyzer")
         assert set(gui.fields) >= {"download_data", "calculate", "analyze"}
+        checked = {
+            name: variable.get()
+            for variables in gui.strategy_vars.values()
+            for name, variable in variables.items()
+        }
+        assert checked == {
+            "Drawdown Refill": True,
+            "Bottom Rebound": True,
+            "Top Pullback": True,
+            "MACD Short Swing": False,
+            "Volume & Chip Oscillation": True,
+        }
     finally:
         logging.getLogger().removeHandler(gui.log_handler)
         gui.root.destroy()
@@ -1306,3 +1318,15 @@ def test_history_table_title_includes_stock_performance(
     assert frames[0]["text"] == "2330｜TSMC｜已平倉勝率 66.7%（2/3）｜累計淨報酬 +4.21%"
     assert frames[1]["text"] == "2330｜TSMC"
     assert trees[0]["columns"][-2:] == ("strategies", "us_market")
+
+
+def test_macd_strategy_is_disabled_by_default() -> None:
+    from src.gui_forms import DEFAULT_DISABLED_TRACKERS, DEFAULT_ENABLED_TRACKERS
+
+    assert DEFAULT_DISABLED_TRACKERS == {MACDTracker.NAME}
+    assert DEFAULT_ENABLED_TRACKERS == (
+        "Drawdown Refill",
+        "Bottom Rebound",
+        "Top Pullback",
+        "Volume & Chip Oscillation",
+    )

@@ -32,6 +32,13 @@ TRACKERS = (
     VolumeChipOscillationTracker,
 )
 
+# Strategies left unchecked by default in the GUI and skipped by the daily
+# report; they can still be enabled in the GUI.
+DEFAULT_DISABLED_TRACKERS = frozenset({MACDTracker.NAME})
+DEFAULT_ENABLED_TRACKERS = tuple(
+    tracker.NAME for tracker in TRACKERS if tracker.NAME not in DEFAULT_DISABLED_TRACKERS
+)
+
 
 @dataclass(frozen=True)
 class Field:

@@ -44,7 +44,7 @@ from src.constants import (
     STOCK_DATA_FILENAME_SUFFIX,
 )
 from src.data_processor import DateCalculator
-from src.gui_forms import FORMS, TRACKERS
+from src.gui_forms import DEFAULT_ENABLED_TRACKERS, FORMS
 from src.suggestions import (
     BUY_WIN_RATE_THRESHOLD,
     SELL_GROSS_RETURN_THRESHOLD,
@@ -186,7 +186,7 @@ def run_daily_analysis(
     workflow.analyze(
         date=date_text,
         vip=None,
-        enabled_trackers=[tracker.NAME for tracker in TRACKERS],
+        enabled_trackers=list(DEFAULT_ENABLED_TRACKERS),
     )
     return DailyResult(
         report_date,
