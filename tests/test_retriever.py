@@ -6,6 +6,7 @@ from unittest.mock import Mock, call
 import pandas as pd
 import pytest
 
+from src.data_processor import DateCalculator
 from src.retriever import KbarsData, Retriever
 
 
@@ -466,7 +467,8 @@ def _daily_quotes_retriever(
 ) -> tuple[Retriever, list[datetime.date]]:
     requested: list[datetime.date] = []
 
-    def daily_quotes(date: datetime.date) -> object:
+    def daily_quotes(date: datetime.date, timeout: int) -> object:
+        assert timeout == Retriever.DAILY_QUOTES_TIMEOUT_MS
         requested.append(date)
         response = responses.get(date)
         if isinstance(response, Exception):
@@ -497,7 +499,8 @@ def test_get_daily_kbars_map_builds_daily_series_from_one_call_per_session(
 
     result = retriever.get_daily_kbars_map(["2330", "2317"], monday, 1)
 
-    assert requested == [friday, monday]
+    # Newest session first, one call each.
+    assert requested == [monday, friday]
     assert result is not None
     assert result["2330"] == KbarsData(
         Open=[589.0, 599.0],
@@ -561,9 +564,167 @@ def test_get_daily_kbars_map_keeps_first_seen_close(
         monkeypatch, tmp_path, {monday: _daily_quotes(monday, [("2330", 600)])}
     )
     retriever.get_daily_kbars_map(["2330"], monday, 0)
-    retriever.api.daily_quotes = lambda date: _daily_quotes(monday, [("2330", 650)])
+    retriever.api.daily_quotes = lambda date, timeout: _daily_quotes(monday, [("2330", 650)])
 
     result = retriever.get_daily_kbars_map(["2330"], monday, 0)
 
     assert result is not None
     assert result["2330"].Close == [600.0]
+
+
+# --- daily_quotes cache -------------------------------------------------------
+
+def _quotes_by_date(sessions: list[datetime.date], price: float = 100.0) -> dict:
+    return {
+        session: _daily_quotes(session, [("2330", price + i), ("2317", 50 + i)])
+        for i, session in enumerate(sessions)
+    }
+
+
+WEEK_OF = [datetime.date(2024, 1, day) for day in (1, 2, 3, 4, 5, 8)]  # Mon..Mon
+
+
+def test_daily_quotes_second_run_only_requests_new_sessions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    responses = _quotes_by_date(WEEK_OF)
+    first, first_requests = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+    first.get_daily_kbars_map(["2330"], datetime.date(2024, 1, 5), 4)
+
+    second, second_requests = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+    result = second.get_daily_kbars_map(["2330"], datetime.date(2024, 1, 8), 5)
+
+    assert first_requests == WEEK_OF[4::-1]
+    assert second_requests == [datetime.date(2024, 1, 8)]
+    assert result is not None
+    assert result["2330"].Close == [100.0, 101.0, 102.0, 103.0, 104.0, 105.0]
+
+
+def test_daily_quotes_cache_holds_every_stock_and_holidays(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    responses = _quotes_by_date(WEEK_OF)
+    holiday = datetime.date(2024, 1, 3)
+    responses[holiday] = SimpleNamespace(Date=[], Code=[])
+    first, _ = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+    first.get_daily_kbars_map(["2330"], datetime.date(2024, 1, 8), 5)
+
+    # A different stock list and the holiday are both served from the cache.
+    second, requests = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+    result = second.get_daily_kbars_map(["2317"], datetime.date(2024, 1, 8), 5)
+
+    assert requests == []
+    assert result is not None
+    assert [pd.Timestamp(ts).date() for ts in result["2317"].ts] == [
+        day for day in WEEK_OF if day != holiday
+    ]
+
+
+def test_daily_quotes_does_not_cache_session_still_trading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    responses = _quotes_by_date(WEEK_OF)
+    retriever, requests = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+    monkeypatch.setattr(retriever, "_current_time", lambda: datetime.datetime(2024, 1, 8, 10, 0))
+    retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 1, 8), 1)
+    retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 1, 8), 1)
+
+    assert requests == [datetime.date(2024, 1, 8), datetime.date(2024, 1, 5),
+                        datetime.date(2024, 1, 8)]
+
+
+def test_daily_quotes_retries_failed_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    friday = datetime.date(2024, 1, 5)
+    attempts: list[datetime.date] = []
+    retriever, _ = _daily_quotes_retriever(monkeypatch, tmp_path, {})
+
+    def flaky(date: datetime.date, timeout: int) -> object:
+        attempts.append(date)
+        if len(attempts) == 1:
+            raise TimeoutError("Timeout 408")
+        return _daily_quotes(date, [("2330", 590)])
+
+    retriever.api.daily_quotes = flaky
+
+    result = retriever.get_daily_kbars_map(["2330"], friday, 0)
+
+    assert attempts == [friday, friday]
+    assert result is not None and result["2330"].Close == [590.0]
+
+
+def test_daily_quotes_stops_after_consecutive_failures(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    retriever, _ = _daily_quotes_retriever(monkeypatch, tmp_path, {})
+    calls: list[datetime.date] = []
+
+    def down(date: datetime.date, timeout: int) -> object:
+        calls.append(date)
+        raise TimeoutError("Timeout 408")
+
+    retriever.api.daily_quotes = down
+
+    assert retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 100) is None
+    assert len(calls) == (
+        Retriever.DAILY_QUOTES_MAX_CONSECUTIVE_FAILURES * Retriever.DAILY_QUOTES_ATTEMPTS
+    )
+    assert "failed 10 times in a row" in caplog.text
+
+
+def test_daily_quotes_failure_streak_resets_after_success(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sessions = sorted(DateCalculator.get_workdays(datetime.date(2024, 6, 28), 30))
+    # Every other session fails: never 10 in a row, so all are requested.
+    responses: dict[datetime.date, object] = {
+        session: (TimeoutError("x") if index % 2 else _daily_quotes(session, [("2330", 1.0)]))
+        for index, session in enumerate(sessions)
+    }
+    retriever, requests = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+
+    retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 30)
+
+    assert set(requests) == set(sessions)
+
+
+def test_daily_quotes_logs_progress(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    sessions = sorted(DateCalculator.get_workdays(datetime.date(2024, 6, 28), 59))
+    retriever, _ = _daily_quotes_retriever(monkeypatch, tmp_path, _quotes_by_date(sessions))
+
+    with caplog.at_level("INFO", logger="src.retriever"):
+        retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 59)
+
+    assert "daily_quotes: 0 of 60 sessions cached; requesting 60" in caplog.text
+    assert "daily_quotes progress: 25/60 sessions" in caplog.text
+    assert "daily_quotes progress: 50/60 sessions" in caplog.text
+
+
+def test_daily_quotes_keeps_progress_when_run_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    class Cancelled(BaseException):
+        pass
+
+    responses = _quotes_by_date(WEEK_OF)
+    retriever, _ = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+    answered: list[datetime.date] = []
+
+    def cancelled_midway(date: datetime.date, timeout: int) -> object:
+        if len(answered) == 2:
+            raise Cancelled()
+        answered.append(date)
+        return responses[date]
+
+    retriever.api.daily_quotes = cancelled_midway
+    with pytest.raises(Cancelled):
+        retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 1, 8), 5)
+
+    resumed, requests = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+    resumed.get_daily_kbars_map(["2330"], datetime.date(2024, 1, 8), 5)
+
+    assert answered == [datetime.date(2024, 1, 8), datetime.date(2024, 1, 5)]
+    assert requests == [datetime.date(2024, 1, day) for day in (4, 3, 2, 1)]

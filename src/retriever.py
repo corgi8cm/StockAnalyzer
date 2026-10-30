@@ -39,6 +39,14 @@ class Retriever:
     # Below this share of requested weekdays served by daily_quotes, assume the
     # API cannot reach that far back and fall back to 1-minute kbars.
     DAILY_QUOTES_MIN_COVERAGE = 0.5
+    # A whole-market daily_quotes reply can take several seconds; Shioaji
+    # 1.3's default timeout is only 5 s.
+    DAILY_QUOTES_TIMEOUT_MS = 30_000
+    DAILY_QUOTES_ATTEMPTS = 2
+    # Sessions are requested newest first; this many failures in a row means
+    # older dates are out of the API's reach, so stop asking.
+    DAILY_QUOTES_MAX_CONSECUTIVE_FAILURES = 10
+    DAILY_QUOTES_PROGRESS_EVERY = 25
 
     def __init__(
         self,
@@ -137,48 +145,64 @@ class Retriever:
         ``n`` calls instead of several 1-minute kbar requests per stock. Rows
         whose date differs from the requested session are ignored.
 
+        Completed sessions (every stock, and also dates without data such as
+        holidays) are cached in ``price_cache_path``, so later runs only
+        request dates they have not seen. Missing sessions are requested
+        newest first and requesting stops after
+        ``DAILY_QUOTES_MAX_CONSECUTIVE_FAILURES`` failures in a row.
+
         Returns ``None`` when fewer than ``DAILY_QUOTES_MIN_COVERAGE`` of the
         requested weekdays are served, so the caller can fall back to
         :meth:`get_kbars`. Stocks without any quote are omitted.
         """
         wanted = set(codes)
         sessions = sorted(DateCalculator.get_workdays(end_dt, n))
-        rows: Dict[str, List[tuple[datetime.date, float, float, float, float, float]]] = {
-            code: [] for code in wanted
-        }
-        served_sessions = 0
-        for session in sessions:
-            try:
-                quotes = self.api.daily_quotes(date=session)
-            except Exception as exc:  # noqa: BLE001 - any API failure means "no data"
-                logger.warning("daily_quotes failed for %s: %s", session, exc)
-                continue
-            finally:
-                time.sleep(0.1)  # To avoid hitting API rate limits
-            served = False
-            for index, code in enumerate(getattr(quotes, "Code", None) or []):
-                if pd.Timestamp(quotes.Date[index]).date() != session:
-                    continue
-                served = True
-                code = str(code).strip()
-                if code in wanted:
-                    rows[code].append(
-                        (
-                            session,
-                            float(quotes.Open[index]),
-                            float(quotes.High[index]),
-                            float(quotes.Low[index]),
-                            float(quotes.Close[index]),
-                            float(quotes.Volume[index]),
-                        )
-                    )
-            served_sessions += served
+        known, served, rows = self._load_cached_daily_quotes(sessions, wanted)
+        missing = [session for session in reversed(sessions) if session not in known]
+        logger.info(
+            "daily_quotes: %s of %s sessions cached; requesting %s",
+            len(sessions) - len(missing),
+            len(sessions),
+            len(missing),
+        )
 
-        if served_sessions < len(sessions) * self.DAILY_QUOTES_MIN_COVERAGE:
+        started = time.monotonic()
+        failures = 0
+        for index, session in enumerate(missing, start=1):
+            quotes = self._request_daily_quotes(session)
+            if quotes is None:
+                failures += 1
+                if failures >= self.DAILY_QUOTES_MAX_CONSECUTIVE_FAILURES:
+                    logger.warning(
+                        "daily_quotes failed %s times in a row; not requesting "
+                        "sessions before %s",
+                        failures,
+                        session,
+                    )
+                    break
+                continue
+            failures = 0
+            session_rows = self._daily_quote_rows(quotes, session)
+            if session_rows:
+                served.add(session)
+            for row in session_rows:
+                if row[0] in wanted:
+                    rows[row[0]].append((session, *row[1:]))
+            if self._is_final_session(session.strftime("%Y%m%d")):
+                self._store_daily_quotes(session, session_rows)
+            if index % self.DAILY_QUOTES_PROGRESS_EVERY == 0:
+                logger.info(
+                    "daily_quotes progress: %s/%s sessions (%.0f s)",
+                    index,
+                    len(missing),
+                    time.monotonic() - started,
+                )
+
+        if len(served) < len(sessions) * self.DAILY_QUOTES_MIN_COVERAGE:
             logger.warning(
                 "daily_quotes served %s of %s requested weekdays; "
                 "falling back to 1-minute kbars.",
-                served_sessions,
+                len(served),
                 len(sessions),
             )
             return None
@@ -203,6 +227,131 @@ class Retriever:
                 )
             kbars_by_code[code] = self._preserve_first_seen_closes(code, kbars)
         return kbars_by_code
+
+    def _request_daily_quotes(self, session: datetime.date) -> object | None:
+        """Call ``daily_quotes`` with retries; ``None`` if every attempt fails."""
+        for attempt in range(1, self.DAILY_QUOTES_ATTEMPTS + 1):
+            try:
+                return self.api.daily_quotes(
+                    date=session, timeout=self.DAILY_QUOTES_TIMEOUT_MS
+                )
+            except Exception as exc:  # noqa: BLE001 - any API failure means "no data"
+                logger.warning(
+                    "daily_quotes failed for %s (attempt %s/%s): %s",
+                    session,
+                    attempt,
+                    self.DAILY_QUOTES_ATTEMPTS,
+                    exc,
+                )
+            finally:
+                time.sleep(0.1)  # To avoid hitting API rate limits
+        return None
+
+    @staticmethod
+    def _daily_quote_rows(
+        quotes: object, session: datetime.date
+    ) -> List[tuple[str, float, float, float, float, float]]:
+        """``(code, open, high, low, close, volume)`` rows dated ``session``."""
+        rows = []
+        for index, code in enumerate(getattr(quotes, "Code", None) or []):
+            if pd.Timestamp(quotes.Date[index]).date() != session:  # type: ignore[attr-defined]
+                continue
+            rows.append(
+                (
+                    str(code).strip(),
+                    float(quotes.Open[index]),  # type: ignore[attr-defined]
+                    float(quotes.High[index]),  # type: ignore[attr-defined]
+                    float(quotes.Low[index]),  # type: ignore[attr-defined]
+                    float(quotes.Close[index]),  # type: ignore[attr-defined]
+                    float(quotes.Volume[index]),  # type: ignore[attr-defined]
+                )
+            )
+        return rows
+
+    def _daily_quotes_connection(self) -> sqlite3.Connection:
+        self.price_cache_path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(self.price_cache_path)
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_quote_sessions (
+                trade_date TEXT PRIMARY KEY,
+                row_count INTEGER NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS daily_quotes (
+                trade_date TEXT NOT NULL,
+                code TEXT NOT NULL,
+                open REAL NOT NULL,
+                high REAL NOT NULL,
+                low REAL NOT NULL,
+                close REAL NOT NULL,
+                volume REAL NOT NULL,
+                PRIMARY KEY (trade_date, code)
+            )
+            """
+        )
+        return connection
+
+    def _load_cached_daily_quotes(
+        self,
+        sessions: List[datetime.date],
+        wanted: set[str],
+    ) -> tuple[
+        set[datetime.date],
+        set[datetime.date],
+        Dict[str, List[tuple[datetime.date, float, float, float, float, float]]],
+    ]:
+        """Cached ``(known sessions, sessions with data, rows by code)``."""
+        rows: Dict[str, List[tuple[datetime.date, float, float, float, float, float]]] = {
+            code: [] for code in wanted
+        }
+        if not sessions:
+            return set(), set(), rows
+        first, last = sessions[0].isoformat(), sessions[-1].isoformat()
+        session_set = set(sessions)
+        with closing(self._daily_quotes_connection()) as connection, connection:
+            counts = {
+                datetime.date.fromisoformat(trade_date): row_count
+                for trade_date, row_count in connection.execute(
+                    "SELECT trade_date, row_count FROM daily_quote_sessions "
+                    "WHERE trade_date BETWEEN ? AND ?",
+                    (first, last),
+                )
+            }
+            quotes = connection.execute(
+                "SELECT trade_date, code, open, high, low, close, volume "
+                "FROM daily_quotes WHERE trade_date BETWEEN ? AND ?",
+                (first, last),
+            ).fetchall()
+        known = {session for session in counts if session in session_set}
+        served = {session for session in known if counts[session] > 0}
+        for trade_date, code, *values in quotes:
+            session = datetime.date.fromisoformat(trade_date)
+            if code in wanted and session in served:
+                rows[code].append((session, *values))
+        return known, served, rows
+
+    def _store_daily_quotes(
+        self,
+        session: datetime.date,
+        rows: List[tuple[str, float, float, float, float, float]],
+    ) -> None:
+        trade_date = session.isoformat()
+        with closing(self._daily_quotes_connection()) as connection, connection:
+            connection.executemany(
+                "INSERT OR REPLACE INTO daily_quotes "
+                "(trade_date, code, open, high, low, close, volume) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [(trade_date, *row) for row in rows],
+            )
+            connection.execute(
+                "INSERT OR REPLACE INTO daily_quote_sessions (trade_date, row_count) "
+                "VALUES (?, ?)",
+                (trade_date, len(rows)),
+            )
 
     def get_kbars(
         self,

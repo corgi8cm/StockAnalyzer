@@ -480,3 +480,20 @@ def test_failure_email_goes_to_every_recipient() -> None:
     message = daily_report.build_failure_email(D(2026, 10, 30), RuntimeError("x"), settings)
 
     assert message["To"] == "a@gmail.com, b@yahoo.com.tw"
+
+
+def test_daily_workflow_saves_price_cache_even_when_run_fails() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "daily-report.yml").read_text(encoding="utf-8")
+    )
+    job = workflow["jobs"]["report"]
+    steps = {step.get("name"): step for step in job["steps"]}
+
+    assert job["timeout-minutes"] >= 180
+    restore, save = steps["Restore price cache"], steps["Save price cache"]
+    assert restore["uses"].startswith("actions/cache/restore@")
+    assert save["uses"].startswith("actions/cache/save@") and save["if"] == "always()"
+    assert restore["with"]["path"] == save["with"]["path"] == ".stock_close_cache.sqlite3"
+    assert restore["with"]["key"] == save["with"]["key"]
+    names = [step.get("name") for step in job["steps"]]
+    assert names.index("Restore price cache") < names.index("Analyze and email reports") < names.index("Save price cache")

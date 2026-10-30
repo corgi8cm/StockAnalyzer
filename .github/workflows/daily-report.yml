@@ -18,7 +18,9 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # The first run downloads about a year of daily quotes; later runs reuse
+    # the cache and only fetch new sessions.
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,12 +30,13 @@ jobs:
           cache-dependency-path: requirements.txt
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
-      # Keeps first-seen closes stable across runs (see src/retriever.py).
-      - name: Restore close-price cache
-        uses: actions/cache@v4
+      # Daily quotes and first-seen closes (see src/retriever.py). Saved even
+      # when the run fails or is cancelled so downloads are never repeated.
+      - name: Restore price cache
+        uses: actions/cache/restore@v4
         with:
           path: .stock_close_cache.sqlite3
-          key: close-cache-${{ github.run_id }}
+          key: close-cache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: close-cache-
       - name: Analyze and email reports
         env:
@@ -44,6 +47,12 @@ jobs:
           MAIL_TO: ${{ secrets.MAIL_TO }}
           REPORT_DATE: ${{ inputs.date }}
         run: python -m src.daily_report --stock-list etf_200.xlsx ${REPORT_DATE:+--date "$REPORT_DATE"}
+      - name: Save price cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .stock_close_cache.sqlite3
+          key: close-cache-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep reports for 14 days
         if: always()
         uses: actions/upload-artifact@v4
