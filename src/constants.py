@@ -29,3 +29,13 @@ SHEET_SIGNAL_DETAILS = "訊號明細"
 SHEET_TRADE_PERFORMANCE = "交易績效"
 SHEET_STOCK_PERFORMANCE = "個股績效"
 SHEET_US_MARKET = "前一交易日美股"
+SHEET_BACKTEST_SETTINGS = "回測設定"
+
+# How backtested trades are filled: ``value -> label``.
+FILL_NEXT_OPEN = "next_open"
+FILL_SIGNAL_CLOSE = "signal_close"
+FILL_PRICE_MODES = {
+    FILL_NEXT_OPEN: "隔日開盤價",
+    FILL_SIGNAL_CLOSE: "訊號當日收盤價",
+}
+MAX_SLIPPAGE_PERCENT = 10.0

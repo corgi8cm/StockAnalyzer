@@ -21,6 +21,7 @@ from src.analysis import (
 from src.api import ApiManager
 from src.constants import (
     CALCULATION_REPORT_FILENAME_SUFFIX,
+    FILL_NEXT_OPEN,
     SHEET_CLOSE_PRICES,
     SHEET_FUNDAMENTALS,
     SHEET_HIGH_PRICES,
@@ -459,6 +460,15 @@ def _analyze(
         optional_data["df_volume_moving_average"] = pd.read_excel(
             calculation_report, sheet_name=SHEET_VOLUME_MOVING_AVERAGE
         )
+    if config.backtest_fill == FILL_NEXT_OPEN and "df_open_prices" not in optional_data:
+        try:
+            open_prices = pd.read_excel(stock_data, sheet_name=SHEET_OPEN_PRICES)
+        except ValueError:
+            logger.warning("股票資料沒有 %s 工作表，無法以隔日開盤價成交。", SHEET_OPEN_PRICES)
+        else:
+            optional_data["df_open_prices"] = align_market_data_to_analysis_dates(
+                open_prices, "開盤價", analysis_dates
+            )
 
     # One fetch covers the previous US session of every analysis date.
     report_date = datetime.datetime.strptime(date, "%Y-%m-%d").date()

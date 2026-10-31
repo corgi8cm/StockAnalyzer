@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from src.gui.base import GuiBase
 from src.gui_forms import (
+    BACKTEST_FIELDS,
     DEFAULT_ENABLED_TRACKERS,
     TRACKER_PARAMETER_FIELDS,
     TRACKERS,
@@ -108,6 +109,16 @@ class WorkflowTab(GuiBase):
         fields_frame.columnconfigure(0, weight=1)
         fields_frame.columnconfigure(1, weight=1)
         if action == "full_analysis":
+            form_fields.update(
+                self._add_parameter_group(
+                    content,
+                    "回測設定（分析）",
+                    "訊號在收盤後才確定，選「隔日開盤價」時，交易績效、勝率與買賣建議"
+                    "都以下一個交易日開盤價成交計算；「訊號當日收盤價」是理想情境。"
+                    "滑價讓每筆買進多付、賣出少收所填的百分比，手續費與證交稅另計。",
+                    BACKTEST_FIELDS,
+                )
+            )
             form_fields.update(self._add_strategy_controls(content, "analyze"))
 
         for action_name, _, field_keys in actions:
@@ -134,6 +145,33 @@ class WorkflowTab(GuiBase):
         )
         for child in widget.winfo_children():
             cls._bind_mousewheel_to_widget_tree(child, canvas)
+
+    def _add_parameter_group(
+        self,
+        parent: ttk.Frame,
+        title: str,
+        description: str,
+        group_fields: tuple[Field, ...],
+    ) -> dict[str, tuple[Field, tk.StringVar]]:
+        """A titled frame explaining ``group_fields``, three per row."""
+        frame = ttk.LabelFrame(parent, text=title, padding=(10, 8))
+        frame.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(
+            frame, text=description, foreground="#334155", wraplength=850
+        ).grid(row=0, column=0, columnspan=3, sticky=tk.W)
+        fields: dict[str, tuple[Field, tk.StringVar]] = {}
+        for index, field in enumerate(group_fields):
+            row, column = divmod(index, 3)
+            variable = tk.StringVar(value=field.default)
+            fields[field.key] = (field, variable)
+            field_frame = ttk.Frame(frame)
+            field_frame.grid(
+                row=row + 1, column=column, sticky=tk.EW, padx=(0, 12), pady=4
+            )
+            self._create_inline_field(field_frame, field, variable, width=16)
+        for column in range(3):
+            frame.columnconfigure(column, weight=1)
+        return fields
 
     def _add_strategy_controls(
         self, parent: ttk.Frame, action: str
@@ -249,7 +287,17 @@ class WorkflowTab(GuiBase):
         ttk.Label(parent, text=field.label).pack(anchor=tk.W)
         input_frame = ttk.Frame(parent)
         input_frame.pack(fill=tk.X, pady=(2, 0))
-        entry = ttk.Entry(input_frame, textvariable=variable, width=width or 28)
+        entry = (
+            ttk.Combobox(
+                input_frame,
+                textvariable=variable,
+                values=[label for _, label in field.choices],
+                state="readonly",
+                width=width or 28,
+            )
+            if field.kind == "choice"
+            else ttk.Entry(input_frame, textvariable=variable, width=width or 28)
+        )
         entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         if field.kind in {"file", "save"}:
             ttk.Button(

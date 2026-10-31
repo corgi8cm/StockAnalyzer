@@ -12,6 +12,8 @@ import pandas as pd
 from src.constants import (
     API_KEY_FILENAME,
     DEFAULT_API_KEY_NAME,
+    FILL_PRICE_MODES,
+    MAX_SLIPPAGE_PERCENT,
     SHEET_BUY_SIGNALS,
     SHEET_SELL_SIGNALS,
 )
@@ -51,6 +53,8 @@ class Field:
     filetypes: tuple[tuple[str, str], ...] = (("所有檔案", "*.*"),)
     minimum: float | None = None
     maximum: float | None = None
+    # ``(value, label)`` pairs of a ``choice`` field; the form shows labels.
+    choices: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -153,6 +157,24 @@ TRACKER_PARAMETER_FIELDS = {
     ),
 }
 
+BACKTEST_FIELDS = (
+    Field(
+        "backtest_fill",
+        "成交價",
+        "choice",
+        default=FILL_PRICE_MODES[_DEFAULT_CONFIG.backtest_fill],
+        choices=tuple(FILL_PRICE_MODES.items()),
+    ),
+    _config_field(
+        "backtest_slippage_percent",
+        "滑價（每邊 %）",
+        "decimal",
+        minimum=0.0,
+        maximum=MAX_SLIPPAGE_PERCENT,
+    ),
+)
+BACKTEST_PARAMETER_KEYS = tuple(field.key for field in BACKTEST_FIELDS)
+
 # Strategy parameters consumed while calculating indicators; every other
 # tracker parameter (plus the volume-average period) is used by analysis.
 CALCULATION_PARAMETER_KEYS = (
@@ -219,6 +241,11 @@ def _parse_field_value(
             raise ValueError(f"請填寫「{field.label}」。")
         return None
 
+    if field.kind == "choice":
+        for choice_value, choice_label in field.choices:
+            if value in {choice_label, choice_value}:
+                return choice_value
+        raise ValueError(f"「{field.label}」的選項無效：{value}")
     if field.kind == "file" and not Path(value).is_file():
         raise ValueError(f"「{field.label}」指定的檔案不存在：\n{value}")
     if field.kind == "save" and not Path(value).parent.is_dir():
@@ -356,7 +383,11 @@ FORMS = (
                     *CALCULATION_PARAMETER_KEYS,
                 ),
             ),
-            ("analyze", "分析", ("date", "vip", *ANALYSIS_PARAMETER_KEYS)),
+            (
+                "analyze",
+                "分析",
+                ("date", "vip", *ANALYSIS_PARAMETER_KEYS, *BACKTEST_PARAMETER_KEYS),
+            ),
         ),
     ),
 )

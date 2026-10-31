@@ -97,6 +97,7 @@ def test_summarize_analyze_report_pairs_buys_and_sells_in_date_order(
             return_percent=pytest.approx((110 / 102 - 1) * 100),
             holding_sessions=3,
             buy_count=2,
+            exit_signal_date="2026-10-14",
         )
     ]
 
@@ -135,6 +136,7 @@ def test_summarize_analyze_report_keeps_separate_trade_batches(
             end_price=110,
             return_percent=pytest.approx(10.0),
             holding_sessions=2,
+            exit_signal_date="2026-10-12",
         ),
         TradeSummary(
             code="2330",
@@ -146,6 +148,7 @@ def test_summarize_analyze_report_keeps_separate_trade_batches(
             end_price=132,
             return_percent=pytest.approx(10.0),
             holding_sessions=2,
+            exit_signal_date="2026-10-14",
         ),
     ]
 

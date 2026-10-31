@@ -1,6 +1,47 @@
 """Data models for stock analysis."""
 
+import math
 from dataclasses import asdict, dataclass
+
+from src.constants import (
+    FILL_NEXT_OPEN,
+    FILL_PRICE_MODES,
+    FILL_SIGNAL_CLOSE,
+    MAX_SLIPPAGE_PERCENT,
+)
+
+
+@dataclass(frozen=True)
+class BacktestConfig:
+    """How backtested trades are filled.
+
+    ``fill`` is ``next_open`` (a signal known at the close fills at the next
+    session's open) or ``signal_close`` (the ideal fill at the signal's own
+    close). ``slippage_percent`` worsens every fill: buys pay that much more
+    and sells receive that much less.
+    """
+
+    fill: str = FILL_NEXT_OPEN
+    slippage_percent: float = 0.1
+
+    def __post_init__(self) -> None:
+        if self.fill not in FILL_PRICE_MODES:
+            raise ValueError(f"未知的成交價模式：{self.fill}")
+        if (
+            not isinstance(self.slippage_percent, (int, float))
+            or not math.isfinite(self.slippage_percent)
+            or not 0 <= self.slippage_percent <= MAX_SLIPPAGE_PERCENT
+        ):
+            raise ValueError(f"滑價須介於 0 到 {MAX_SLIPPAGE_PERCENT:g}%。")
+
+    def describe(self) -> str:
+        """e.g. ``隔日開盤價成交、滑價每邊 0.1%``."""
+        return f"{FILL_PRICE_MODES[self.fill]}成交、滑價每邊 {self.slippage_percent:g}%"
+
+
+# Analysis workbooks saved before backtest settings existed were filled at
+# the signal close without slippage.
+LEGACY_BACKTEST = BacktestConfig(FILL_SIGNAL_CLOSE, 0.0)
 
 
 @dataclass
@@ -47,6 +88,13 @@ class AnalysisConfig:
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
     increase_rate_duration: int = 30
+    backtest_fill: str = FILL_NEXT_OPEN
+    backtest_slippage_percent: float = 0.1
+
+    @property
+    def backtest(self) -> BacktestConfig:
+        """The trade-fill settings; raises ``ValueError`` when invalid."""
+        return BacktestConfig(self.backtest_fill, self.backtest_slippage_percent)
 
     def get_max_value(self) -> float:
         """Get the maximum value among all numeric configuration parameters."""
@@ -61,8 +109,12 @@ class TradeSummary:
     """A long trade built from the BUYs before a SELL, closed at that SELL
     or marked at the latest close.
 
-    ``entry_date`` is the first BUY's date and ``entry_price`` the average
-    close of all ``buy_count`` BUYs (equal shares per BUY).
+    ``entry_date`` is the first BUY's fill date and ``entry_price`` the
+    average fill price of all ``buy_count`` BUYs (equal shares per BUY);
+    ``end_date``/``end_price`` are the exit fill or the mark. Fills follow a
+    :class:`BacktestConfig`, so with next-open fills they are a session after
+    the signal; ``exit_signal_date`` is the closing SELL's own signal date
+    (empty while the position is open).
     """
 
     code: str
@@ -75,6 +127,7 @@ class TradeSummary:
     return_percent: float
     holding_sessions: int
     buy_count: int = 1
+    exit_signal_date: str = ""
 
 
 @dataclass(frozen=True)

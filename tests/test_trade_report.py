@@ -163,7 +163,8 @@ def test_report_sheets_without_us_market() -> None:
     assert trade == {
         "股票代號": "2330", "股票名稱": "TSMC", "狀態": "已平倉",
         "首次進場日": "2026-10-05", "BUY 次數": 2, "平均進場價": 105.0,
-        "出場／標記日": "2026-10-07", "出場價": 120.0, "持有交易日": 3,
+        "出場／標記日": "2026-10-07", "出場價": 120.0, "出場訊號日": "2026-10-07",
+        "持有交易日": 3,
         "毛報酬(%)": round((120 / 105 - 1) * 100, 2), "淨報酬(%)": round(net, 2),
     }
     (stock,) = sheets["個股績效"].to_dict(orient="records")
@@ -244,6 +245,7 @@ def test_run_analyze_saves_signal_chart_sheets_in_workbook(
     with pd.ExcelFile(workbook) as excel:
         assert excel.sheet_names == [
             "Analyze Result", "訊號明細", "交易績效", "個股績效", "前一交易日美股",
+            "回測設定",
         ]
         details = pd.read_excel(excel, sheet_name="訊號明細", dtype={"股票代號": str})
     assert details[["股票代號", "日期", "訊號", "判斷策略"]].values.tolist() == [

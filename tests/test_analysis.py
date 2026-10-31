@@ -533,7 +533,11 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
         us_market_history=history,
     )
 
-    assert received == {"us_market_moves": moves, "us_market_history": history}
+    assert received == {
+        "us_market_moves": moves,
+        "us_market_history": history,
+        "backtest": AnalysisConfig().backtest,
+    }
 
 
 @pytest.mark.parametrize(
