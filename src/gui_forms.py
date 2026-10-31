@@ -59,6 +59,20 @@ class Field:
 
 
 @dataclass(frozen=True)
+class FormSection:
+    """A titled box of form fields used by one workflow step.
+
+    ``step`` is the action whose fields these are, or ``""`` for fields
+    every action of the form uses.
+    """
+
+    title: str
+    description: str
+    step: str
+    keys: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Form:
     title: str
     action: str
@@ -66,6 +80,8 @@ class Form:
     button: str
     fields: tuple[Field, ...]
     actions: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    # When given, the fields are shown in these boxes instead of one grid.
+    sections: tuple[FormSection, ...] = ()
 
 
 _DEFAULT_CONFIG = AnalysisConfig()
@@ -379,7 +395,7 @@ FORMS = (
         action="full_analysis",
         description=(
             "依序按下「下載」、「計算」、「分析」完成流程。各步驟會使用指定日期"
-            "對應的報表檔案，儲存在程式目前工作資料夾；VIP 清單可選填。"
+            "對應的報表檔案，儲存在程式目前工作資料夾；下方設定依使用的步驟分區。"
         ),
         button="下載",
         fields=(
@@ -413,6 +429,40 @@ FORMS = (
                 "憑證區段名稱",
                 "text",
                 default=DEFAULT_API_KEY_NAME,
+            ),
+            *BACKTEST_FIELDS,
+        ),
+        sections=(
+            FormSection(
+                "共用設定",
+                "資料日期決定各步驟讀寫的檔案，下載、計算與分析都會使用。",
+                "",
+                ("date",),
+            ),
+            FormSection(
+                "下載設定",
+                "「下載」使用：依股票清單以 Shioaji API 下載回溯期間的日 K 線。",
+                "download_data",
+                ("from_list", "data_duration", "api_key", "api_key_name"),
+            ),
+            FormSection(
+                "計算設定",
+                "「計算」使用：技術指標的回溯期間與 RSI、移動平均週期；"
+                "目標價與各策略的指標參數在下方設定。",
+                "calculate",
+                (
+                    "calculate_duration",
+                    "rsi_short_term_range",
+                    "rsi_long_term_range",
+                    "ma_short_term_range",
+                ),
+            ),
+            FormSection(
+                "分析設定",
+                "「分析」使用：VIP 清單可選填。成交價與滑價只影響交易績效、勝率與"
+                "買賣建議，不影響買賣訊號；滑價讓每筆買進多付、賣出少收所填的百分比。",
+                "analyze",
+                ("vip", *BACKTEST_PARAMETER_KEYS),
             ),
         ),
         actions=(

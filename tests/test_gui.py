@@ -1485,3 +1485,88 @@ def test_target_price_form_shows_only_the_selected_strategys_parameters(
     finally:
         variable.set("ATR 倍數")
     assert shown() == {"target_price_atr_days": 1, "target_price_atr_multiple": 2}
+
+
+def _full_analysis_form():  # noqa: ANN202
+    (form,) = (form for form in FORMS if form.action == "full_analysis")
+    return form
+
+
+def test_full_analysis_sections_show_every_field_once() -> None:
+    form = _full_analysis_form()
+    keys = [key for section in form.sections for key in section.keys]
+
+    assert len(keys) == len(set(keys))
+    assert set(keys) == {field.key for field in form.fields}
+    assert [section.title for section in form.sections] == [
+        "共用設定", "下載設定", "計算設定", "分析設定",
+    ]
+
+
+def test_full_analysis_sections_hold_the_fields_of_their_step() -> None:
+    form = _full_analysis_form()
+    actions = {name: set(keys) for name, _, keys in form.actions}
+
+    for section in form.sections:
+        for key in section.keys:
+            users = {name for name, keys in actions.items() if key in keys}
+            if section.step:
+                assert users == {section.step}, key
+            else:
+                assert users == set(actions), key
+
+
+def test_real_gui_puts_each_top_field_in_its_step_box(
+    real_gui: StockAnalyzerGUI,
+) -> None:
+    import tkinter as tk
+    from tkinter import ttk
+
+    form = _full_analysis_form()
+
+    def widgets(widget: tk.Misc) -> list[tk.Misc]:
+        return [widget, *(w for child in widget.winfo_children() for w in widgets(child))]
+
+    all_widgets = widgets(real_gui.root)
+    variables = {
+        key: variable
+        for action_fields in real_gui.fields.values()
+        for key, (_, variable) in action_fields.items()
+    }
+
+    def box_of(key: str) -> ttk.LabelFrame:
+        (entry,) = (
+            widget for widget in all_widgets
+            if isinstance(widget, ttk.Entry)
+            and str(widget.cget("textvariable")) == str(variables[key])
+        )
+        parent = entry.master
+        while not isinstance(parent, ttk.LabelFrame):
+            assert parent is not None
+            parent = parent.master
+        return parent
+
+    for section in form.sections:
+        for key in section.keys:
+            box = box_of(key)
+            assert box.cget("text") == section.title, key
+    # Two fields per row in the step boxes.
+    columns = {
+        int(child.grid_info()["column"])
+        for child in box_of("from_list").winfo_children()
+        if isinstance(child, ttk.Frame)
+    }
+    assert columns == {0, 1}
+
+    titles = [
+        widget.cget("text")
+        for widget in all_widgets
+        if isinstance(widget, ttk.LabelFrame)
+        and widget.winfo_toplevel() is real_gui.root
+        and widget.cget("text") in {
+            "共用設定", "下載設定", "計算設定", "目標價策略（計算）", "分析設定", "分析策略",
+        }
+    ]
+    assert titles == [
+        "共用設定", "下載設定", "計算設定", "目標價策略（計算）", "分析設定", "分析策略",
+    ]

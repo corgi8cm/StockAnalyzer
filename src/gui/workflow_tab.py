@@ -9,7 +9,6 @@ from tkinter import filedialog, messagebox, ttk
 
 from src.gui.base import GuiBase
 from src.gui_forms import (
-    BACKTEST_FIELDS,
     DEFAULT_ENABLED_TRACKERS,
     TARGET_PRICE_FIELDS,
     TARGET_PRICE_STRATEGY_PARAMETERS,
@@ -93,37 +92,40 @@ class WorkflowTab(GuiBase):
             foreground="#334155",
         ).pack(anchor=tk.W, pady=(0, 18))
 
-        fields_frame = ttk.Frame(content)
-        fields_frame.pack(fill=tk.X)
         form_fields: dict[str, tuple[Field, tk.StringVar]] = {}
-        for index, field in enumerate(form.fields):
-            row, column = divmod(index, 2)
-            grid_column = column * 2
-            variable = tk.StringVar(value=field.default)
-            form_fields[field.key] = (field, variable)
-            field_frame = ttk.Frame(fields_frame)
-            field_frame.grid(
-                row=row,
-                column=grid_column,
-                sticky=tk.EW,
-                padx=(0, 16),
-                pady=8,
-            )
-            self._create_inline_field(field_frame, field, variable)
-        fields_frame.columnconfigure(0, weight=1)
-        fields_frame.columnconfigure(1, weight=1)
-        if action == "full_analysis":
-            form_fields.update(self._add_target_price_controls(content))
-            form_fields.update(
-                self._add_parameter_group(
-                    content,
-                    "回測設定（分析）",
-                    "訊號在收盤後才確定，選「隔日開盤價」時，交易績效、勝率與買賣建議"
-                    "都以下一個交易日開盤價成交計算；「訊號當日收盤價」是理想情境。"
-                    "滑價讓每筆買進多付、賣出少收所填的百分比，手續費與證交稅另計。",
-                    BACKTEST_FIELDS,
+        if form.sections:
+            fields_by_key = {field.key: field for field in form.fields}
+            for section in form.sections:
+                form_fields.update(
+                    self._add_parameter_group(
+                        content,
+                        section.title,
+                        section.description,
+                        tuple(fields_by_key[key] for key in section.keys),
+                        columns=2,
+                    )
                 )
-            )
+                if section.step == "calculate":
+                    form_fields.update(self._add_target_price_controls(content))
+        else:
+            fields_frame = ttk.Frame(content)
+            fields_frame.pack(fill=tk.X)
+            for index, field in enumerate(form.fields):
+                row, column = divmod(index, 2)
+                variable = tk.StringVar(value=field.default)
+                form_fields[field.key] = (field, variable)
+                field_frame = ttk.Frame(fields_frame)
+                field_frame.grid(
+                    row=row,
+                    column=column * 2,
+                    sticky=tk.EW,
+                    padx=(0, 16),
+                    pady=8,
+                )
+                self._create_inline_field(field_frame, field, variable)
+            fields_frame.columnconfigure(0, weight=1)
+            fields_frame.columnconfigure(1, weight=1)
+        if action == "full_analysis":
             form_fields.update(self._add_strategy_controls(content, "analyze"))
 
         for action_name, _, field_keys in actions:
@@ -204,24 +206,27 @@ class WorkflowTab(GuiBase):
         title: str,
         description: str,
         group_fields: tuple[Field, ...],
+        columns: int = 3,
     ) -> dict[str, tuple[Field, tk.StringVar]]:
-        """A titled frame explaining ``group_fields``, three per row."""
+        """A titled frame explaining ``group_fields``, ``columns`` per row."""
         frame = ttk.LabelFrame(parent, text=title, padding=(10, 8))
         frame.pack(fill=tk.X, pady=(10, 0))
         ttk.Label(
             frame, text=description, foreground="#334155", wraplength=850
-        ).grid(row=0, column=0, columnspan=3, sticky=tk.W)
+        ).grid(row=0, column=0, columnspan=columns, sticky=tk.W)
         fields: dict[str, tuple[Field, tk.StringVar]] = {}
         for index, field in enumerate(group_fields):
-            row, column = divmod(index, 3)
+            row, column = divmod(index, columns)
             variable = tk.StringVar(value=field.default)
             fields[field.key] = (field, variable)
             field_frame = ttk.Frame(frame)
             field_frame.grid(
                 row=row + 1, column=column, sticky=tk.EW, padx=(0, 12), pady=4
             )
-            self._create_inline_field(field_frame, field, variable, width=16)
-        for column in range(3):
+            self._create_inline_field(
+                field_frame, field, variable, width=16 if columns > 2 else None
+            )
+        for column in range(columns):
             frame.columnconfigure(column, weight=1)
         return fields
 
