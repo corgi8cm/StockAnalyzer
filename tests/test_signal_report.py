@@ -1003,3 +1003,48 @@ def test_signal_rows_have_no_us_column_without_history(tmp_path: Path) -> None:
 
     assert "前一交易日美股" not in content
     assert 'class="us-market"' not in content
+
+
+def _stock_results(rows: list[list[object]], stocks: list[tuple[str, str]]) -> pd.DataFrame:
+    index = [
+        (code, name, description)
+        for code, name in stocks
+        for description in ("Evaluation", "Close")
+    ]
+    return pd.DataFrame(
+        rows,
+        index=pd.MultiIndex.from_tuples(index, names=["Code", "Name", "Description"]),
+        columns=["2026-10-12", "2026-10-13", "2026-10-14"],
+    )
+
+
+def test_each_stocks_tables_start_collapsed_with_row_counts(tmp_path: Path) -> None:
+    import re
+
+    results = _stock_results(
+        [["buy", "--", "sell"], [100, 101, 110], ["sell", "--", "--"], [50, 51, 52]],
+        [("2330", "TSMC"), ("2317", "Hon Hai")],
+    )
+
+    content = signal_report.generate_signal_html_report(
+        results, tmp_path / "chart.html"
+    ).read_text(encoding="utf-8")
+
+    sections = re.findall(r"<section><h2>(.*?)</h2>(.*?)</section>", content)
+    by_stock = {title: body for title, body in sections if "|" in title}
+    tsmc, hon_hai = by_stock["2330 | TSMC"], by_stock["2317 | Hon Hai"]
+    # The chart and the performance summary stay visible above the folds.
+    assert tsmc.index("<svg") < tsmc.index("<details>")
+    assert "<summary>訊號明細（2 筆）</summary>" in tsmc
+    assert "<summary>交易明細（1 筆）</summary>" in tsmc
+    assert tsmc.index("累計淨報酬") < tsmc.index("<summary>交易明細")
+    assert "<details open" not in content
+    # Every table of a stock is inside a fold, and every fold holds one table.
+    assert tsmc.count("<details>") == tsmc.count('<table class="signals">') == 2
+    assert tsmc.count("</details>") == 2
+    # A stock with only a SELL while flat has no trades to fold.
+    assert "<summary>訊號明細（1 筆）</summary>" in hon_hai
+    assert "交易明細" not in hon_hai
+    assert "沒有完整的買進交易" in hon_hai
+    assert "details>summary{cursor:pointer" in content
+    assert "點選標題即可展開" in content
