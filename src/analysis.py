@@ -19,11 +19,13 @@ from src.constants import (
     ANALYZE_RESULT_FILENAME_SUFFIX,
     SHEET_ANALYZE_RESULT,
     SHEET_BACKTEST_SETTINGS,
+    SHEET_SECTOR_FLOW,
     SIGNAL_CHARTS_FILENAME_SUFFIX,
     TARGET_PRICE_STRATEGIES,
 )
 from src.data_processor import normalize_stock_code
 from src.models import AnalysisConfig
+from src.sector_flow import SectorFlowReport, sector_flow_sheet
 from src.signal_report import (
     generate_signal_html_report,
 )
@@ -398,6 +400,7 @@ def run_analyze(
     us_market_history: UsMarketHistory | None = None,
     df_target_prices: pd.DataFrame | None = None,
     target_price_method: str | None = None,
+    sector_flows: Sequence[SectorFlowReport] | None = None,
 ) -> None:
     """Evaluate selected trackers and write analysis and signal reports.
 
@@ -405,7 +408,8 @@ def run_analyze(
     ``us_market_history`` next to every signal (see
     :func:`generate_signal_html_report`). ``df_target_prices`` adds a
     Target Price row after each stock's Close (and Open) row, and
-    ``target_price_method`` describes how it was calculated.
+    ``target_price_method`` describes how it was calculated. ``sector_flows``
+    adds the industry fund-flow chart and sheet.
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     config = config or AnalysisConfig()
@@ -611,6 +615,10 @@ def run_analyze(
         backtest_settings_sheet(backtest).to_excel(
             writer, sheet_name=SHEET_BACKTEST_SETTINGS, index=False
         )
+        if sector_flows:
+            sector_flow_sheet(sector_flows).to_excel(
+                writer, sheet_name=SHEET_SECTOR_FLOW, index=False
+            )
 
     logger.info(f"Saved technical analysis report to {filename}")
     chart_filename = f"{date_obj}{SIGNAL_CHARTS_FILENAME_SUFFIX}"
@@ -621,5 +629,6 @@ def run_analyze(
         us_market_history=us_market_history,
         target_price_method=target_price_method,
         backtest=backtest,
+        sector_flows=sector_flows,
     )
     logger.info("Saved buy/sell signal charts to %s", chart_filename)

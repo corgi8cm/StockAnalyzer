@@ -4,6 +4,7 @@ import datetime
 import html
 import logging
 import math
+from collections.abc import Sequence
 from pathlib import Path
 
 import pandas as pd
@@ -40,6 +41,8 @@ from src.constants import (
 )
 from src.data_processor import DateCalculator, normalize_stock_code
 from src.models import LEGACY_BACKTEST, BacktestConfig, TradeSignal, TradeSummary
+from src.sector_flow import SectorFlowReport
+from src.sector_flow_html import SECTOR_FLOW_CSS, sector_flow_html
 from src.us_market import (
     SHORT_NAMES,
     UsMarketHistory,
@@ -58,8 +61,12 @@ def generate_signal_html_report(
     us_market_history: UsMarketHistory | None = None,
     target_price_method: str | None = None,
     backtest: BacktestConfig | None = None,
+    sector_flows: Sequence[SectorFlowReport] | None = None,
 ) -> Path:
     """Write a dependency-free HTML report with close-price signal markers.
+
+    ``sector_flows`` adds the industry fund-flow bubble chart, one tab per
+    period, below the US-market section.
 
     Every signal shows its date's target price when the results have Target
     Price rows; ``target_price_method`` describes how they were calculated.
@@ -269,7 +276,7 @@ def generate_signal_html_report(
             f"{_stock_performance_html(trades)}</section>"
         )
 
-    content = _us_market_html(us_market_moves) + (
+    content = _us_market_html(us_market_moves) + sector_flow_html(sector_flows) + (
         _overall_performance_html(all_trades, backtest) + "".join(pages)
         if pages
         else "<p>此分析結果沒有買入或賣出訊號。</p>"
@@ -300,6 +307,7 @@ def generate_signal_html_report(
         ".gain{color:#c0392b}.loss{color:#16803c}"
         ".summary{margin:4px 0;color:#202733}"
         ".method{font-size:13px;color:#586174;padding-left:20px}"
+        f"{SECTOR_FLOW_CSS}"
         "</style></head><body><h1>買賣訊號圖表</h1>"
         "<p>綠色 BUY 與紅色 SELL 標記代表訊號發生日收盤價；"
         "將滑鼠移到標記上，或展開圖表下方的「訊號明細」，可看到判斷出該訊號的策略"
