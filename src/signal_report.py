@@ -261,10 +261,11 @@ def generate_signal_html_report(
             f"{first_label}</text>"
             f'<text x="736" y="286" text-anchor="end" fill="#586174" '
             f'font-size="11">{last_label}</text></svg>'
+            f"<details><summary>訊號明細（{len(signal_rows)} 筆）</summary>"
             '<table class="signals"><thead><tr><th>日期</th><th>訊號</th>'
             f'<th class="num">收盤價</th>{target_header}<th>判斷策略</th>'
             f"{us_header}</tr></thead>"
-            f'<tbody>{"".join(signal_rows)}</tbody></table>'
+            f'<tbody>{"".join(signal_rows)}</tbody></table></details>'
             f"{_stock_performance_html(trades)}</section>"
         )
 
@@ -283,6 +284,9 @@ def generate_signal_html_report(
         "margin:16px 0;padding:12px 18px}h1{font-size:24px}h2{font-size:18px}"
         "svg{display:block;width:100%;height:auto}"
         ".signal-marker{cursor:help}"
+        # Each stock's tables start collapsed; the summary shows the row count.
+        "details{margin-top:8px}"
+        "details>summary{cursor:pointer;color:#496a9c;font-size:14px;font-weight:600}"
         "table.signals{width:100%;border-collapse:collapse;margin-top:8px;"
         "font-size:14px}"
         "table.signals th,table.signals td{padding:4px 8px;text-align:left;"
@@ -298,8 +302,9 @@ def generate_signal_html_report(
         ".method{font-size:13px;color:#586174;padding-left:20px}"
         "</style></head><body><h1>買賣訊號圖表</h1>"
         "<p>綠色 BUY 與紅色 SELL 標記代表訊號發生日收盤價；"
-        "將滑鼠移到標記上，或查看圖表下方明細，可看到判斷出該訊號的策略"
-        "及訊號日前一交易日的美股漲跌。</p>"
+        "將滑鼠移到標記上，或展開圖表下方的「訊號明細」，可看到判斷出該訊號的策略"
+        "及訊號日前一交易日的美股漲跌。各股的訊號明細與交易明細預設收合，"
+        "點選標題即可展開；在 Chrome 或 Edge 用尋找功能（Ctrl+F）搜尋時，符合的明細會自動展開。</p>"
         f"{_target_price_note(target_price_method) if has_target_prices else ''}"
         f"{content}</body></html>"
     )
@@ -378,7 +383,8 @@ def _win_rate_text(closed: int, wins: int) -> str:
 
 
 def _stock_performance_html(trades: list[TradeSummary]) -> str:
-    """Per-stock trade table with compounded net return and win rate."""
+    """Per-stock compounded net return and win rate, with the trades in a
+    collapsed table."""
     if not trades:
         return "<h3>交易績效</h3><p class=\"summary\">沒有完整的買進交易（僅有空手時的賣出訊號）。</p>"
     net_returns = [net_return_percent(trade) for trade in trades]
@@ -400,13 +406,14 @@ def _stock_performance_html(trades: list[TradeSummary]) -> str:
         f'<p class="summary">交易 {len(trades)} 筆｜已平倉勝率 '
         f"{_win_rate_text(closed, wins)}｜累計淨報酬（複利）"
         f"{_percent_html(compounded_return_percent(net_returns))}</p>"
+        f"<details><summary>交易明細（{len(trades)} 筆）</summary>"
         '<table class="signals"><thead><tr><th>首次進場日</th>'
         '<th class="num">BUY 次數</th>'
         '<th class="num">平均進場價</th><th>出場／標記日</th>'
         '<th class="num">出場價</th><th>狀態</th>'
         '<th class="num">持有交易日</th><th class="num">毛報酬</th>'
         '<th class="num">淨報酬</th></tr></thead>'
-        f"<tbody>{rows}</tbody></table>"
+        f"<tbody>{rows}</tbody></table></details>"
     )
 
 
