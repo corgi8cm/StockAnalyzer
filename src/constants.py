@@ -39,6 +39,7 @@ TARGET_PRICE_STRATEGIES = {
     "bollinger": "布林通道上緣",
 }
 SHEET_BACKTEST_SETTINGS = "回測設定"
+SHEET_SECTOR_FLOW = "產業資金流向"
 
 # How backtested trades are filled: ``value -> label``.
 FILL_NEXT_OPEN = "next_open"

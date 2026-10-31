@@ -538,6 +538,7 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
         "us_market_history": history,
         "target_price_method": None,
         "backtest": AnalysisConfig().backtest,
+        "sector_flows": None,
     }
 
 

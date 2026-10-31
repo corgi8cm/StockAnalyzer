@@ -59,7 +59,8 @@ from src.report_generator import (
     FundamentalsReportBuilder,
     StockDataReportBuilder,
 )
-from src.retriever import Retriever
+from src.retriever import Retriever, default_price_cache_path
+from src.sector_flow import load_sector_flows, update_stock_industries
 from src.signal_report import (
     summarize_analyze_signals,
 )
@@ -144,6 +145,14 @@ def run_get_data(
                 logger.warning(f"Failed to update kbars for {code}; skipping series.")
                 continue
             kbars_dict[code] = kbars
+
+    # Industries let the analysis chart the market's fund flow (src.sector_flow).
+    try:
+        saved = update_stock_industries(api, retriever.price_cache_path)
+    except Exception:  # noqa: BLE001 - the chart is optional, the download is not
+        logger.warning("無法更新股票產業分類，產業資金流向將沿用舊資料。", exc_info=True)
+    else:
+        logger.info("已更新 %s 檔股票的產業分類", saved)
 
     close_series_map = retriever.get_close_series_map(kbars_dict)
     volume_series_map = retriever.get_volume_series_map(kbars_dict)
@@ -545,6 +554,7 @@ def _analyze(
     )
     us_market_moves = us_market_history.moves_before(report_date)
     logger.info("前一交易日%s", headline(us_market_moves))
+    sector_flows = load_sector_flows(default_price_cache_path(), report_date)
 
     run_analyze(
         date,
@@ -557,6 +567,7 @@ def _analyze(
         us_market_moves=us_market_moves,
         us_market_history=us_market_history,
         target_price_method=target_price_method,
+        sector_flows=sector_flows,
         **optional_data,
     )
 

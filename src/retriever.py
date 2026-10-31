@@ -22,6 +22,11 @@ from src.paths import data_dir
 
 logger = logging.getLogger(__name__)
 
+def default_price_cache_path() -> Path:
+    """The close-price and daily-quote cache in the working folder."""
+    return data_dir() / Retriever.CLOSE_CACHE_FILENAME
+
+
 @dataclass
 class KbarsData:
     Close: List[float]
@@ -71,9 +76,7 @@ class Retriever:
             (default: in the working folder).
         """
         self.api = api
-        self.price_cache_path = price_cache_path or (
-            data_dir() / self.CLOSE_CACHE_FILENAME
-        )
+        self.price_cache_path = price_cache_path or default_price_cache_path()
 
     def get_stock(self, code: str) -> sj.Stock | None:
         """Return the stock contract for a given stock code.
