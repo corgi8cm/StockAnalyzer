@@ -164,17 +164,47 @@ TARGET_PRICE_FIELDS = (
         default=TARGET_PRICE_STRATEGIES[_DEFAULT_CONFIG.target_price_strategy],
         choices=tuple(TARGET_PRICE_STRATEGIES.items()),
     ),
-    _config_field("target_price_atr_days", "ATR 週期（ATR 倍數）"),
+    _config_field("target_price_atr_days", "ATR 週期"),
     _config_field(
         "target_price_atr_multiple", "ATR 倍數", "decimal", minimum=0.000001
     ),
-    _config_field("target_price_high_days", "最高價回溯天數（近期高點）"),
+    _config_field("target_price_high_days", "最高價回溯天數"),
     _config_field("target_price_bollinger_days", "布林通道週期"),
     _config_field(
-        "target_price_bollinger_std", "布林通道標準差倍數", "decimal", minimum=0.000001
+        "target_price_bollinger_std", "標準差倍數", "decimal", minimum=0.000001
     ),
 )
 TARGET_PRICE_PARAMETER_KEYS = tuple(field.key for field in TARGET_PRICE_FIELDS)
+# Parameters each target-price strategy uses; the form shows and submits
+# only the selected strategy's, so the others keep their defaults.
+TARGET_PRICE_STRATEGY_PARAMETERS = {
+    "atr": ("target_price_atr_days", "target_price_atr_multiple"),
+    "recent_high": ("target_price_high_days",),
+    "bollinger": ("target_price_bollinger_days", "target_price_bollinger_std"),
+}
+
+
+def target_price_strategy_value(raw_value: str) -> str | None:
+    """The strategy value of a form entry (a label or value), or ``None``."""
+    value = raw_value.strip()
+    for strategy, label in TARGET_PRICE_STRATEGIES.items():
+        if value in {strategy, label}:
+            return strategy
+    return None
+
+
+def inactive_target_price_keys(raw_strategy: str) -> set[str]:
+    """Parameter keys of the strategies other than ``raw_strategy``; empty
+    when it is not a known strategy, so every field is still validated."""
+    strategy = target_price_strategy_value(raw_strategy)
+    if strategy is None:
+        return set()
+    return {
+        key
+        for name, keys in TARGET_PRICE_STRATEGY_PARAMETERS.items()
+        if name != strategy
+        for key in keys
+    }
 
 # Strategy parameters consumed while calculating indicators; every other
 # tracker parameter (plus the volume-average period) is used by analysis.

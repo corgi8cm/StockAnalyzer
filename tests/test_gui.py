@@ -1308,3 +1308,176 @@ def test_calculate_form_has_a_target_price_strategy_dropdown(real_gui: StockAnal
         assert _parse_field_value(field, variable.get()) == "recent_high"
     finally:
         variable.set(field.default)
+
+
+def test_each_target_price_strategy_lists_its_own_parameters() -> None:
+    from src.constants import TARGET_PRICE_STRATEGIES
+    from src.gui_forms import (
+        TARGET_PRICE_PARAMETER_KEYS,
+        TARGET_PRICE_STRATEGY_PARAMETERS,
+    )
+
+    assert set(TARGET_PRICE_STRATEGY_PARAMETERS) == set(TARGET_PRICE_STRATEGIES)
+    listed = [key for keys in TARGET_PRICE_STRATEGY_PARAMETERS.values() for key in keys]
+    assert len(listed) == len(set(listed))
+    assert set(listed) == set(TARGET_PRICE_PARAMETER_KEYS) - {"target_price_strategy"}
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("ATR 倍數", "atr"),
+        (" atr ", "atr"),
+        ("近期高點", "recent_high"),
+        ("bollinger", "bollinger"),
+        ("typo", None),
+        ("", None),
+    ],
+)
+def test_target_price_strategy_value_accepts_labels_and_values(
+    raw: str, expected: str | None
+) -> None:
+    from src.gui_forms import target_price_strategy_value
+
+    assert target_price_strategy_value(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "inactive"),
+    [
+        (
+            "ATR 倍數",
+            {"target_price_high_days", "target_price_bollinger_days",
+             "target_price_bollinger_std"},
+        ),
+        (
+            "近期高點",
+            {"target_price_atr_days", "target_price_atr_multiple",
+             "target_price_bollinger_days", "target_price_bollinger_std"},
+        ),
+        (
+            "bollinger",
+            {"target_price_atr_days", "target_price_atr_multiple",
+             "target_price_high_days"},
+        ),
+        ("typo", set()),
+    ],
+)
+def test_inactive_target_price_keys_are_the_other_strategies_parameters(
+    raw: str, inactive: set[str]
+) -> None:
+    from src.gui_forms import inactive_target_price_keys
+
+    assert inactive_target_price_keys(raw) == inactive
+
+
+def _target_price_start_app(
+    strategy: str, values: dict[str, str]
+) -> tuple[StockAnalyzerGUI, Mock]:
+    fields_by_key = {field.key: field for field in TARGET_PRICE_FIELDS}
+    handler = Mock()
+    app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
+    app.running = False
+    app.fields = {
+        "calculate": {
+            "target_price_strategy": (
+                fields_by_key["target_price_strategy"],
+                SimpleNamespace(get=lambda: strategy),
+            ),
+            **{
+                key: (fields_by_key[key], SimpleNamespace(get=lambda value=value: value))
+                for key, value in values.items()
+            },
+        }
+    }
+    app.field_error_vars = {}
+    app.strategy_vars = {}
+    app.handlers = {"calculate": handler}
+    app.status_var = Mock()
+    app.progress_bar = Mock()
+    app.run_buttons = [Mock()]
+    app.messages = queue.Queue()
+    app.root = Mock()
+    return app, handler
+
+
+def test_start_sends_only_the_selected_target_price_parameters(
+    background: list[BackgroundTask],
+) -> None:
+    app, handler = _target_price_start_app(
+        "近期高點",
+        {
+            "target_price_atr_days": "oops",
+            "target_price_atr_multiple": "-1",
+            "target_price_high_days": "30",
+            "target_price_bollinger_days": "",
+            "target_price_bollinger_std": "x",
+        },
+    )
+
+    app._start("calculate")
+
+    (task,) = background
+    task.work()
+    handler.assert_called_once_with(
+        target_price_strategy="recent_high", target_price_high_days=30
+    )
+
+
+def test_start_still_validates_the_selected_target_price_parameters(
+    monkeypatch: pytest.MonkeyPatch,
+    background: list[BackgroundTask],
+) -> None:
+    showerror = Mock()
+    monkeypatch.setattr(messagebox, "showerror", showerror)
+    app, handler = _target_price_start_app(
+        "ATR 倍數",
+        {"target_price_atr_multiple": "0", "target_price_high_days": "bad"},
+    )
+
+    app._start("calculate")
+
+    assert background == []
+    assert "ATR 倍數" in showerror.call_args.args[1]
+    handler.assert_not_called()
+
+
+def test_start_validates_every_target_price_field_for_an_unknown_strategy(
+    monkeypatch: pytest.MonkeyPatch,
+    background: list[BackgroundTask],
+) -> None:
+    showerror = Mock()
+    monkeypatch.setattr(messagebox, "showerror", showerror)
+    app, _ = _target_price_start_app("typo", {"target_price_high_days": "30"})
+
+    app._start("calculate")
+
+    assert background == []
+    assert "選項無效" in showerror.call_args.args[1]
+
+
+def test_target_price_form_shows_only_the_selected_strategys_parameters(
+    real_gui: StockAnalyzerGUI,
+) -> None:
+    frames = real_gui.target_price_parameter_frames
+    _, variable = real_gui.fields["calculate"]["target_price_strategy"]
+
+    def shown() -> dict[str, int]:
+        return {
+            key: int(frame.grid_info()["column"])
+            for key, frame in frames.items()
+            if frame.winfo_manager() == "grid"
+        }
+
+    try:
+        assert shown() == {"target_price_atr_days": 1, "target_price_atr_multiple": 2}
+        variable.set("近期高點")
+        assert shown() == {"target_price_high_days": 1}
+        variable.set("布林通道上緣")
+        assert shown() == {
+            "target_price_bollinger_days": 1,
+            "target_price_bollinger_std": 2,
+        }
+    finally:
+        variable.set("ATR 倍數")
+    assert shown() == {"target_price_atr_days": 1, "target_price_atr_multiple": 2}
