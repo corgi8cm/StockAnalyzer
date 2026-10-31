@@ -337,3 +337,167 @@ def test_submit_orders_returns_one_outcome_per_submission() -> None:
     assert submit_orders(handler, _session(), Mock(), [submission]) == [
         OrderSubmissionOutcome(submission, result="ok")
     ]
+
+
+@pytest.fixture
+def order_files(gui: StockAnalyzerGUI, tmp_path: object) -> Iterator[dict[str, str]]:
+    """Existing key, report and CA files in the order form; restored after."""
+    from pathlib import Path
+
+    folder = Path(str(tmp_path))
+    files = {name: str(folder / name) for name in ("api.yaml", "result.xlsx", "ca.pfx")}
+    for path in files.values():
+        Path(path).touch()
+    variables = (
+        gui.order_api_key_var, gui.order_report_var, gui.order_ca_path_var,
+        gui.order_ca_password_var, gui.order_person_id_var,
+    )
+    saved = [variable.get() for variable in variables]
+    gui.order_api_key_var.set(files["api.yaml"])
+    gui.order_report_var.set(files["result.xlsx"])
+    gui.order_ca_path_var.set(files["ca.pfx"])
+    try:
+        yield files
+    finally:
+        for variable, value in zip(variables, saved):
+            variable.set(value)
+
+
+@pytest.mark.parametrize("chosen", ["", "C:/keys/api.yaml"])
+def test_browse_order_file_keeps_the_choice(
+    gui: StockAnalyzerGUI, monkeypatch: pytest.MonkeyPatch, chosen: str
+) -> None:
+    from src.gui import order_tab
+
+    monkeypatch.setattr(order_tab.filedialog, "askopenfilename", Mock(return_value=chosen))
+    variable = tk.StringVar(master=gui.root, value="before")
+
+    gui._browse_order_file(variable, "選擇", (("YAML", "*.yaml"),))
+
+    assert variable.get() == (chosen or "before")
+
+
+def test_confirm_live_mode_asks_only_for_live_mode(
+    gui: StockAnalyzerGUI, dialogs: Dialogs
+) -> None:
+    gui._confirm_live_order_mode()
+    dialogs.askyesno.assert_not_called()
+
+    gui.order_simulation_var.set(False)
+    gui._confirm_live_order_mode()
+
+    dialogs.askyesno.assert_called_once()
+    assert gui.order_simulation_var.get() is False
+
+
+def test_simulation_setup_logs_in_in_background(
+    gui: StockAnalyzerGUI,
+    background: list[BackgroundTask],
+    order_files: dict[str, str],
+) -> None:
+    gui._load_order_setup()
+
+    (task,) = background
+    assert task.success_kind == "order_setup_success"
+    task.work()
+    handler = gui.handlers["order_setup"]
+    assert isinstance(handler, Mock)
+    handler.assert_called_once_with(
+        api_key=order_files["api.yaml"],
+        api_key_name=gui.order_api_key_name_var.get(),
+        analyze_report=order_files["result.xlsx"],
+        simulation=True,
+    )
+
+
+def test_live_setup_sends_ca_details_and_clears_the_password(
+    gui: StockAnalyzerGUI,
+    dialogs: Dialogs,
+    background: list[BackgroundTask],
+    order_files: dict[str, str],
+) -> None:
+    gui.order_simulation_var.set(False)
+    gui.order_ca_password_var.set("secret")
+    gui.order_person_id_var.set(" A123456789 ")
+
+    gui._load_order_setup()
+
+    dialogs.askyesno.assert_called_once()
+    (task,) = background
+    task.work()
+    handler = gui.handlers["order_setup"]
+    assert isinstance(handler, Mock)
+    kwargs = handler.call_args.kwargs
+    assert (kwargs["simulation"], kwargs["ca_path"]) == (False, order_files["ca.pfx"])
+    assert (kwargs["ca_password"], kwargs["person_id"]) == ("secret", "A123456789")
+    assert gui.order_ca_password_var.get() == ""
+
+
+def test_declining_the_live_confirmation_does_not_log_in(
+    gui: StockAnalyzerGUI,
+    dialogs: Dialogs,
+    background: list[BackgroundTask],
+    order_files: dict[str, str],
+) -> None:
+    dialogs.askyesno.return_value = False
+    gui.order_simulation_var.set(False)
+    gui.order_ca_password_var.set("secret")
+    gui.order_person_id_var.set("A123456789")
+
+    gui._load_order_setup()
+
+    assert background == []
+    assert gui.order_ca_password_var.get() == "secret"
+
+
+def test_live_setup_requires_a_person_id(
+    gui: StockAnalyzerGUI,
+    dialogs: Dialogs,
+    background: list[BackgroundTask],
+    order_files: dict[str, str],
+) -> None:
+    gui.order_simulation_var.set(False)
+    gui.order_ca_password_var.set("secret")
+
+    gui._load_order_setup()
+
+    assert background == []
+    dialogs.showerror.assert_called_once_with(
+        "輸入無效", "請填寫「身分證字號」。", parent=gui.root
+    )
+
+
+def test_setup_needs_a_handler_and_a_logged_out_tab(
+    gui: StockAnalyzerGUI,
+    dialogs: Dialogs,
+    background: list[BackgroundTask],
+    order_files: dict[str, str],
+) -> None:
+    gui.handlers.pop("order_setup")
+    gui._load_order_setup()
+    assert dialogs.showerror.call_args.args[0] == "設定錯誤"
+
+    gui.order_session = _session()
+    gui._load_order_setup()
+    assert dialogs.showerror.call_args.args[0] == "帳戶已登入"
+
+    gui.running = True
+    gui._load_order_setup()
+    assert dialogs.showerror.call_count == 2
+    assert background == []
+
+
+def test_logout_needs_a_session_and_a_handler(
+    gui: StockAnalyzerGUI,
+    dialogs: Dialogs,
+    background: list[BackgroundTask],
+) -> None:
+    gui._logout_order_session()
+    dialogs.showerror.assert_not_called()
+
+    gui.order_session = _session()
+    gui.handlers.pop("logout_order_session")
+    gui._logout_order_session()
+
+    assert dialogs.showerror.call_args.args[:2] == ("設定錯誤", "未設定下單帳戶登出功能。")
+    assert background == []

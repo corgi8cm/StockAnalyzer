@@ -59,7 +59,9 @@ MACD 的快線、慢線與訊號線 EMA 週期，以及 MACD 計算回溯天數�
 python main.py
 ```
 
-三個按鈕會在目前工作資料夾分別產生 `{日期}_stock_data.xlsx`、`{日期}_calculate_report.xlsx` 和 `{日期}_analyze_result.xlsx`；分析結果另包含有訊號股票的 HTML 圖表報告。計算需先完成下載，分析需先完成下載及計算。「K 線回溯天數」預設為 365 個工作日（約一年半的交易資料），「技術指標回溯天數」預設為 300 日。頁面上方的設定依使用的步驟分成「共用設定」（資料日期）、「下載設定」（股票清單、K 線回溯天數、API 憑證）、「計算設定」（技術指標回溯天數、RSI 與移動平均週期）與「分析設定」（VIP 清單、成交價、滑價）。「分析設定」可選擇交易績效的成交價（隔日開盤價或訊號當日收盤價）與每邊滑價百分比，只影響績效、勝率與買賣建議，不影響買賣訊號本身。
+**工作資料夾**：下載的資料、計算與分析報表、HTML 圖表、`main.log`、收盤價快取 `.stock_close_cache.sqlite3` 與下單稽核紀錄 `order_audit.jsonl` 都存放在工作資料夾，預設為程式所在資料夾。視窗上方「工作資料夾」右側的「變更…」可改成其他資料夾（例如不在 OneDrive 同步範圍內的本機資料夾），設定會存到程式資料夾的 `settings.json`，下次啟動沿用；變更時可選擇把收盤價快取複製過去，避免重新下載約一年的資料，原資料夾的其他檔案不會移動。也可以用環境變數 `STOCK_ANALYZER_DATA_DIR` 指定，優先於 `settings.json`。
+
+三個按鈕會在工作資料夾分別產生 `{日期}_stock_data.xlsx`、`{日期}_calculate_report.xlsx` 和 `{日期}_analyze_result.xlsx`；分析結果另包含有訊號股票的 HTML 圖表報告。計算需先完成下載，分析需先完成下載及計算。「K 線回溯天數」預設為 365 個工作日（約一年半的交易資料），「技術指標回溯天數」預設為 300 日。頁面上方的設定依使用的步驟分成「共用設定」（資料日期）、「下載設定」（股票清單、K 線回溯天數、API 憑證）、「計算設定」（技術指標回溯天數、RSI 與移動平均週期）與「分析設定」（VIP 清單、成交價、滑價）。「分析設定」可選擇交易績效的成交價（隔日開盤價或訊號當日收盤價）與每邊滑價百分比，只影響績效、勝率與買賣建議，不影響買賣訊號本身。
 
 「目標價策略（計算）」區塊可選擇計算步驟使用的目標價算法，計算報表會多出 `Target Prices`（每檔股票每日的目標價）與 `Target Price Strategy`（所用策略與參數）兩張工作表。選好策略後，區塊只顯示該策略的參數；其他策略的參數不會送出，維持預設值：
 - ATR 倍數：收盤價 + 倍數 × ATR；ATR 為近 N 日真實波幅（當日最高 − 最低、與前一日收盤的差距取最大）的平均，預設 2 × 14 日。
@@ -89,11 +91,11 @@ HTML 圖表報告（`{日期}_signal_charts.html`）中，滑鼠移到買賣點�
 
 下載時優先使用 Shioaji `daily_quotes`：每個交易日一次請求即可取得所有股票的日 OHLCV。若 `daily_quotes` 回傳的交易日不到要求天數的一半（例如 API 無法提供較舊日期），會自動改為逐檔下載 1 分 K 並彙整為日 K（開盤取第一根、最高／最低取極值、收盤取最後一根、成交量加總）。股票清單中的代號會自動補回前導零（Excel 常把 `0050` 存成 `50`）。
 
-下單頁預設使用 Shioaji 模擬模式。正式模式需提供 CA 憑證檔、憑證密碼及身分證字號；CA 密碼僅在本次登入期間使用，不會寫入設定檔。登入後須選擇證券帳戶，每筆委託均需確認；整股數量以張為單位，盤中零股以股為單位。委託價若超出商品合約當日漲跌停範圍會被拒絕、不會送出。每筆委託嘗試與結果（rejected／requested／submitted／failed）都會附加記錄到專案根目錄的 `order_audit.jsonl`；若無法寫入稽核紀錄，委託不會送出。請在送出前再次核對模式、帳戶、價格及數量。
+下單頁預設使用 Shioaji 模擬模式。正式模式需提供 CA 憑證檔、憑證密碼及身分證字號；CA 密碼僅在本次登入期間使用，不會寫入設定檔。登入後須選擇證券帳戶，每筆委託均需確認；整股數量以張為單位，盤中零股以股為單位。委託價若超出商品合約當日漲跌停範圍會被拒絕、不會送出。每筆委託嘗試與結果（rejected／requested／submitted／failed）都會附加記錄到工作資料夾的 `order_audit.jsonl`；若無法寫入稽核紀錄，委託不會送出。請在送出前再次核對模式、帳戶、價格及數量。
 
 ### 開發與測試
 
-安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（90%，包含 `src/gui/` 的 GUI 程式；部分 GUI 測試需要可用的 Tk 顯示環境，沒有時會自動略過）：
+安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（95%，包含 `src/gui/` 的 GUI 程式；部分 GUI 測試需要可用的 Tk 顯示環境，沒有時會自動略過）：
 ```bash
 pip install -r requirements-dev.txt
 python -m ruff check .
@@ -101,6 +103,8 @@ python -m mypy
 python -m pytest --cov=src --cov=main
 ```
 GitHub Actions（`.github/workflows/ci.yml`）會在 push 與 pull request 時於 Windows、Python 3.10／3.13 執行相同檢查。
+
+**發布新版本**：把 `CHANGELOG.md`「未發布」的內容移到新版本標題下（`## X.Y.Z - YYYY-MM-DD`），更新 `main.py` 的 `APP_VERSION` 與 `pyproject.toml` 的 `version`（測試會檢查三者一致），commit 為 `chore: release X.Y.Z`，再於該 commit 建立同名的 annotated tag（`git tag -a X.Y.Z -m "..."`）。
 
 ### 每日自動報告（GitHub Actions）
 
@@ -141,7 +145,9 @@ StockAnalyzer/
 ├── tests/                  # 單元與流程回歸測試
 └── src/
     ├── analysis.py         # 逐股策略評估與分析結果報表
-    ├── api.py              # 憑證載入與 Shioaji 生命週期
+    ├── analyze_result.py   # 讀取 Analyze Result 工作表（價格列、策略列與訊號）
+    ├── api.py              # 憑證載入、Shioaji 生命週期與商品合約查詢
+    ├── backtest.py         # 回測成交（隔日開盤／滑價）、交易配對、成本與報酬
     ├── daily_report.py     # 每日自動分析與寄送報告（GitHub Actions）
     ├── data_processor.py   # CSV、日期、股票代號及股票清單工具
     ├── gui/                # Tkinter 視窗
@@ -151,13 +157,15 @@ StockAnalyzer/
     │   ├── workflow_tab.py # 下載／計算／分析與基本面表單
     │   ├── history_tab.py  # 買賣紀錄查詢
     │   ├── suggestion_tab.py # 買賣建議
-    │   └── order_tab.py    # 下單建議、批次審核與送出
+    │   ├── order_tab.py    # 下單登入、建議委託與登出
+    │   └── order_review.py # 委託批次審核視窗與送出
     ├── gui_forms.py        # GUI 表單欄位定義與輸入驗證
     ├── models.py           # 設定與資料模型
+    ├── paths.py            # 程式資料夾、工作資料夾與 settings.json
     ├── parser.py           # RSI、MA、BIAS、MACD、量能、漲勢與目標價（向量化計算）
     ├── report_generator.py # Excel 報表建構
     ├── retriever.py        # 日 K 下載與價格快取
-    ├── signal_report.py    # 訊號整理、交易摘要與 HTML 圖表
+    ├── signal_report.py    # 訊號整理與 HTML 圖表
     ├── suggestions.py      # 買賣建議篩選
     ├── trade_report.py     # 個股訊號／交易／績效與分析結果附加工作表
     ├── tracker.py          # 買賣策略與投票

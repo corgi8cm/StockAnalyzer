@@ -60,7 +60,9 @@ from src.report_generator import (
     StockDataReportBuilder,
 )
 from src.retriever import Retriever
-from src.signal_report import summarize_analyze_signals
+from src.signal_report import (
+    summarize_analyze_signals,
+)
 from src.suggestions import build_trade_suggestions
 from src.tracker import BottomRebound, MACDTracker, VolumeChipOscillationTracker
 from src.trade_report import load_trade_history

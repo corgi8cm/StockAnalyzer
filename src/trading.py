@@ -11,15 +11,20 @@ from pathlib import Path
 from typing import Any
 
 import shioaji as sj
-from shioaji import constant as sj_constant
 
-from src.api import ApiManager
+from src.api import ApiManager, stock_contract
 from src.models import TradeSignal
+from src.paths import data_dir
 
 logger = logging.getLogger(__name__)
 
-# Append-only JSON Lines record of every order attempt and its outcome.
-ORDER_AUDIT_PATH = Path(__file__).resolve().parent.parent / "order_audit.jsonl"
+# Append-only JSON Lines record of every order attempt and its outcome,
+# kept in the working folder.
+ORDER_AUDIT_FILENAME = "order_audit.jsonl"
+
+
+def order_audit_path() -> Path:
+    return data_dir() / ORDER_AUDIT_FILENAME
 
 
 def _is_stock_account(account: sj.Account) -> bool:
@@ -27,32 +32,6 @@ def _is_stock_account(account: sj.Account) -> bool:
     return (
         getattr(account_type, "name", None) == "Stock"
         or getattr(account_type, "value", None) == "S"
-    )
-
-
-def _order_enum_value(
-    enum_name: str,
-    member_name: str,
-    legacy_constant_name: str | tuple[str, ...],
-) -> object:
-    # Newer Shioaji exposes the enums on the package; older releases (1.3.x)
-    # keep them in shioaji.constant.
-    enum_type = getattr(sj, enum_name, None) or getattr(sj_constant, enum_name, None)
-    if enum_type is not None:
-        return getattr(enum_type, member_name)
-    constant_names = (
-        (legacy_constant_name,)
-        if isinstance(legacy_constant_name, str)
-        else legacy_constant_name
-    )
-    for constant_name in constant_names:
-        try:
-            return getattr(sj_constant, constant_name)
-        except AttributeError:
-            continue
-    raise AttributeError(
-        f"Shioaji does not provide a legacy constant for "
-        f"{enum_name}.{member_name}; tried: {', '.join(constant_names)}"
     )
 
 
@@ -171,6 +150,22 @@ def connect_order_session(
     )
 
 
+def stock_order_fields(
+    recommendation: OrderRecommendation, quantity: int, order_lot: str
+) -> dict[str, object]:
+    """``sj.StockOrder`` arguments, without the account, for a cash ROD limit
+    order of ``quantity`` units of ``order_lot``."""
+    return {
+        "action": sj.Action.Buy if recommendation.action == "BUY" else sj.Action.Sell,
+        "price": recommendation.price,
+        "quantity": quantity,
+        "price_type": sj.StockPriceType.LMT,
+        "time_in_force": sj.TimeInForce.ROD,
+        "order_lot": getattr(sj.StockOrderLot, order_lot),
+        "order_cond": sj.StockOrderCond.Cash,
+    }
+
+
 def _price_limits(contract: Any) -> tuple[float, float] | None:
     """Return today's ``(limit_down, limit_up)`` when the contract has them."""
     try:
@@ -214,12 +209,12 @@ def submit_stock_limit_order(
     """Submit one explicitly reviewed cash limit ROD order.
 
     The price must lie within the contract's daily limit-down/limit-up range.
-    Every attempt is appended to ``audit_path`` (default ``ORDER_AUDIT_PATH``)
+    Every attempt is appended to ``audit_path`` (default :func:`order_audit_path`)
     before it is sent, then its outcome: ``rejected`` (failed validation),
     ``failed`` (the broker call raised) or ``submitted``. An order is never
     sent if its ``requested`` record cannot be written.
     """
-    audit_path = audit_path or ORDER_AUDIT_PATH
+    audit_path = audit_path or order_audit_path()
     base_record: dict[str, object] = {
         **asdict(recommendation),
         "quantity": quantity,
@@ -284,10 +279,7 @@ def _build_validated_order(
     if recommendation.action not in {"BUY", "SELL"}:
         raise ValueError(f"不支援的買賣方向「{recommendation.action}」。")
 
-    try:
-        contract = session.api.Contracts.Stocks[recommendation.code]
-    except (KeyError, IndexError):
-        contract = None
+    contract = stock_contract(session.api, recommendation.code)
     if contract is None:
         raise ValueError(f"找不到股票 {recommendation.code} 的商品合約。")
     limits = _price_limits(contract)
@@ -297,35 +289,7 @@ def _build_validated_order(
             f"今日漲跌停範圍 {limits[0]:g}～{limits[1]:g}。"
         )
 
-    order = session.api.Order(
-        action=_order_enum_value(
-            "Action",
-            "Buy" if recommendation.action == "BUY" else "Sell",
-            "ACTION_BUY" if recommendation.action == "BUY" else "ACTION_SELL",
-        ),
-        price=recommendation.price,
-        quantity=quantity,
-        price_type=_order_enum_value(
-            "StockPriceType",
-            "LMT",
-            "STOCK_PRICE_TYPE_LIMITPRICE",
-        ),
-        order_type=_order_enum_value("OrderType", "ROD", "ORDER_TYPE_ROD"),
-        order_lot=_order_enum_value(
-            "StockOrderLot",
-            order_lot,
-            "STOCK_ORDER_LOT_COMMON"
-            if order_lot == "Common"
-            else (
-                "STOCK_ORDER_LOT_INTRADAYODD",
-                "STOCK_ORDER_LOT_INTRADAY_ODD",
-            ),
-        ),
-        order_cond=_order_enum_value(
-            "StockOrderCond",
-            "Cash",
-            "STOCK_ORDER_COND_CASH",
-        ),
-        account=account,
+    order = sj.StockOrder(
+        **stock_order_fields(recommendation, quantity, order_lot), account=account
     )
     return contract, order

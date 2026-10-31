@@ -9,6 +9,10 @@ import pandas as pd
 import pytest
 
 from src import analysis, signal_report, suggestions, trade_report, workflow
+from src import backtest as backtest_module
+from src.backtest import (
+    Fill,
+)
 from src.gui_forms import (
     BACKTEST_FIELDS,
     BACKTEST_PARAMETER_KEYS,
@@ -16,7 +20,6 @@ from src.gui_forms import (
     _parse_field_value,
 )
 from src.models import LEGACY_BACKTEST, AnalysisConfig, BacktestConfig
-from src.signal_report import Fill
 
 D = datetime.date
 NEXT_OPEN = BacktestConfig("next_open", 0.1)
@@ -58,7 +61,7 @@ def _write_workbook(
     with pd.ExcelWriter(path, engine="openpyxl") as writer:
         report.to_excel(writer, sheet_name="Analyze Result", index=False)
         if backtest is not None:
-            signal_report.backtest_settings_sheet(backtest).to_excel(
+            backtest_module.backtest_settings_sheet(backtest).to_excel(
                 writer, sheet_name="回測設定", index=False
             )
     return path
@@ -110,7 +113,7 @@ def test_analysis_config_validation_rejects_invalid_backtest() -> None:
 # --- fill_signals ------------------------------------------------------------------
 
 def test_next_open_fills_each_signal_at_the_following_open_with_slippage() -> None:
-    fills = signal_report.fill_signals(
+    fills = backtest_module.fill_signals(
         [_signal(0, "BUY"), _signal(3, "SELL")], _opens(), NEXT_OPEN
     )
 
@@ -121,7 +124,7 @@ def test_next_open_fills_each_signal_at_the_following_open_with_slippage() -> No
 
 
 def test_next_open_crosses_the_weekend() -> None:
-    (fill,) = signal_report.fill_signals(
+    (fill,) = backtest_module.fill_signals(
         [_signal(4, "BUY")], _opens(), NEXT_OPEN_NO_SLIP
     )
 
@@ -132,13 +135,13 @@ def test_next_open_skips_sessions_without_an_open_price() -> None:
     opens = _opens()
     del opens[SESSIONS[1]]
 
-    (fill,) = signal_report.fill_signals([_signal(0, "BUY")], opens, NEXT_OPEN_NO_SLIP)
+    (fill,) = backtest_module.fill_signals([_signal(0, "BUY")], opens, NEXT_OPEN_NO_SLIP)
 
     assert (fill.date, fill.price) == (SESSIONS[2], 103.0)
 
 
 def test_next_open_leaves_signals_on_the_latest_session_unfilled() -> None:
-    fills = signal_report.fill_signals(
+    fills = backtest_module.fill_signals(
         [_signal(4, "BUY"), _signal(5, "SELL")], _opens(), NEXT_OPEN_NO_SLIP
     )
 
@@ -146,11 +149,11 @@ def test_next_open_leaves_signals_on_the_latest_session_unfilled() -> None:
 
 
 def test_next_open_without_open_prices_fills_nothing() -> None:
-    assert signal_report.fill_signals([_signal(0, "BUY")], None, NEXT_OPEN) == []
+    assert backtest_module.fill_signals([_signal(0, "BUY")], None, NEXT_OPEN) == []
 
 
 def test_signal_close_fills_on_the_signal_date_with_slippage() -> None:
-    fills = signal_report.fill_signals(
+    fills = backtest_module.fill_signals(
         [_signal(0, "BUY"), _signal(3, "SELL")],
         None,
         BacktestConfig("signal_close", 0.5),
@@ -163,7 +166,7 @@ def test_signal_close_fills_on_the_signal_date_with_slippage() -> None:
 
 
 def test_signal_close_without_slippage_keeps_the_close() -> None:
-    (fill,) = signal_report.fill_signals([_signal(1, "BUY")], _opens(), LEGACY_BACKTEST)
+    (fill,) = backtest_module.fill_signals([_signal(1, "BUY")], _opens(), LEGACY_BACKTEST)
 
     assert (fill.date, fill.price) == (SESSIONS[1], 102.0)
 
@@ -171,7 +174,7 @@ def test_signal_close_without_slippage_keeps_the_close() -> None:
 # --- simulate_long_trades -----------------------------------------------------------
 
 def test_simulated_trade_enters_and_exits_at_next_opens() -> None:
-    (trade,) = signal_report.simulate_long_trades(
+    (trade,) = backtest_module.simulate_long_trades(
         "2330",
         "TSMC",
         [_signal(0, "BUY"), _signal(1, "BUY"), _signal(3, "SELL")],
@@ -194,20 +197,20 @@ def test_simulated_trade_enters_and_exits_at_next_opens() -> None:
 def test_next_open_is_less_favourable_than_the_ideal_close_fill() -> None:
     signals = [_signal(0, "BUY"), _signal(3, "SELL")]
 
-    (ideal,) = signal_report.simulate_long_trades(
+    (ideal,) = backtest_module.simulate_long_trades(
         "2330", "TSMC", signals, _closes(), _opens(), LEGACY_BACKTEST
     )
-    (realistic,) = signal_report.simulate_long_trades(
+    (realistic,) = backtest_module.simulate_long_trades(
         "2330", "TSMC", signals, _closes(), _opens(), NEXT_OPEN
     )
 
     assert ideal.return_percent == pytest.approx(10.0)
     assert realistic.return_percent == pytest.approx((108 * 0.999 / (101 * 1.001) - 1) * 100)
-    assert signal_report.net_return_percent(realistic) < signal_report.net_return_percent(ideal)
+    assert backtest_module.net_return_percent(realistic) < backtest_module.net_return_percent(ideal)
 
 
 def test_open_position_is_marked_at_the_latest_close_less_sell_slippage() -> None:
-    (trade,) = signal_report.simulate_long_trades(
+    (trade,) = backtest_module.simulate_long_trades(
         "2330", "TSMC", [_signal(2, "BUY")], _closes(), _opens(), NEXT_OPEN
     )
 
@@ -218,7 +221,7 @@ def test_open_position_is_marked_at_the_latest_close_less_sell_slippage() -> Non
 
 
 def test_sell_on_the_latest_session_keeps_the_position_open() -> None:
-    (trade,) = signal_report.simulate_long_trades(
+    (trade,) = backtest_module.simulate_long_trades(
         "2330",
         "TSMC",
         [_signal(0, "BUY"), _signal(5, "SELL")],
@@ -231,7 +234,7 @@ def test_sell_on_the_latest_session_keeps_the_position_open() -> None:
 
 
 def test_buy_on_the_latest_session_opens_no_trade() -> None:
-    assert signal_report.simulate_long_trades(
+    assert backtest_module.simulate_long_trades(
         "2330", "TSMC", [_signal(5, "BUY")], _closes(), _opens(), NEXT_OPEN
     ) == []
 
@@ -239,9 +242,9 @@ def test_buy_on_the_latest_session_opens_no_trade() -> None:
 def test_sell_while_flat_is_ignored_after_next_open_fill(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.WARNING, logger="src.signal_report")
+    caplog.set_level(logging.WARNING, logger="src.backtest")
 
-    trades = signal_report.simulate_long_trades(
+    trades = backtest_module.simulate_long_trades(
         "2330", "TSMC", [_signal(0, "SELL")], _closes(), _opens(), NEXT_OPEN
     )
 
@@ -251,13 +254,13 @@ def test_sell_while_flat_is_ignored_after_next_open_fill(
 
 
 def test_simulation_without_closes_has_no_trades() -> None:
-    assert signal_report.simulate_long_trades(
+    assert backtest_module.simulate_long_trades(
         "2330", "TSMC", [_signal(0, "BUY")], [], _opens(), NEXT_OPEN
     ) == []
 
 
 def test_pair_long_trades_accepts_fills_and_plain_tuples() -> None:
-    from_fills = signal_report._pair_long_trades(
+    from_fills = backtest_module._pair_long_trades(
         "2330",
         "TSMC",
         [Fill(SESSIONS[1], 100.0, "BUY", SESSIONS[0]),
@@ -265,7 +268,7 @@ def test_pair_long_trades_accepts_fills_and_plain_tuples() -> None:
         SESSIONS,
         (SESSIONS[-1], 112.0),
     )
-    from_tuples = signal_report._pair_long_trades(
+    from_tuples = backtest_module._pair_long_trades(
         "2330",
         "TSMC",
         [(SESSIONS[1], 100.0, "BUY"), (SESSIONS[3], 110.0, "SELL")],
@@ -280,7 +283,7 @@ def test_pair_long_trades_accepts_fills_and_plain_tuples() -> None:
 
 
 def test_exit_returns_are_keyed_by_the_selling_signal_date() -> None:
-    trades = signal_report.simulate_long_trades(
+    trades = backtest_module.simulate_long_trades(
         "2330",
         "TSMC",
         [_signal(0, "BUY"), _signal(3, "SELL"), _signal(4, "BUY")],
@@ -289,30 +292,30 @@ def test_exit_returns_are_keyed_by_the_selling_signal_date() -> None:
         NEXT_OPEN,
     )
 
-    returns = signal_report.exit_returns_by_signal_date(trades)
+    returns = backtest_module.exit_returns_by_signal_date(trades)
 
     assert list(returns) == ["2026-10-08"]
     assert returns["2026-10-08"] == pytest.approx(
-        signal_report.net_return_percent(trades[0])
+        backtest_module.net_return_percent(trades[0])
     )
 
 
 # --- effective_backtest and saved settings -------------------------------------------
 
 def test_effective_backtest_defaults_to_legacy() -> None:
-    assert signal_report.effective_backtest(None, True) == LEGACY_BACKTEST
+    assert backtest_module.effective_backtest(None, True) == LEGACY_BACKTEST
 
 
 def test_effective_backtest_keeps_next_open_with_open_prices() -> None:
-    assert signal_report.effective_backtest(NEXT_OPEN, True) == NEXT_OPEN
+    assert backtest_module.effective_backtest(NEXT_OPEN, True) == NEXT_OPEN
 
 
 def test_effective_backtest_falls_back_to_close_without_open_prices(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.WARNING, logger="src.signal_report")
+    caplog.set_level(logging.WARNING, logger="src.backtest")
 
-    effective = signal_report.effective_backtest(NEXT_OPEN, False)
+    effective = backtest_module.effective_backtest(NEXT_OPEN, False)
 
     assert effective == BacktestConfig("signal_close", 0.1)
     assert "沒有開盤價" in caplog.text
@@ -321,7 +324,7 @@ def test_effective_backtest_falls_back_to_close_without_open_prices(
 def test_signal_close_needs_no_open_prices(caplog: pytest.LogCaptureFixture) -> None:
     config = BacktestConfig("signal_close", 0.2)
 
-    assert signal_report.effective_backtest(config, False) == config
+    assert backtest_module.effective_backtest(config, False) == config
     assert caplog.text == ""
 
 
@@ -333,11 +336,11 @@ def test_backtest_settings_round_trip_through_the_workbook(
 ) -> None:
     path = _write_workbook(tmp_path / "result.xlsx", _report(["--"] * 6), backtest)
 
-    assert signal_report.read_backtest_config(path) == backtest
+    assert backtest_module.read_backtest_config(path) == backtest
 
 
 def test_backtest_settings_sheet_is_readable() -> None:
-    sheet = signal_report.backtest_settings_sheet(NEXT_OPEN)
+    sheet = backtest_module.backtest_settings_sheet(NEXT_OPEN)
 
     assert sheet.columns.tolist() == ["項目", "key", "value", "說明"]
     assert sheet[["key", "value"]].values.tolist() == [
@@ -349,7 +352,7 @@ def test_backtest_settings_sheet_is_readable() -> None:
 def test_workbook_without_settings_uses_legacy_fills(tmp_path: Path) -> None:
     path = _write_workbook(tmp_path / "old.xlsx", _report(["--"] * 6), None)
 
-    assert signal_report.read_backtest_config(path) == LEGACY_BACKTEST
+    assert backtest_module.read_backtest_config(path) == LEGACY_BACKTEST
 
 
 @pytest.mark.parametrize(
@@ -370,7 +373,7 @@ def test_invalid_saved_settings_are_rejected(
         sheet.to_excel(writer, sheet_name="回測設定", index=False)
 
     with pytest.raises(ValueError, match=message):
-        signal_report.read_backtest_config(path)
+        backtest_module.read_backtest_config(path)
 
 
 def test_missing_saved_keys_default_to_legacy_values(tmp_path: Path) -> None:
@@ -381,7 +384,7 @@ def test_missing_saved_keys_default_to_legacy_values(tmp_path: Path) -> None:
             writer, sheet_name="回測設定", index=False
         )
 
-    assert signal_report.read_backtest_config(path) == BacktestConfig("signal_close", 0.3)
+    assert backtest_module.read_backtest_config(path) == BacktestConfig("signal_close", 0.3)
 
 
 # --- Reports built from analysis results ---------------------------------------------
@@ -526,7 +529,7 @@ def test_html_labels_the_selling_signal_with_the_next_open_return(tmp_path: Path
     (trade,) = trade_report.stock_analyses_from_report(
         _report(EVALUATIONS), "測試", backtest=NEXT_OPEN
     )[0].trades
-    net = signal_report.net_return_percent(trade)
+    net = backtest_module.net_return_percent(trade)
 
     content = _html(tmp_path, _report(EVALUATIONS), NEXT_OPEN)
 
@@ -577,7 +580,7 @@ def test_run_analyze_saves_open_row_and_settings(
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert result["Description"].tolist() == ["Evaluation", "Close", "Open", "Top Pullback"]
     assert result.iloc[2, 3:].tolist() == [99, 100.5, 101.5]
-    assert signal_report.read_backtest_config(workbook) == BacktestConfig("next_open", 0.25)
+    assert backtest_module.read_backtest_config(workbook) == BacktestConfig("next_open", 0.25)
     chart = (tmp_path / "2026-10-07_signal_charts.html").read_text(encoding="utf-8")
     assert "下一個交易日開盤價買進" in chart
 
@@ -599,7 +602,7 @@ def test_run_analyze_without_open_prices_saves_requested_settings(
     workbook = tmp_path / "2026-10-07_analyze_result.xlsx"
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert "Open" not in result["Description"].tolist()
-    assert signal_report.read_backtest_config(workbook) == LEGACY_BACKTEST
+    assert backtest_module.read_backtest_config(workbook) == LEGACY_BACKTEST
 
 
 def test_run_analyze_rejects_open_prices_on_other_dates(

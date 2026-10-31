@@ -3,21 +3,27 @@
 from __future__ import annotations
 
 import logging
+import os
 import queue
+import shutil
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import Callable
 
 import shioaji as sj
 
 from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
 from src.gui.history_tab import HistoryPanel, HistoryTab
-from src.gui.order_tab import OrderRecommendation, OrderReview, OrderSession, OrderTab
+from src.gui.order_review import OrderReview
+from src.gui.order_tab import OrderTab
 from src.gui.suggestion_tab import SuggestionTab
 from src.gui.workflow_tab import WorkflowTab
 from src.gui_forms import FORMS, Field
 from src.models import TradeSignal
+from src.paths import app_dir, data_dir, data_dir_from_environment, set_data_dir
+from src.retriever import Retriever
+from src.trading import OrderRecommendation, OrderSession
 from src.us_market import UsMarketMove, format_move, headline
 
 logger = logging.getLogger(__name__)
@@ -69,11 +75,8 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
         self.order_recommendations: list[OrderRecommendation] = []
         self.order_accounts: dict[str, sj.Account] = {}
         self.order_review: OrderReview | None = None
-        self.order_api_key_var = tk.StringVar(
-            value=str(
-                Path(__file__).resolve().parent.parent / API_KEY_FILENAME
-            )
-        )
+        self.order_api_key_var = tk.StringVar(value=str(app_dir() / API_KEY_FILENAME))
+        self.data_dir_var = tk.StringVar(value=str(data_dir()))
         self.order_api_key_name_var = tk.StringVar(value=DEFAULT_API_KEY_NAME)
         self.order_report_var = tk.StringVar()
         self.order_simulation_var = tk.BooleanVar(value=True)
@@ -191,7 +194,8 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
             text="選擇工作流程、指定檔案後執行。處理期間仍可查看即時紀錄。",
             foreground="#334155",
             font=("Segoe UI", 12),
-        ).pack(anchor=tk.W, pady=(2, 12))
+        ).pack(anchor=tk.W, pady=(2, 6))
+        self._add_data_dir_row(container)
         self._add_us_market_banner(container)
 
         self.notebook = ttk.Notebook(container)
@@ -227,6 +231,64 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
             font=("Consolas", 10),
         )
         self.log_widget.pack(fill=tk.BOTH, expand=False)
+
+    def _add_data_dir_row(self, parent: ttk.Frame) -> None:
+        """The working folder for data, reports, logs and caches."""
+        row = ttk.Frame(parent)
+        row.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(row, text="工作資料夾：", font=("Segoe UI", 12, "bold")).pack(
+            side=tk.LEFT
+        )
+        ttk.Label(
+            row, textvariable=self.data_dir_var, foreground="#334155"
+        ).pack(side=tk.LEFT)
+        button = ttk.Button(row, text="變更…", command=self._change_data_dir)
+        button.pack(side=tk.RIGHT)
+        self.run_buttons.append(button)
+
+    def _change_data_dir(self) -> None:
+        """Switch the working folder now and for later runs, offering to copy
+        the close-price cache so a year of quotes is not downloaded again."""
+        if self.running:
+            return
+        if data_dir_from_environment():
+            messagebox.showinfo(
+                "工作資料夾",
+                "工作資料夾已由環境變數 STOCK_ANALYZER_DATA_DIR 指定，請改用該變數變更。",
+                parent=self.root,
+            )
+            return
+        chosen = filedialog.askdirectory(
+            title="選擇工作資料夾",
+            initialdir=self.data_dir_var.get(),
+            mustexist=True,
+            parent=self.root,
+        )
+        if not chosen:
+            return
+        old, new = Path(self.data_dir_var.get()), Path(chosen)
+        if old.resolve() == new.resolve():
+            return
+        old_cache = old / Retriever.CLOSE_CACHE_FILENAME
+        new_cache = new / Retriever.CLOSE_CACHE_FILENAME
+        if (
+            old_cache.is_file()
+            and not new_cache.exists()
+            and messagebox.askyesno(
+                "複製收盤價快取",
+                "要把收盤價快取複製到新的工作資料夾嗎？\n"
+                "複製後下載步驟不必重新下載約一年的日 K 線。",
+                parent=self.root,
+            )
+        ):
+            shutil.copy2(old_cache, new_cache)
+        set_data_dir(new)
+        os.chdir(new)
+        self.data_dir_var.set(str(new))
+        self._append_log(
+            f"工作資料夾已變更為 {new}；原資料夾的檔案不會移動，"
+            "執行紀錄檔 main.log 會在下次啟動時寫到新資料夾。"
+        )
 
     def _add_us_market_banner(self, parent: ttk.Frame) -> None:
         """Row showing how the main US indices moved in the previous session."""

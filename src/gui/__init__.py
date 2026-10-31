@@ -8,7 +8,7 @@ mixin in its own module and background work goes through
 from src.gui.app import StockAnalyzerGUI, launch_gui
 from src.gui.background import report_result, run_in_background
 from src.gui.history_tab import HistoryPanel, export_trade_history
-from src.gui.order_tab import (
+from src.gui.order_review import (
     OrderReview,
     OrderReviewItem,
     OrderSubmission,

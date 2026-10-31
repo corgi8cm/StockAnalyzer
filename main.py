@@ -11,13 +11,14 @@ import logging.config
 from pathlib import Path
 
 from src import workflow
+from src.paths import enter_data_dir, resource_path
 
 APP_VERSION = "4.7.0"
 
 
 def configure_logging(config_path: Path | None = None) -> None:
     """Configure application logging from the JSON settings file."""
-    path = config_path or Path(__file__).with_name("logging_config.json")
+    path = config_path or resource_path("logging_config.json")
     with path.open("r", encoding="utf-8") as file:
         logging_config = json.load(file)
     logging.config.dictConfig(logging_config)
@@ -31,7 +32,8 @@ def _launch_gui() -> None:
 
 
 def main() -> None:
-    """Open the desktop GUI."""
+    """Open the desktop GUI in the working folder (see ``src.paths``)."""
+    enter_data_dir()
     configure_logging()
     _launch_gui()
 

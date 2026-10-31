@@ -1,23 +1,41 @@
 """Signal summaries and HTML charts built from analysis results."""
 
-import bisect
 import datetime
 import html
 import logging
 import math
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple
 
 import pandas as pd
 
+from src.analyze_result import (
+    _NON_STRATEGY_ROWS,
+    TARGET_PRICE_DESCRIPTION,
+    _has_signals,
+    _positive_price,
+    _read_analyze_report,
+    _require_signal_price,
+    _signal_label,
+    _strategies_voting,
+    _target_price_row,
+    _weekday_prices,
+    target_price_value,
+    weekday_open_prices,
+)
+from src.backtest import (
+    BROKER_FEE_RATE,
+    ETF_TRANSACTION_TAX_RATE,
+    STOCK_TRANSACTION_TAX_RATE,
+    _closed_trade_stats,
+    compounded_return_percent,
+    effective_backtest,
+    exit_returns_by_signal_date,
+    net_return_percent,
+    read_backtest_config,
+    simulate_long_trades,
+)
 from src.constants import (
     FILL_NEXT_OPEN,
-    FILL_PRICE_MODES,
-    FILL_SIGNAL_CLOSE,
-    SHEET_ANALYZE_RESULT,
-    SHEET_BACKTEST_SETTINGS,
     SHEET_SIGNAL_DETAILS,
 )
 from src.data_processor import DateCalculator, normalize_stock_code
@@ -31,25 +49,6 @@ from src.us_market import (
 )
 
 logger = logging.getLogger(__name__)
-
-# Analysis-result rows that are not a strategy's votes.
-TARGET_PRICE_DESCRIPTION = "Target Price"
-_NON_STRATEGY_ROWS = ("Evaluation", "Close", "Open", TARGET_PRICE_DESCRIPTION)
-
-
-def target_price_value(row: pd.Series | None, column: str) -> float | None:
-    """``row``'s finite, positive target price on ``column``, if any."""
-    if row is None or column not in row.index:
-        return None
-    value = pd.to_numeric(row[column], errors="coerce")
-    if pd.isna(value) or not math.isfinite(float(value)) or float(value) <= 0:
-        return None
-    return float(value)
-
-
-def _target_price_row(stock_rows: pd.DataFrame) -> pd.Series | None:
-    rows = stock_rows.loc[stock_rows["Description"].eq(TARGET_PRICE_DESCRIPTION)]
-    return None if rows.empty else rows.iloc[0]
 
 
 def generate_signal_html_report(
@@ -374,12 +373,6 @@ def _us_market_html(moves: list[UsMarketMove] | None) -> str:
     )
 
 
-def _closed_trade_stats(trades: list[TradeSummary]) -> tuple[int, int]:
-    """Return ``(closed trades, winning closed trades)`` by net return."""
-    closed = [trade for trade in trades if trade.status == "已平倉"]
-    return len(closed), sum(1 for trade in closed if net_return_percent(trade) > 0)
-
-
 def _win_rate_text(closed: int, wins: int) -> str:
     return f"{wins / closed * 100:.1f}%（{wins}/{closed}）" if closed else "—"
 
@@ -469,167 +462,6 @@ def _fill_method_html(backtest: BacktestConfig) -> str:
     return f"{fills}<li>持倉中的部位以最新收盤價計算未實現報酬。</li>{slippage}"
 
 
-def _strategies_voting(
-    strategy_rows: pd.DataFrame,
-    column: str,
-    signal: str,
-) -> list[str]:
-    """Return the strategies whose own vote on ``column`` matches ``signal``."""
-    # Plain lists: there are only a few strategy rows, and per-call pandas
-    # overhead dominated report generation for long histories.
-    names = strategy_rows["Description"].tolist()
-    votes = strategy_rows[column].tolist()
-    return [
-        str(name)
-        for name, vote in zip(names, votes)
-        if str(vote).strip().lower() == signal
-    ]
-
-
-@dataclass(frozen=True)
-class _StockRows:
-    """One stock's Evaluation, Close and (when saved) Open and Target Price
-    rows from an analysis report."""
-
-    code: object
-    name: object
-    evaluation: pd.Series
-    close: pd.Series
-    strategies: pd.DataFrame
-    target: pd.Series | None = None
-    open: pd.Series | None = None
-
-
-def _signal_label(value: object) -> str:
-    """Return ``BUY``/``SELL`` (or another upper-cased label) for a cell."""
-    return str(value).strip().upper()
-
-
-def _read_analyze_report(
-    analyze_data_file: str | Path,
-    purpose: str,
-) -> tuple[list[tuple[datetime.date, str]], list[_StockRows]]:
-    """Load sorted date columns and per-stock rows from an analysis workbook."""
-    report = pd.read_excel(analyze_data_file, sheet_name=SHEET_ANALYZE_RESULT)
-    return _report_to_stock_rows(report, purpose)
-
-
-def _report_to_stock_rows(
-    report: pd.DataFrame,
-    purpose: str,
-) -> tuple[list[tuple[datetime.date, str]], list[_StockRows]]:
-    """Split a flat analysis report (Code/Name/Description + date columns, as
-    read from Excel or ``reset_index()`` of the results) into stocks."""
-    required_columns = {"Code", "Name", "Description"}
-    missing_columns = required_columns.difference(report.columns)
-    if missing_columns:
-        raise ValueError(
-            "分析報表缺少必要欄位：" + "、".join(sorted(missing_columns))
-        )
-
-    date_columns: list[tuple[datetime.date, str]] = []
-    for column in report.columns:
-        if column in required_columns:
-            continue
-        parsed_date = DateCalculator.parse_date(str(column))
-        if parsed_date is not None:
-            date_columns.append((parsed_date, column))
-    if not date_columns:
-        raise ValueError("分析報表中找不到有效的日期欄位。")
-    date_columns.sort(key=lambda item: item[0])
-    if len({event_date for event_date, _ in date_columns}) != len(date_columns):
-        raise ValueError(f"分析報表包含重複的日期欄位，無法{purpose}。")
-
-    report = report.copy()
-    report[["Code", "Name"]] = report[["Code", "Name"]].ffill()
-    report = report.dropna(subset=["Code", "Name", "Description"])
-    stocks: list[_StockRows] = []
-    for (code, name), stock_rows in report.groupby(
-        ["Code", "Name"], sort=False, dropna=True
-    ):
-        evaluations = stock_rows.loc[stock_rows["Description"].eq("Evaluation")]
-        closes = stock_rows.loc[stock_rows["Description"].eq("Close")]
-        if evaluations.empty or closes.empty:
-            raise ValueError(f"股票 {code} 缺少 Evaluation 或 Close 資料列。")
-        opens = stock_rows.loc[stock_rows["Description"].eq("Open")]
-        strategies = stock_rows.loc[~stock_rows["Description"].isin(_NON_STRATEGY_ROWS)]
-        stocks.append(
-            _StockRows(
-                code,
-                name,
-                evaluations.iloc[0],
-                closes.iloc[0],
-                strategies,
-                _target_price_row(stock_rows),
-                None if opens.empty else opens.iloc[0],
-            )
-        )
-    return date_columns, stocks
-
-
-def _positive_price(value: Any) -> float | None:
-    """``value`` as a finite, positive float, else ``None``."""
-    price = pd.to_numeric(value, errors="coerce")
-    if pd.isna(price) or not math.isfinite(float(price)) or float(price) <= 0:
-        return None
-    return float(price)
-
-
-def _weekday_prices(
-    close: pd.Series,
-    date_columns: list[tuple[datetime.date, str]],
-) -> dict[str, float]:
-    """Return each weekday column's finite, positive close price."""
-    prices: dict[str, float] = {}
-    for event_date, column in date_columns:
-        price = _positive_price(close[column])
-        if event_date.weekday() < 5 and price is not None:
-            prices[column] = price
-    return prices
-
-
-def weekday_open_prices(
-    stock: _StockRows,
-    date_columns: list[tuple[datetime.date, str]],
-) -> dict[datetime.date, float] | None:
-    """Each weekday's valid open price, or ``None`` without an Open row."""
-    if stock.open is None:
-        return None
-    prices = _weekday_prices(stock.open, date_columns)
-    return {
-        event_date: prices[column]
-        for event_date, column in date_columns
-        if column in prices
-    }
-
-
-def _has_signals(
-    stock: _StockRows,
-    date_columns: list[tuple[datetime.date, str]],
-) -> bool:
-    return any(
-        _signal_label(stock.evaluation[column]) in {"BUY", "SELL"}
-        for _, column in date_columns
-    )
-
-
-def _require_signal_price(
-    code: object,
-    event_date: datetime.date,
-    signal: str,
-    prices: dict[str, float],
-    column: str,
-) -> float:
-    price = prices.get(column)
-    if price is None:
-        raise ValueError(
-            f"股票 {code} 在 {event_date.isoformat()} 有"
-            f"{'買入' if signal == 'BUY' else '賣出'}訊號，"
-            "但沒有有效收盤價。"
-        )
-    return price
-
-
 def summarize_analyze_report(
     analyze_data_file: str | Path,
 ) -> list[TradeSummary]:
@@ -683,265 +515,6 @@ def summarize_analyze_report(
         )
 
     return summaries
-
-
-class Fill(NamedTuple):
-    """A BUY or SELL signal executed at ``price`` on ``date``.
-
-    ``signal_date`` is the date of the signal behind the fill; ``None``
-    means the fill happened on the signal date itself.
-    """
-
-    date: datetime.date
-    price: float
-    signal: str
-    signal_date: datetime.date | None = None
-
-
-def read_backtest_config(analyze_data_file: str | Path) -> BacktestConfig:
-    """The backtest settings saved in an analysis workbook.
-
-    Workbooks saved before the settings sheet existed were filled at the
-    signal close without slippage, so they yield :data:`LEGACY_BACKTEST`.
-
-    Raises:
-        ValueError: If the saved settings are invalid.
-    """
-    try:
-        sheet = pd.read_excel(analyze_data_file, sheet_name=SHEET_BACKTEST_SETTINGS)
-    except ValueError:
-        return LEGACY_BACKTEST
-    if not {"key", "value"}.issubset(sheet.columns):
-        raise ValueError(f"{SHEET_BACKTEST_SETTINGS} 工作表缺少 key 或 value 欄位。")
-    values = dict(zip(sheet["key"].astype(str), sheet["value"]))
-    try:
-        slippage = float(values.get("slippage_percent", 0.0))
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"{SHEET_BACKTEST_SETTINGS} 的滑價不是數值。") from exc
-    return BacktestConfig(str(values.get("fill", FILL_SIGNAL_CLOSE)), slippage)
-
-
-def backtest_settings_sheet(backtest: BacktestConfig) -> pd.DataFrame:
-    """The worksheet :func:`read_backtest_config` reads ``backtest`` from."""
-    return pd.DataFrame(
-        [
-            {"項目": "成交價", "key": "fill", "value": backtest.fill,
-             "說明": FILL_PRICE_MODES[backtest.fill]},
-            {"項目": "滑價（每邊 %）", "key": "slippage_percent",
-             "value": backtest.slippage_percent,
-             "說明": "買進價加價、賣出價減價"},
-        ],
-        columns=["項目", "key", "value", "說明"],
-    )
-
-
-def effective_backtest(
-    backtest: BacktestConfig | None, has_open_prices: bool
-) -> BacktestConfig:
-    """``backtest`` (default :data:`LEGACY_BACKTEST`), falling back to
-    signal-close fills when next-open fills have no open prices."""
-    backtest = backtest or LEGACY_BACKTEST
-    if backtest.fill == FILL_NEXT_OPEN and not has_open_prices:
-        logger.warning(
-            "分析結果沒有開盤價，無法以隔日開盤價成交；改以訊號當日收盤價計算績效。"
-        )
-        return BacktestConfig(FILL_SIGNAL_CLOSE, backtest.slippage_percent)
-    return backtest
-
-
-def _slipped(price: float, signal: str, slippage_percent: float) -> float:
-    """``price`` worsened by slippage: buys pay more, sells receive less."""
-    rate = slippage_percent / 100
-    return price * (1 + rate) if signal == "BUY" else price * (1 - rate)
-
-
-def fill_signals(
-    signals: list[tuple[datetime.date, float, str]],
-    open_prices: Mapping[datetime.date, float] | None,
-    backtest: BacktestConfig,
-) -> list[Fill]:
-    """Execute date-ordered ``(signal date, close, BUY/SELL)`` signals.
-
-    With next-open fills each signal fills at the first open price after its
-    date; a signal with no later open (the latest session) is not filled
-    yet. With signal-close fills it fills at its own close. Slippage then
-    worsens every fill price.
-    """
-    open_dates = sorted(open_prices or {})
-    fills: list[Fill] = []
-    for signal_date, close, signal in signals:
-        if backtest.fill == FILL_SIGNAL_CLOSE:
-            fill_date, price = signal_date, close
-        else:
-            position = bisect.bisect_right(open_dates, signal_date)
-            if position == len(open_dates):
-                logger.debug("%s signal on %s is not filled yet", signal, signal_date)
-                continue
-            fill_date = open_dates[position]
-            price = (open_prices or {})[fill_date]
-        fills.append(
-            Fill(
-                fill_date,
-                _slipped(price, signal, backtest.slippage_percent),
-                signal,
-                signal_date,
-            )
-        )
-    return fills
-
-
-def simulate_long_trades(
-    code: str,
-    name: object,
-    signals: list[tuple[datetime.date, float, str]],
-    closes: list[tuple[datetime.date, float]],
-    open_prices: Mapping[datetime.date, float] | None,
-    backtest: BacktestConfig,
-) -> list[TradeSummary]:
-    """Long trades from date-ordered ``signals`` filled per ``backtest``.
-
-    ``closes`` are the stock's date-ordered valid closes: they give the
-    trading dates for holding sessions and the latest close, which marks an
-    open position as if sold (so sell slippage applies). ``backtest`` must
-    already be effective (see :func:`effective_backtest`).
-    """
-    if not closes:
-        return []
-    latest_date, latest_close = closes[-1]
-    return _pair_long_trades(
-        code,
-        name,
-        fill_signals(signals, open_prices, backtest),
-        [event_date for event_date, _ in closes],
-        (latest_date, _slipped(latest_close, "SELL", backtest.slippage_percent)),
-    )
-
-
-def exit_returns_by_signal_date(trades: list[TradeSummary]) -> dict[str, float]:
-    """Closed trades' net returns keyed by their closing SELL's signal date."""
-    return {
-        trade.exit_signal_date: net_return_percent(trade)
-        for trade in trades
-        if trade.status == "已平倉"
-    }
-
-
-def _pair_long_trades(
-    code: str,
-    name: object,
-    events: Sequence[tuple[Any, ...]],
-    trading_dates: list[datetime.date],
-    latest: tuple[datetime.date, float],
-) -> list[TradeSummary]:
-    """Pair date-ordered BUY/SELL fills into long round trips.
-
-    ``events`` are :class:`Fill` values or plain ``(date, price, signal)``
-    tuples, which fill on their signal date.
-
-    Every BUY while flat or holding adds the same number of shares at its
-    fill price, so the entry price is the average of those fills. The first
-    SELL after them closes the whole position; a SELL while flat is ignored
-    (no shorting). A position still open at the end is marked at ``latest``
-    with status 持倉中.
-    """
-    trades: list[TradeSummary] = []
-    buys: list[tuple[datetime.date, float]] = []
-    for event in events:
-        fill = Fill(*event)
-        if fill.signal == "BUY":
-            buys.append((fill.date, fill.price))
-            continue
-        if not buys:
-            logger.warning(
-                "Ignoring unmatched SELL signal for stock %s on %s",
-                code,
-                fill.signal_date or fill.date,
-            )
-            continue
-        trades.append(
-            _trade_summary(
-                code,
-                name,
-                trading_dates,
-                buys,
-                (fill.date, fill.price),
-                "已平倉",
-                (fill.signal_date or fill.date).isoformat(),
-            )
-        )
-        buys = []
-
-    if buys:
-        trades.append(_trade_summary(code, name, trading_dates, buys, latest, "持倉中"))
-    return trades
-
-
-# Taiwan cash-equity trading costs. The broker fee is the statutory maximum
-# (no discount) on both sides; the NT$20 minimum fee is ignored because the
-# report has no order quantity.
-BROKER_FEE_RATE = 0.001425
-STOCK_TRANSACTION_TAX_RATE = 0.003
-ETF_TRANSACTION_TAX_RATE = 0.001
-
-
-def transaction_tax_rate(code: str) -> float:
-    """Securities transaction tax on a sale: 0.1% for ETFs (codes starting
-    with ``00``), 0.3% for other stocks."""
-    return ETF_TRANSACTION_TAX_RATE if code.startswith("00") else STOCK_TRANSACTION_TAX_RATE
-
-
-def net_return_percent(trade: TradeSummary) -> float:
-    """Return of ``trade`` after buy/sell broker fees and the sale tax.
-
-    Open positions are valued as if sold at their mark price, so the same
-    selling costs apply.
-    """
-    cost = trade.entry_price * (1 + BROKER_FEE_RATE)
-    proceeds = trade.end_price * (
-        1 - BROKER_FEE_RATE - transaction_tax_rate(trade.code)
-    )
-    return (proceeds / cost - 1) * 100
-
-
-def compounded_return_percent(returns_percent: list[float]) -> float:
-    """Chain sequential per-trade returns: ``prod(1 + r) - 1``."""
-    growth = 1.0
-    for value in returns_percent:
-        growth *= 1 + value / 100
-    return (growth - 1) * 100
-
-
-def _trade_summary(
-    code: str,
-    name: object,
-    trading_dates: list[datetime.date],
-    buys: list[tuple[datetime.date, float]],
-    end: tuple[datetime.date, float],
-    status: str,
-    exit_signal_date: str = "",
-) -> TradeSummary:
-    """Summarize a long trade entered by ``buys`` (equal shares each).
-
-    Sessions count trading dates inclusively from the first BUY to the end.
-    """
-    entry_date = buys[0][0]
-    entry_price = sum(price for _, price in buys) / len(buys)
-    end_date, end_price = end
-    return TradeSummary(
-        code=code,
-        name=str(name),
-        status=status,
-        entry_date=entry_date.isoformat(),
-        entry_price=entry_price,
-        end_date=end_date.isoformat(),
-        end_price=end_price,
-        return_percent=(end_price / entry_price - 1) * 100,
-        holding_sessions=sum(
-            1 for session_date in trading_dates if entry_date <= session_date <= end_date
-        ),
-        buy_count=len(buys),
-        exit_signal_date=exit_signal_date,
-    )
 
 
 def summarize_analyze_signals(

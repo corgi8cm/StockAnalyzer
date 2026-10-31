@@ -13,6 +13,13 @@ from src.constants import DEFAULT_API_KEY_NAME
 logger: logging.Logger = logging.getLogger(__name__)
 
 
+def stock_contract(api: Any, code: str) -> Any | None:
+    """``code``'s stock contract with its name and daily limit prices
+    (Shioaji's ``StockInfo``), or ``None`` when Shioaji has no such stock."""
+    base = api.contracts.get(code, security_type="STK")
+    return None if base is None else api.contracts.info(base)
+
+
 class ConfigLoader:
     """Load and validate application configuration."""
 
