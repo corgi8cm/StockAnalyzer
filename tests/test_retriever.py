@@ -9,6 +9,7 @@ import pytest
 
 from src.data_processor import DateCalculator
 from src.retriever import KbarsData, Retriever
+from tests.conftest import fake_contracts
 
 
 def make_retriever(
@@ -16,16 +17,13 @@ def make_retriever(
     price_cache_path: Path | None = None,
 ) -> Retriever:
     api = SimpleNamespace(
-        Contracts=SimpleNamespace(Stocks=stocks if stocks is not None else {"2330": "stock"})
+        contracts=fake_contracts(stocks if stocks is not None else {"2330": "stock"})
     )
     return Retriever(api, price_cache_path=price_cache_path)
 
 
-def test_retriever_requires_stock_contracts() -> None:
-    api = SimpleNamespace(Contracts=SimpleNamespace(Stocks=None))
-
-    with pytest.raises(ValueError, match="Stock contract not found"):
-        Retriever(api)
+def test_get_stock_returns_none_for_an_unknown_code() -> None:
+    assert make_retriever().get_stock("9999") is None
 
 
 def test_get_stock_returns_contract() -> None:
@@ -296,7 +294,7 @@ def test_retrieve_kbars_calls_api_and_converts_response(
         ts=[1, 2],
     )
     retriever = Retriever(
-        SimpleNamespace(Contracts=SimpleNamespace(Stocks={"2330": "stock"}))
+        SimpleNamespace(contracts=fake_contracts({"2330": "stock"}))
     )
     retriever.api = api
     sleep = Mock()
@@ -510,7 +508,7 @@ def _daily_quotes_retriever(
         return response or SimpleNamespace(Date=[], Code=[])
 
     api = SimpleNamespace(
-        Contracts=SimpleNamespace(Stocks={"2330": "stock"}),
+        contracts=fake_contracts({"2330": "stock"}),
         daily_quotes=daily_quotes,
     )
     monkeypatch.setattr("src.retriever.time.sleep", lambda _: None)

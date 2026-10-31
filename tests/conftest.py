@@ -67,3 +67,14 @@ def _block_us_market_network(monkeypatch: pytest.MonkeyPatch) -> None:
         raise requests.ConnectionError("network disabled in tests")
 
     monkeypatch.setattr("src.us_market._http_get", offline)
+
+
+def fake_contracts(stocks: dict[str, object]) -> object:
+    """A Shioaji ``api.contracts`` stand-in: ``get`` finds a code among
+    ``stocks`` and ``info`` returns its full contract."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(
+        get=lambda code, security_type=None: code if code in stocks else None,
+        info=lambda base: stocks[base],
+    )

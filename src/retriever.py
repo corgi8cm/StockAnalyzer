@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, cast
 import pandas as pd
 import shioaji as sj
 
+from src.api import stock_contract
 from src.constants import SHEET_CLOSE_PRICES, STOCK_DATA_FILENAME_SUFFIX
 from src.data_processor import DateCalculator, normalize_stock_code
 
@@ -66,21 +67,13 @@ class Retriever:
             Shioaji API instance.
         price_cache_path : Optional[Path]
             Location for the persistent cache of first-seen daily close prices.
-
-        Raises
-        ------
-        ValueError
-            If stock contract not found.
         """
         self.api = api
-        self.stocks = self.api.Contracts.Stocks
-        if self.stocks is None:
-            raise ValueError("Stock contract not found")
         self.price_cache_path = price_cache_path or (
             Path(__file__).resolve().parent.parent / self.CLOSE_CACHE_FILENAME
         )
 
-    def get_stock(self, code: str) -> sj.Stock:
+    def get_stock(self, code: str) -> sj.Stock | None:
         """Return the stock contract for a given stock code.
 
         Parameters
@@ -90,10 +83,10 @@ class Retriever:
 
         Returns
         -------
-        Stock
-            Stock contract object.
+        Stock | None
+            Stock contract object, or ``None`` when Shioaji has no such stock.
         """
-        return self.stocks[code]
+        return stock_contract(self.api, code)
 
     def get_close_series_map(self, kbars: Dict[str, KbarsData]) -> Dict[str, pd.Series]:
         """Return the close price series map for all stocks."""
