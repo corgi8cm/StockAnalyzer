@@ -581,7 +581,7 @@ def test_run_analyze_saves_open_row_and_settings(
     assert result["Description"].tolist() == ["Evaluation", "Close", "Open", "Top Pullback"]
     assert result.iloc[2, 3:].tolist() == [99, 100.5, 101.5]
     assert backtest_module.read_backtest_config(workbook) == BacktestConfig("next_open", 0.25)
-    chart = (tmp_path / "2026-10-07_signal_charts.html").read_text(encoding="utf-8")
+    chart = (tmp_path / "2026-10-07_analysis_report.html").read_text(encoding="utf-8")
     assert "下一個交易日開盤價買進" in chart
 
 

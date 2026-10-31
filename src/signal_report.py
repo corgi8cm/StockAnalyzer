@@ -1,4 +1,4 @@
-"""Signal summaries and HTML charts built from analysis results."""
+"""Signal summaries and the HTML analysis report built from analysis results."""
 
 import datetime
 import html
@@ -6,6 +6,7 @@ import logging
 import math
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pandas as pd
 
@@ -51,7 +52,13 @@ from src.us_market import (
     headline,
 )
 
+if TYPE_CHECKING:
+    # src.suggestions imports this module through src.trade_report.
+    from src.suggestions import TradeSuggestions
+
 logger = logging.getLogger(__name__)
+
+REPORT_TITLE = "台股分析報告"
 
 
 def generate_signal_html_report(
@@ -62,11 +69,13 @@ def generate_signal_html_report(
     target_price_method: str | None = None,
     backtest: BacktestConfig | None = None,
     sector_flows: Sequence[SectorFlowReport] | None = None,
+    suggestions: "TradeSuggestions | None" = None,
 ) -> Path:
     """Write a dependency-free HTML report with close-price signal markers.
 
     ``sector_flows`` adds the industry fund-flow bubble chart, one tab per
-    period, below the US-market section.
+    period, below the US-market section. ``suggestions`` adds the buy and
+    sell suggestions, linked to their stocks' charts, before the charts.
 
     Every signal shows its date's target price when the results have Target
     Price rows; ``target_price_method`` describes how they were calculated.
@@ -253,7 +262,7 @@ def generate_signal_html_report(
         first_label = date_columns[0][0].isoformat()
         last_label = date_columns[-1][0].isoformat()
         pages.append(
-            f"<section><h2>{title}</h2>"
+            f'<section id="{_stock_anchor(code_text)}"><h2>{title}</h2>'
             f'<svg viewBox="0 0 800 300" role="img" '
             f'aria-label="{title} 收盤價及買賣訊號">'
             f'{"".join(y_axis)}'
@@ -277,14 +286,16 @@ def generate_signal_html_report(
         )
 
     content = _us_market_html(us_market_moves) + sector_flow_html(sector_flows) + (
-        _overall_performance_html(all_trades, backtest) + "".join(pages)
+        _overall_performance_html(all_trades, backtest)
+        + ("" if suggestions is None else suggestion_overview_html(suggestions))
+        + "".join(pages)
         if pages
         else "<p>此分析結果沒有買入或賣出訊號。</p>"
     )
     document = (
         "<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        "<title>買賣訊號圖表</title><style>"
+        f"<title>{REPORT_TITLE}</title><style>"
         "body{font:15px system-ui,sans-serif;color:#202733;max-width:1000px;"
         "margin:24px auto;padding:0 16px;background:#f5f7fa}"
         "section{background:#fff;border:1px solid #dce1e8;border-radius:8px;"
@@ -308,7 +319,11 @@ def generate_signal_html_report(
         ".summary{margin:4px 0;color:#202733}"
         ".method{font-size:13px;color:#586174;padding-left:20px}"
         f"{SECTOR_FLOW_CSS}"
-        "</style></head><body><h1>買賣訊號圖表</h1>"
+        # Wide tables scroll sideways instead of widening the page on phones.
+        ".scroll{overflow-x:auto}.scroll table.signals{white-space:nowrap}"
+        "table.signals a{color:#496a9c}"
+        "</style></head><body>"
+        f"<h1>{REPORT_TITLE}（{date_columns[-1][0].isoformat()}）</h1>"
         "<p>綠色 BUY 與紅色 SELL 標記代表訊號發生日收盤價；"
         "將滑鼠移到標記上，或展開圖表下方的「訊號明細」，可看到判斷出該訊號的策略"
         "及訊號日前一交易日的美股漲跌。各股的訊號明細與交易明細預設收合，"
@@ -319,6 +334,82 @@ def generate_signal_html_report(
     path = Path(output_file)
     path.write_text(document, encoding="utf-8")
     return path
+
+
+def _stock_anchor(code: str) -> str:
+    return f"stock-{html.escape(code, quote=True)}"
+
+
+def _stock_link(code: str, name: str) -> str:
+    return (
+        f'<td><a href="#{_stock_anchor(code)}">{html.escape(code)}</a></td>'
+        f"<td>{html.escape(name)}</td>"
+    )
+
+
+def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
+    """Tables of the buy and sell suggestions, each stock linked to its chart."""
+    from src.suggestions import (
+        BUY_MIN_CLOSED_TRADES,
+        BUY_WIN_RATE_THRESHOLD,
+        SELL_GROSS_RETURN_THRESHOLD,
+    )
+
+    def target(price: float | None, close: float | None = None) -> str:
+        if price is None:
+            return '<td class="num">—</td>'
+        upside = "" if close is None else f"（{_percent_html((price / close - 1) * 100)}）"
+        return f'<td class="num">{price:,.2f}{upside}</td>'
+
+    buy_rows = "".join(
+        f"<tr>{_stock_link(item.code, item.name)}"
+        f"<td>{item.signal_date.isoformat()}</td>"
+        f'<td class="num">{item.buy_count}</td>'
+        f'<td class="num">{item.close_price:,.2f}</td>'
+        f"{target(item.target_price, item.close_price)}"
+        f'<td class="num">{item.win_rate:.1f}%（{item.wins}/{item.closed_trades}）</td>'
+        f'<td class="num">{_percent_html(item.cumulative_net_return)}</td>'
+        f"<td>{html.escape(item.strategies or '—')}</td></tr>"
+        for item in suggestions.buys
+    )
+    sell_rows = "".join(
+        f"<tr>{_stock_link(item.code, item.name)}"
+        f"<td>{item.sell_date.isoformat()}</td>"
+        f'<td class="num">{item.sell_price:,.2f}</td>'
+        f'<td class="num">{item.buy_count}</td>'
+        f'<td class="num">{item.average_buy_price:,.2f}</td>'
+        f'<td class="num">{_percent_html(item.gross_return_percent)}</td>'
+        f"<td>{html.escape(item.strategies or '—')}</td></tr>"
+        for item in suggestions.sells
+    )
+    buys = (
+        '<div class="scroll"><table class="signals"><thead><tr><th>代號</th><th>名稱</th>'
+        '<th>最近買入日</th><th class="num">連續買入</th><th class="num">收盤價</th>'
+        '<th class="num">目標價</th><th class="num">已平倉勝率</th>'
+        '<th class="num">累計淨報酬</th><th>判斷策略</th></tr></thead>'
+        f"<tbody>{buy_rows}</tbody></table></div>"
+        if suggestions.buys
+        else '<p class="summary">沒有買入建議。</p>'
+    )
+    sells = (
+        '<div class="scroll"><table class="signals"><thead><tr><th>代號</th><th>名稱</th>'
+        '<th>賣出日</th><th class="num">賣出價</th><th class="num">前段買入次數</th>'
+        '<th class="num">平均買入價</th><th class="num">毛報酬</th>'
+        "<th>判斷策略</th></tr></thead>"
+        f"<tbody>{sell_rows}</tbody></table></div>"
+        if suggestions.sells
+        else '<p class="summary">沒有賣出建議。</p>'
+    )
+    return (
+        '<section id="suggestions"><h2>買賣建議</h2>'
+        '<p class="summary">點選代號可跳到該股票的圖表。</p>'
+        f"<h3>買入建議（{len(suggestions.buys)} 檔）</h3>"
+        f'<p class="summary">最近連續買入、已平倉 ≥ {BUY_MIN_CLOSED_TRADES} 筆'
+        f"且勝率 &gt; {BUY_WIN_RATE_THRESHOLD:.1f}%。</p>{buys}"
+        f"<h3>賣出建議（{len(suggestions.sells)} 檔）</h3>"
+        f'<p class="summary">最近連續賣出且毛報酬 &gt; '
+        f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。</p>{sells}</section>"
+    )
 
 
 def _target_price_note(method: str | None) -> str:

@@ -7,6 +7,7 @@ import pytest
 from src import backtest as backtest_module
 from src import signal_report
 from src.models import TradeSignal, TradeSummary
+from src.suggestions import BuySuggestion, SellSuggestion, TradeSuggestions
 
 
 def test_summarize_analyze_report_finds_latest_action_and_close(
@@ -409,7 +410,7 @@ def test_generate_signal_html_report_marks_signals_and_omits_no_signal_stocks(
         ),
         columns=["2026-10-12", "2026-10-13"],
     )
-    output_file = tmp_path / "signal_charts.html"
+    output_file = tmp_path / "analysis_report.html"
 
     generated_file = signal_report.generate_signal_html_report(results, output_file)
 
@@ -1030,7 +1031,7 @@ def test_each_stocks_tables_start_collapsed_with_row_counts(tmp_path: Path) -> N
         results, tmp_path / "chart.html"
     ).read_text(encoding="utf-8")
 
-    sections = re.findall(r"<section><h2>(.*?)</h2>(.*?)</section>", content)
+    sections = re.findall(r"<section(?: id=\"[^\"]*\")?><h2>(.*?)</h2>(.*?)</section>", content)
     by_stock = {title: body for title, body in sections if "|" in title}
     tsmc, hon_hai = by_stock["2330 | TSMC"], by_stock["2317 | Hon Hai"]
     # The chart and the performance summary stay visible above the folds.
@@ -1048,3 +1049,74 @@ def test_each_stocks_tables_start_collapsed_with_row_counts(tmp_path: Path) -> N
     assert "沒有完整的買進交易" in hon_hai
     assert "details>summary{cursor:pointer" in content
     assert "點選標題即可展開" in content
+
+
+def _two_stock_results() -> pd.DataFrame:
+    return pd.DataFrame(
+        [["buy", "sell"], [100, 95], ["sell", "buy"], [80, 82]],
+        index=pd.MultiIndex.from_tuples(
+            [
+                ("2330", "TSMC", "Evaluation"),
+                ("2330", "TSMC", "Close"),
+                ("2317", "Hon Hai", "Evaluation"),
+                ("2317", "Hon Hai", "Close"),
+            ],
+            names=["Code", "Name", "Description"],
+        ),
+        columns=["2026-10-12", "2026-10-13"],
+    )
+
+
+def test_generate_signal_html_report_lists_suggestions_before_the_charts(
+    tmp_path: Path,
+) -> None:
+    suggestions = TradeSuggestions(
+        buys=[BuySuggestion("2317", "Hon Hai", datetime.date(2026, 10, 13), 82.0, 2,
+                            75.0, 4, 3, 12.5, "Bottom Rebound", target_price=90.2)],
+        sells=[SellSuggestion("2330", "TSMC", datetime.date(2026, 10, 13), 95.0, 1,
+                              datetime.date(2026, 10, 12), datetime.date(2026, 10, 12),
+                              80.0, 18.75, "")],
+    )
+
+    content = signal_report.generate_signal_html_report(
+        _two_stock_results(), tmp_path / "report.html", suggestions=suggestions
+    ).read_text(encoding="utf-8")
+
+    assert "<title>台股分析報告</title>" in content
+    assert "<h1>台股分析報告（2026-10-13）</h1>" in content
+    positions = [
+        content.index(text)
+        for text in ("<h2>整體績效</h2>", "<h2>買賣建議</h2>", "2330 | TSMC", "2317 | Hon Hai")
+    ]
+    assert positions == sorted(positions)
+    assert "<h3>買入建議（1 檔）</h3>" in content
+    assert "<h3>賣出建議（1 檔）</h3>" in content
+    # Each suggested code links to its stock's chart section.
+    assert '<a href="#stock-2317">2317</a></td><td>Hon Hai</td>' in content
+    assert '<section id="stock-2317"><h2>2317 | Hon Hai</h2>' in content
+    assert '<a href="#stock-2330">2330</a>' in content
+    assert '<section id="stock-2330">' in content
+    assert "<td>2026-10-13</td>" in content
+    assert '75.0%（3/4）' in content
+    assert '90.20（<span class="gain">+10.00%</span>）' in content
+    assert '<span class="gain">+12.50%</span>' in content
+    assert '<span class="gain">+18.75%</span>' in content
+    assert "<td>Bottom Rebound</td>" in content and "<td>—</td>" in content
+
+
+def test_generate_signal_html_report_without_suggestions_omits_the_section(
+    tmp_path: Path,
+) -> None:
+    content = signal_report.generate_signal_html_report(
+        _two_stock_results(), tmp_path / "report.html"
+    ).read_text(encoding="utf-8")
+
+    assert "買賣建議" not in content
+
+
+def test_suggestion_overview_html_notes_empty_lists() -> None:
+    section = signal_report.suggestion_overview_html(TradeSuggestions([], []))
+
+    assert "<h3>買入建議（0 檔）</h3>" in section and "沒有買入建議。" in section
+    assert "<h3>賣出建議（0 檔）</h3>" in section and "沒有賣出建議。" in section
+    assert "<table" not in section

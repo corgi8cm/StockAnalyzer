@@ -6,7 +6,7 @@ API_KEY_FILENAME = "api_key.yaml"
 STOCK_DATA_FILENAME_SUFFIX = "_stock_data.xlsx"
 CALCULATION_REPORT_FILENAME_SUFFIX = "_calculate_report.xlsx"
 ANALYZE_RESULT_FILENAME_SUFFIX = "_analyze_result.xlsx"
-SIGNAL_CHARTS_FILENAME_SUFFIX = "_signal_charts.html"
+ANALYSIS_REPORT_FILENAME_SUFFIX = "_analysis_report.html"
 
 SHEET_FUNDAMENTALS = "Fundamentals"
 SHEET_CLOSE_PRICES = "Close Prices"
