@@ -242,7 +242,7 @@ def test_parse_field_value_maps_choice_labels_to_values() -> None:
         field for field in TARGET_PRICE_FIELDS if field.key == "target_price_strategy"
     )
 
-    assert strategy_field.default == "ATR 倍數"
+    assert strategy_field.default == "布林通道上緣"
     assert _parse_field_value(strategy_field, "布林通道上緣") == "bollinger"
     assert _parse_field_value(strategy_field, "recent_high") == "recent_high"
     with pytest.raises(ValueError, match="選項無效"):
@@ -1306,7 +1306,7 @@ def test_calculate_form_has_a_target_price_strategy_dropdown(real_gui: StockAnal
     field, variable = real_gui.fields["calculate"]["target_price_strategy"]
 
     assert field.kind == "choice"
-    assert variable.get() == "ATR 倍數"
+    assert variable.get() == "布林通道上緣"
     variable.set("近期高點")
     try:
         assert _parse_field_value(field, variable.get()) == "recent_high"
@@ -1473,18 +1473,16 @@ def test_target_price_form_shows_only_the_selected_strategys_parameters(
             if frame.winfo_manager() == "grid"
         }
 
+    bollinger = {"target_price_bollinger_days": 1, "target_price_bollinger_std": 2}
     try:
-        assert shown() == {"target_price_atr_days": 1, "target_price_atr_multiple": 2}
+        assert shown() == bollinger
         variable.set("近期高點")
         assert shown() == {"target_price_high_days": 1}
-        variable.set("布林通道上緣")
-        assert shown() == {
-            "target_price_bollinger_days": 1,
-            "target_price_bollinger_std": 2,
-        }
-    finally:
         variable.set("ATR 倍數")
-    assert shown() == {"target_price_atr_days": 1, "target_price_atr_multiple": 2}
+        assert shown() == {"target_price_atr_days": 1, "target_price_atr_multiple": 2}
+    finally:
+        variable.set("布林通道上緣")
+    assert shown() == bollinger
 
 
 def _full_analysis_form():  # noqa: ANN202
