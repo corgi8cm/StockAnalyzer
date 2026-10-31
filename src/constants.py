@@ -29,3 +29,12 @@ SHEET_SIGNAL_DETAILS = "訊號明細"
 SHEET_TRADE_PERFORMANCE = "交易績效"
 SHEET_STOCK_PERFORMANCE = "個股績效"
 SHEET_US_MARKET = "前一交易日美股"
+SHEET_TARGET_PRICES = "Target Prices"
+SHEET_TARGET_PRICE_STRATEGY = "Target Price Strategy"
+
+# Target-price strategies (config value -> label) computed with the indicators.
+TARGET_PRICE_STRATEGIES = {
+    "atr": "ATR 倍數",
+    "recent_high": "近期高點",
+    "bollinger": "布林通道上緣",
+}

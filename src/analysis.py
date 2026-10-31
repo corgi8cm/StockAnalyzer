@@ -12,10 +12,11 @@ from src.constants import (
     ANALYZE_RESULT_FILENAME_SUFFIX,
     SHEET_ANALYZE_RESULT,
     SIGNAL_CHARTS_FILENAME_SUFFIX,
+    TARGET_PRICE_STRATEGIES,
 )
 from src.data_processor import normalize_stock_code
 from src.models import AnalysisConfig
-from src.signal_report import generate_signal_html_report
+from src.signal_report import TARGET_PRICE_DESCRIPTION, generate_signal_html_report
 from src.tracker import (
     BottomRebound,
     DailyBar,
@@ -91,6 +92,21 @@ def validate_analysis_config(config: AnalysisConfig) -> None:
             "拉回比例須介於 0（不含）與 1；"
             "RSI 門檻須介於 0 與 100；策略變化門檻須為有限數值。"
         )
+    if config.target_price_strategy not in TARGET_PRICE_STRATEGIES:
+        raise ValueError(f"未知的目標價策略：{config.target_price_strategy}")
+    if (
+        config.target_price_atr_days <= 0
+        or config.target_price_high_days <= 0
+        or config.target_price_bollinger_days <= 0
+        or not all(
+            math.isfinite(value) and value > 0
+            for value in (
+                config.target_price_atr_multiple,
+                config.target_price_bollinger_std,
+            )
+        )
+    ):
+        raise ValueError("目標價的天數須為正整數，倍數須為正數。")
 
 
 # Inputs that are only provided together, with the error raised when a run
@@ -359,12 +375,16 @@ def run_analyze(
     df_short_rsi: pd.DataFrame | None = None,
     us_market_moves: list[UsMarketMove] | None = None,
     us_market_history: UsMarketHistory | None = None,
+    df_target_prices: pd.DataFrame | None = None,
+    target_price_method: str | None = None,
 ) -> None:
     """Evaluate selected trackers and write analysis and signal reports.
 
     ``us_market_moves`` is shown at the top of the HTML signal report and
     ``us_market_history`` next to every signal (see
-    :func:`generate_signal_html_report`).
+    :func:`generate_signal_html_report`). ``df_target_prices`` adds a
+    Target Price row after each stock's Close row, and
+    ``target_price_method`` describes how it was calculated.
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     config = config or AnalysisConfig()
@@ -470,6 +490,14 @@ def run_analyze(
                 expected_dates=date_columns,
             )[0],
         )
+    target_price_rows: pd.DataFrame | None = None
+    if df_target_prices is not None:
+        target_price_rows, _ = _rows_by_stock_code(
+            df_target_prices,
+            "目標價",
+            expected_codes=set(long_rsi_rows.index),
+            expected_dates=date_columns,
+        )
     if df_vip is not None:
         if "code" not in df_vip.columns:
             raise ValueError("VIP 股票清單缺少 code 欄位。")
@@ -503,14 +531,26 @@ def run_analyze(
             zip(("open", "high", "low", "volume", "volume_ma"), volume_chip_rows)
         )
     for code in long_rsi_rows.index:
-        series_results.extend(
-            build_stock_analysis_series(
-                {field: rows.loc[code] for field, rows in rows_by_input.items()},
-                is_vip=code in vip_codes,
-                config=config,
-                enabled_trackers=enabled_trackers,
-            )
+        stock_series = build_stock_analysis_series(
+            {field: rows.loc[code] for field, rows in rows_by_input.items()},
+            is_vip=code in vip_codes,
+            config=config,
+            enabled_trackers=enabled_trackers,
         )
+        if target_price_rows is not None:
+            # Right after the Evaluation and Close rows, labelled like them.
+            stock_series.insert(
+                2,
+                pd.Series(
+                    target_price_rows.loc[code].drop(["code", "name"]),
+                    name=(
+                        long_rsi_rows.loc[code, "code"],
+                        long_rsi_rows.loc[code, "name"],
+                        TARGET_PRICE_DESCRIPTION,
+                    ),
+                ),
+            )
+        series_results.extend(stock_series)
 
     df_analyze_result = pd.DataFrame(series_results)
     df_analyze_result.index.names = ["Code", "Name", "Description"]
@@ -539,5 +579,6 @@ def run_analyze(
         chart_filename,
         us_market_moves=us_market_moves,
         us_market_history=us_market_history,
+        target_price_method=target_price_method,
     )
     logger.info("Saved buy/sell signal charts to %s", chart_filename)

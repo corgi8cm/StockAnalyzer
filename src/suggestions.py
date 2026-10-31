@@ -8,7 +8,9 @@
   the BUY run right before it to the latest SELL close is above
   ``SELL_GROSS_RETURN_THRESHOLD``.
 
-Runs ignore HOLD days, so BUY, --, BUY is one run of two BUYs.
+Runs ignore HOLD days, so BUY, --, BUY is one run of two BUYs. A buy
+suggestion's target price is the latest BUY's, and a sell suggestion's is the
+last BUY's of the run before the SELL; both are ``None`` without target prices.
 """
 
 from __future__ import annotations
@@ -36,6 +38,14 @@ class BuySuggestion:
     wins: int
     cumulative_net_return: float
     strategies: str
+    target_price: float | None = None
+
+    @property
+    def target_upside_percent(self) -> float | None:
+        """How far the target price is above the close, in percent."""
+        if self.target_price is None:
+            return None
+        return (self.target_price / self.close_price - 1) * 100
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,7 @@ class SellSuggestion:
     average_buy_price: float
     gross_return_percent: float
     strategies: str
+    target_price: float | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,7 @@ def buy_suggestion(
         wins=stats.wins,
         cumulative_net_return=stats.cumulative_net_return,
         strategies="、".join(latest.strategies),
+        target_price=latest.target_price,
     )
 
 
@@ -108,6 +120,7 @@ def sell_suggestion(analysis: StockAnalysis) -> SellSuggestion | None:
         average_buy_price=average_buy_price,
         gross_return_percent=gross_return,
         strategies="、".join(latest_sell.strategies),
+        target_price=buy_run[-1].target_price,
     )
 
 

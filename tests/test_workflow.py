@@ -9,6 +9,7 @@ import main
 from src import workflow
 from src.models import AnalysisConfig
 from src.retriever import KbarsData
+from src.us_market import UsMarketHistory
 
 
 @pytest.fixture
@@ -288,6 +289,8 @@ def test_gui_analyze_reads_short_rsi_for_bottom_rebound(
 
     def read_excel(path: str, sheet_name: str) -> pd.DataFrame:
         reads.append((path, sheet_name))
+        if sheet_name not in frames:
+            raise ValueError(f"Worksheet named '{sheet_name}' not found")
         return frames[sheet_name]
 
     captured: dict[str, object] = {}
@@ -439,13 +442,15 @@ def test_gui_full_analysis_runs_commands_in_order(
                 [["2330", "TSMC", 50]],
                 columns=["code", "name", "2026-10-13"],
             )
+        if sheet_name in {"Target Prices", "Target Price Strategy"}:
+            raise ValueError(f"Worksheet named '{sheet_name}' not found")
         return pd.DataFrame({"code": ["2330"]})
 
     monkeypatch.setattr(pd, "read_excel", read_excel)
     monkeypatch.setattr(
         workflow,
         "run_calculate",
-        lambda duration, data_date, fundamentals, close_prices, config=None, df_volume=None: events.append(
+        lambda duration, data_date, fundamentals, close_prices, config=None, df_volume=None, **_: events.append(
             ("calculate", duration, data_date, config, df_volume)
         ),
     )
@@ -655,6 +660,8 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
             return volume
         if sheet_name == "Volume Moving Average":
             return volume_ma
+        if sheet_name in {"Target Prices", "Target Price Strategy"}:
+            raise ValueError(f"Worksheet named '{sheet_name}' not found")
         raise AssertionError(f"Unexpected workbook sheet: {sheet_name}")
 
     captured: dict[str, object] = {}
@@ -946,3 +953,123 @@ def test_us_market_handler_parses_taiwan_date(
     assert workflow.us_market(argument) == ["m"]
     expected = datetime.date(2026, 10, 15) if expected_offset is None else datetime.date.today()
     assert requested == [expected]
+
+
+def _price_frame(offset: float) -> pd.DataFrame:
+    dates = pd.bdate_range("2026-09-01", periods=40).strftime("%Y-%m-%d")
+    return pd.DataFrame(
+        [["2330", "TSMC", *(100 + offset + index % 5 for index in range(40))]],
+        columns=["code", "name", *dates],
+    )
+
+
+@pytest.mark.parametrize(
+    ("config", "high_low", "method"),
+    [
+        (AnalysisConfig(), True, "ATR 倍數：收盤價 + 2 × 14 日 ATR"),
+        (
+            AnalysisConfig(target_price_strategy="bollinger"),
+            False,
+            "布林通道上緣：20 日均價 + 2 倍標準差",
+        ),
+    ],
+)
+def test_run_calculate_writes_target_prices(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: AnalysisConfig,
+    high_low: bool,
+    method: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    closes = _price_frame(0)
+
+    workflow.run_calculate(
+        5,
+        "2026-10-26",
+        pd.DataFrame({"code": ["2330"], "name": ["TSMC"]}),
+        closes,
+        config=config,
+        df_high_prices=_price_frame(1) if high_low else None,
+        df_low_prices=_price_frame(-1) if high_low else None,
+    )
+
+    report = tmp_path / "2026-10-26_calculate_report.xlsx"
+    targets = pd.read_excel(report, sheet_name="Target Prices")
+    assert targets.columns.tolist() == ["code", "name", *closes.columns[-5:]]
+    assert (targets.iloc[0, 2:] > closes.iloc[0, -5:].to_numpy()).all()
+    strategy = pd.read_excel(report, sheet_name="Target Price Strategy")
+    assert strategy.to_dict("records") == [
+        {"策略": method.split("：")[0], "說明": method}
+    ]
+
+
+def test_run_calculate_skips_target_prices_without_high_and_low(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    workflow.run_calculate(
+        5, "2026-10-26", pd.DataFrame({"code": ["2330"]}), _price_frame(0)
+    )
+
+    sheets = pd.ExcelFile(tmp_path / "2026-10-26_calculate_report.xlsx").sheet_names
+    assert "Target Prices" not in sheets
+    assert "略過ATR 倍數目標價計算" in caplog.text
+
+
+@pytest.mark.parametrize("strategy", ["atr", "bollinger"])
+def test_gui_calculate_reads_high_and_low_only_when_the_strategy_needs_them(
+    monkeypatch: pytest.MonkeyPatch, strategy: str
+) -> None:
+    close_prices = pd.DataFrame({"code": ["2330"], "name": ["TSMC"], "2026-10-15": [1]})
+    reads: list[str] = []
+
+    def read_excel(path: str, sheet_name: str) -> pd.DataFrame:
+        reads.append(sheet_name)
+        return close_prices
+
+    run_calculate = Mock()
+    monkeypatch.setattr(pd, "read_excel", read_excel)
+    monkeypatch.setattr(workflow, "run_calculate", run_calculate)
+
+    workflow.calculate("2026-10-15", 5, target_price_strategy=strategy)
+
+    needs_high_low = strategy == "atr"
+    assert ("High Prices" in reads) is needs_high_low
+    assert ("df_high_prices" in run_calculate.call_args.kwargs) is needs_high_low
+
+
+def test_analyze_workflow_passes_target_prices_and_method(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    columns = ["code", "name", "2026-10-14", "2026-10-15"]
+    target_prices = pd.DataFrame([["2330", "TSMC", 0, 110, 111]], columns=[*columns[:2], "2026-10-13", *columns[2:]])
+    frames = {
+        "Close Prices": pd.DataFrame([["2330", "TSMC", 100, 101]], columns=columns),
+        "Long Term RSI": pd.DataFrame([["2330", "TSMC", 50, 51]], columns=columns),
+        "Short Bias Ratios": pd.DataFrame([["2330", "TSMC", 1, 2]], columns=columns),
+        "Target Prices": target_prices,
+        "Target Price Strategy": pd.DataFrame({"策略": ["ATR 倍數"], "說明": ["ATR 倍數：x"]}),
+    }
+
+    def read_excel(path: str, sheet_name: str) -> pd.DataFrame:
+        if sheet_name not in frames:
+            raise ValueError(f"Worksheet named '{sheet_name}' not found")
+        return frames[sheet_name]
+
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(pd, "read_excel", read_excel)
+    monkeypatch.setattr(workflow, "fetch_us_market_history", lambda *_: UsMarketHistory({}))
+    monkeypatch.setattr(
+        workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs)
+    )
+
+    workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])
+
+    aligned = captured["df_target_prices"]
+    assert isinstance(aligned, pd.DataFrame)
+    assert aligned.columns.tolist() == columns
+    assert captured["target_price_method"] == "ATR 倍數：x"

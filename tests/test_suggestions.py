@@ -209,3 +209,48 @@ def test_build_trade_suggestions_filters_and_sorts_newest_first(tmp_path: Path) 
     assert result.sells[0].gross_return_percent == pytest.approx(10.0)
     # With the default minimum, two or three closed trades are too few.
     assert suggestions.build_trade_suggestions(workbook).buys == []
+
+
+# --- Target prices ----------------------------------------------------------------
+
+def _with_targets(signals: list[str], closes: list[float], targets: list[float | None]) -> StockAnalysis:
+    dates = [(D(2026, 9, 1) + datetime.timedelta(days=offset)) for offset in range(len(signals))]
+    report = pd.DataFrame(
+        [
+            ["2330", "TSMC", "Evaluation", *signals],
+            [None, None, "Close", *closes],
+            [None, None, "Target Price", *targets],
+        ],
+        columns=["Code", "Name", "Description", *(day.strftime("%Y%m%d") for day in dates)],
+    )
+    (analysis,) = stock_analyses_from_report(report, "測試", strict=False)
+    return analysis
+
+
+def test_buy_suggestion_has_latest_buy_target_price_and_upside() -> None:
+    analysis = _with_targets(
+        ["buy", "sell", "buy", "buy"], [100, 110, 100, 100], [105, 0, 108, 110]
+    )
+
+    suggestion = suggestions.buy_suggestion(analysis, min_closed_trades=1)
+
+    assert suggestion is not None
+    assert suggestion.target_price == 110
+    assert suggestion.target_upside_percent == pytest.approx(10.0)
+
+
+def test_sell_suggestion_has_target_price_of_last_buy_before_the_sell() -> None:
+    analysis = _with_targets(["buy", "buy", "sell"], [100, 100, 110], [105, 107, None])
+
+    suggestion = suggestions.sell_suggestion(analysis)
+
+    assert suggestion is not None
+    assert suggestion.target_price == 107
+
+
+def test_suggestions_without_target_prices_have_none() -> None:
+    suggestion = suggestions.buy_suggestion(_wins_then_buy(wins=2, losses=1), min_closed_trades=1)
+
+    assert suggestion is not None
+    assert suggestion.target_price is None
+    assert suggestion.target_upside_percent is None

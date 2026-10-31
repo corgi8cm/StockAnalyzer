@@ -34,7 +34,9 @@ class SuggestionTab(GuiBase):
                 f"且已平倉勝率超過 {BUY_WIN_RATE_THRESHOLD:.1f}%（以扣除成本後的淨報酬判斷）。\n"
                 f"賣出建議：最近一段連續訊號為賣出，且以前一段連續買入訊號收盤價的平均"
                 f"對比最新一次賣出訊號收盤價計算的毛報酬大於 "
-                f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。"
+                f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。\n"
+                "目標價：買入建議為最近一次買入訊號當日的目標價，賣出建議為前一段"
+                "最後一次買入訊號當日的目標價（依計算步驟選擇的目標價策略）。"
             ),
             wraplength=900,
             foreground="#334155",
@@ -69,6 +71,7 @@ class SuggestionTab(GuiBase):
                 ("date", "最近買入日", 110),
                 ("count", "連續買入次數", 110),
                 ("price", "買入收盤價", 100),
+                ("target", "目標價（漲幅）", 140),
                 ("win_rate", "已平倉勝率", 130),
                 ("return", "累計淨報酬", 110),
                 ("strategies", "判斷策略", 220),
@@ -84,6 +87,7 @@ class SuggestionTab(GuiBase):
                 ("price", "賣出收盤價", 100),
                 ("buys", "連續買入（次數／期間）", 230),
                 ("average", "平均買入價", 110),
+                ("target", "買入目標價", 110),
                 ("return", "毛報酬", 100),
                 ("strategies", "判斷策略", 220),
             ),
@@ -170,6 +174,9 @@ class SuggestionTab(GuiBase):
                     buy.signal_date.isoformat(),
                     buy.buy_count,
                     format(buy.close_price, ",.10g"),
+                    "—"
+                    if buy.target_price is None or buy.target_upside_percent is None
+                    else f"{buy.target_price:,.2f}（{buy.target_upside_percent:+.2f}%）",
                     f"{buy.win_rate:.1f}%（{buy.wins}/{buy.closed_trades}）",
                     f"{buy.cumulative_net_return:+.2f}%",
                     buy.strategies or "—",
@@ -189,6 +196,7 @@ class SuggestionTab(GuiBase):
                     f"{sell.buy_count} 次（{sell.buy_start_date.isoformat()}～"
                     f"{sell.buy_end_date.isoformat()}）",
                     f"{sell.average_buy_price:,.2f}",
+                    "—" if sell.target_price is None else f"{sell.target_price:,.2f}",
                     f"{sell.gross_return_percent:+.2f}%",
                     sell.strategies or "—",
                 ),

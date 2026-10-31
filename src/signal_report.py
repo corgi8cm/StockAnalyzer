@@ -22,14 +22,37 @@ from src.us_market import (
 
 logger = logging.getLogger(__name__)
 
+# Analysis-result rows that are not a strategy's votes.
+TARGET_PRICE_DESCRIPTION = "Target Price"
+_NON_STRATEGY_ROWS = ("Evaluation", "Close", TARGET_PRICE_DESCRIPTION)
+
+
+def target_price_value(row: pd.Series | None, column: str) -> float | None:
+    """``row``'s finite, positive target price on ``column``, if any."""
+    if row is None or column not in row.index:
+        return None
+    value = pd.to_numeric(row[column], errors="coerce")
+    if pd.isna(value) or not math.isfinite(float(value)) or float(value) <= 0:
+        return None
+    return float(value)
+
+
+def _target_price_row(stock_rows: pd.DataFrame) -> pd.Series | None:
+    rows = stock_rows.loc[stock_rows["Description"].eq(TARGET_PRICE_DESCRIPTION)]
+    return None if rows.empty else rows.iloc[0]
+
 
 def generate_signal_html_report(
     analyze_results: pd.DataFrame,
     output_file: str | Path,
     us_market_moves: list[UsMarketMove] | None = None,
     us_market_history: UsMarketHistory | None = None,
+    target_price_method: str | None = None,
 ) -> Path:
     """Write a dependency-free HTML report with close-price signal markers.
+
+    Every signal shows its date's target price when the results have Target
+    Price rows; ``target_price_method`` describes how they were calculated.
 
     ``us_market_moves`` adds a previous-US-session section at the top; an
     empty list notes that the data could not be loaded, ``None`` omits it.
@@ -50,6 +73,7 @@ def generate_signal_html_report(
         raise ValueError("分析結果中找不到有效的日期欄位。")
 
     report = analyze_results.reset_index()
+    has_target_prices = bool(report["Description"].eq(TARGET_PRICE_DESCRIPTION).any())
     pages: list[str] = []
     all_trades: list[TradeSummary] = []
     stock_groups = report.groupby(["Code", "Name"], sort=False, dropna=True)
@@ -62,11 +86,12 @@ def generate_signal_html_report(
             raise ValueError(f"股票 {code} 缺少 Evaluation 或 Close 資料列。")
         evaluation = evaluations.iloc[0]
         close = closes.iloc[0]
+        target_row = _target_price_row(stock_rows)
         strategy_rows = stock_rows.loc[
-            ~stock_rows["Description"].isin(["Evaluation", "Close"])
+            ~stock_rows["Description"].isin(_NON_STRATEGY_ROWS)
         ]
         prices: list[tuple[datetime.date, float]] = []
-        markers: list[tuple[datetime.date, float, str, list[str]]] = []
+        markers: list[tuple[datetime.date, float, str, list[str], float | None]] = []
         for event_date, column in date_columns:
             price = pd.to_numeric(close[column], errors="coerce")
             if pd.notna(price) and math.isfinite(float(price)):
@@ -79,6 +104,7 @@ def generate_signal_html_report(
                             float(price),
                             signal,
                             _strategies_voting(strategy_rows, column, signal),
+                            target_price_value(target_row, column),
                         )
                     )
         if not markers:
@@ -94,7 +120,7 @@ def generate_signal_html_report(
                 name,
                 [
                     (event_date, price, signal.upper())
-                    for event_date, price, signal, _ in markers
+                    for event_date, price, signal, _, _ in markers
                     if price > 0
                 ],
                 [event_date for event_date, _ in tradable],
@@ -152,7 +178,7 @@ def generate_signal_html_report(
         )
         signal_markers = []
         signal_rows = []
-        for event_date, price, signal, strategies in markers:
+        for event_date, price, signal, strategies, target_price in markers:
             x, y = point(date_positions[event_date], price)
             color = "#16803c" if signal == "buy" else "#c0392b"
             label = "BUY" if signal == "buy" else "SELL"
@@ -165,6 +191,12 @@ def generate_signal_html_report(
             )
             if exit_return is not None:
                 label = f"SELL {exit_return:+.1f}%"
+            target_text = (
+                ""
+                if target_price is None
+                else f"｜目標價 {format_price(target_price)}"
+                f"（{(target_price / price - 1) * 100:+.1f}%）"
+            )
             us_moves = (
                 None
                 if us_market_history is None
@@ -177,7 +209,7 @@ def generate_signal_html_report(
             signal_markers.append(
                 f'<g class="signal-marker"><title>{event_date.isoformat()} '
                 f"{'BUY' if signal == 'buy' else 'SELL'}｜收盤 {format_price(price)}"
-                f"{return_text}｜策略：{strategy_text}{us_tooltip}"
+                f"{return_text}{target_text}｜策略：{strategy_text}{us_tooltip}"
                 "</title>"
                 f'<circle cx="{x:.1f}" cy="{y:.1f}" r="6" '
                 f'fill="{color}" stroke="white" stroke-width="2"/>'
@@ -189,10 +221,12 @@ def generate_signal_html_report(
                 f'<tr><td>{event_date.isoformat()}</td>'
                 f'<td class="{signal}">{signal.upper()}</td>'
                 f'<td class="num">{format_price(price)}</td>'
+                f"{_target_price_cell(target_price, price) if has_target_prices else ''}"
                 f"<td>{strategy_text}</td>"
                 f"{'' if us_moves is None else _us_market_cell(us_moves)}</tr>"
             )
         us_header = "" if us_market_history is None else "<th>前一交易日美股</th>"
+        target_header = '<th class="num">目標價</th>' if has_target_prices else ""
         title = html.escape(f"{code_text} | {name}", quote=True)
         first_label = date_columns[0][0].isoformat()
         last_label = date_columns[-1][0].isoformat()
@@ -213,7 +247,8 @@ def generate_signal_html_report(
             f'<text x="736" y="286" text-anchor="end" fill="#586174" '
             f'font-size="11">{last_label}</text></svg>'
             '<table class="signals"><thead><tr><th>日期</th><th>訊號</th>'
-            f'<th class="num">收盤價</th><th>判斷策略</th>{us_header}</tr></thead>'
+            f'<th class="num">收盤價</th>{target_header}<th>判斷策略</th>'
+            f"{us_header}</tr></thead>"
             f'<tbody>{"".join(signal_rows)}</tbody></table>'
             f"{_stock_performance_html(trades)}</section>"
         )
@@ -250,11 +285,30 @@ def generate_signal_html_report(
         "<p>綠色 BUY 與紅色 SELL 標記代表訊號發生日收盤價；"
         "將滑鼠移到標記上，或查看圖表下方明細，可看到判斷出該訊號的策略"
         "及訊號日前一交易日的美股漲跌。</p>"
+        f"{_target_price_note(target_price_method) if has_target_prices else ''}"
         f"{content}</body></html>"
     )
     path = Path(output_file)
     path.write_text(document, encoding="utf-8")
     return path
+
+
+def _target_price_note(method: str | None) -> str:
+    return (
+        "<p>目標價為訊號當日依計算步驟的目標價策略算出的價格，括號內為相對收盤價的漲幅"
+        f"{'' if method is None else '；' + html.escape(method)}。</p>"
+    )
+
+
+def _target_price_cell(target_price: float | None, close_price: float) -> str:
+    """Table cell with the target price and its upside from the close."""
+    if target_price is None:
+        return '<td class="num">—</td>'
+    upside = (target_price / close_price - 1) * 100
+    return (
+        f'<td class="num">{target_price:,.2f}'
+        f"（{_percent_html(upside)}）</td>"
+    )
 
 
 def _percent_html(value: float) -> str:
@@ -394,13 +448,15 @@ def _strategies_voting(
 
 @dataclass(frozen=True)
 class _StockRows:
-    """One stock's Evaluation and Close rows from an analysis report."""
+    """One stock's Evaluation, Close and (optional) Target Price rows from an
+    analysis report."""
 
     code: object
     name: object
     evaluation: pd.Series
     close: pd.Series
     strategies: pd.DataFrame
+    target: pd.Series | None = None
 
 
 def _signal_label(value: object) -> str:
@@ -455,10 +511,17 @@ def _report_to_stock_rows(
         if evaluations.empty or closes.empty:
             raise ValueError(f"股票 {code} 缺少 Evaluation 或 Close 資料列。")
         strategies = stock_rows.loc[
-            ~stock_rows["Description"].isin(["Evaluation", "Close"])
+            ~stock_rows["Description"].isin(_NON_STRATEGY_ROWS)
         ]
         stocks.append(
-            _StockRows(code, name, evaluations.iloc[0], closes.iloc[0], strategies)
+            _StockRows(
+                code,
+                name,
+                evaluations.iloc[0],
+                closes.iloc[0],
+                strategies,
+                _target_price_row(stock_rows),
+            )
         )
     return date_columns, stocks
 

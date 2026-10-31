@@ -4,14 +4,18 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from src.models import AnalysisConfig
 from src.parser import (
     BiasAnalyzer,
     IncreaseRateAnalyzer,
     MACDAnalyzer,
     MovingAverageAnalyzer,
     RSIAnalyzer,
+    TargetPriceAnalyzer,
     VolumeAnalyzer,
     VolumeMovingAverageAnalyzer,
+    describe_target_price,
+    target_price_settings,
 )
 from src.retriever import KbarsData
 
@@ -546,3 +550,99 @@ def test_macd_keeps_configured_window_when_output_is_shorter(
     expected_dif, _ = _expected_macd(closes[-5:], 2, 3, 2)
     assert dif.loc[0, dates[-2:]].tolist() == pytest.approx(expected_dif.tolist()[-2:])
     assert "MACD 計算回溯" not in caplog.text
+
+
+def _target_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    columns = ["code", "name", "d1", "d2", "d3"]
+    closes = pd.DataFrame(
+        [["2330", "TSMC", 10, 11, 12], ["2317", "Hon Hai", 20, 21, 19]],
+        columns=columns,
+    )
+    # High/low rows come in another stock order and are matched by code.
+    highs = pd.DataFrame(
+        [["2317", "Hon Hai", 21, 22, 20], ["2330", "TSMC", 11, 12, 13]],
+        columns=columns,
+    )
+    lows = pd.DataFrame(
+        [["2330", "TSMC", 9, 10, 11], ["2317", "Hon Hai", 19, 20, 18]],
+        columns=columns,
+    )
+    return closes, highs, lows
+
+
+@pytest.mark.parametrize(
+    ("strategy", "days", "multiple", "expected"),
+    [
+        # True ranges: 2330 is 2, 2, 2; 2317 is 2, 2, max(2, 1, 3) = 3.
+        ("atr", 2, 2.0, [[15.0, 16.0], [25.0, 24.0]]),
+        ("recent_high", 2, 1.0, [[12.0, 13.0], [22.0, 22.0]]),
+        # 2330 on d2: mean 10.5 + 2 × population std 0.5.
+        ("bollinger", 2, 2.0, [[11.5, 12.5], [21.5, 22.0]]),
+    ],
+)
+def test_target_price_analyzer_strategies(
+    strategy: str, days: int, multiple: float, expected: list[list[float]]
+) -> None:
+    analyzer = TargetPriceAnalyzer(*_target_frames())
+
+    targets = analyzer.build(strategy, history_days=2, days=days, multiple=multiple)
+
+    assert targets.columns.tolist() == ["code", "name", "d2", "d3"]
+    assert targets["code"].tolist() == ["2330", "2317"]
+    assert targets[["d2", "d3"]].to_numpy().tolist() == expected
+
+
+def test_target_price_analyzer_leaves_incomplete_windows_blank() -> None:
+    targets = TargetPriceAnalyzer(*_target_frames()).build(
+        "bollinger", history_days=3, days=2, multiple=2.0
+    )
+
+    assert targets["d1"].isna().all()
+
+
+def test_target_price_analyzer_requires_high_and_low_prices() -> None:
+    closes, _, _ = _target_frames()
+
+    with pytest.raises(ValueError, match="需要最高價與最低價"):
+        TargetPriceAnalyzer(closes).build("atr", history_days=2, days=2)
+
+
+@pytest.mark.parametrize(
+    ("strategy", "days", "message"),
+    [("typo", 2, "未知的目標價策略"), ("bollinger", 0, "must be positive")],
+)
+def test_target_price_analyzer_rejects_invalid_settings(
+    strategy: str, days: int, message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        TargetPriceAnalyzer(*_target_frames()).build(strategy, 2, days)
+
+
+@pytest.mark.parametrize(
+    ("config", "settings", "description"),
+    [
+        (AnalysisConfig(), ("atr", 14, 2.0), "ATR 倍數：收盤價 + 2 × 14 日 ATR"),
+        (
+            AnalysisConfig(target_price_strategy="recent_high", target_price_high_days=30),
+            ("recent_high", 30, 1.0),
+            "近期高點：近 30 日最高價",
+        ),
+        (
+            AnalysisConfig(
+                target_price_strategy="bollinger", target_price_bollinger_std=2.5
+            ),
+            ("bollinger", 20, 2.5),
+            "布林通道上緣：20 日均價 + 2.5 倍標準差",
+        ),
+    ],
+)
+def test_target_price_settings_and_description(
+    config: AnalysisConfig, settings: tuple[str, int, float], description: str
+) -> None:
+    assert target_price_settings(config) == settings
+    assert describe_target_price(config) == description
+
+
+def test_target_price_settings_reject_unknown_strategy() -> None:
+    with pytest.raises(ValueError, match="未知的目標價策略"):
+        target_price_settings(AnalysisConfig(target_price_strategy="typo"))
