@@ -2,7 +2,7 @@
 
 每個版本都有同名的 git tag（例如 `4.7.0`），指向該版本的 `chore: release` commit。4.3.0 以前的變更請見 git 歷史。
 
-## 未發布
+## 4.8.0 - 2026-10-31
 
 - 升級 Shioaji 至 1.7.10：改用新版商品合約查詢（`api.contracts`，仍取得漲跌停價做檢查）與 `StockOrder` 委託；不再支援 1.3.x。Python 3.10 仍可使用。
 - 工作資料夾：下載資料、報表、HTML 圖表、`main.log`、收盤價快取與下單稽核紀錄改放在可設定的工作資料夾（預設仍為程式資料夾）。視窗上方可變更，並可順便複製收盤價快取；設定存於 `settings.json`，也可用環境變數 `STOCK_ANALYZER_DATA_DIR` 指定。
