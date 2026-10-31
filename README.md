@@ -95,7 +95,7 @@ HTML 圖表報告（`{日期}_signal_charts.html`）中，滑鼠移到買賣點�
 
 ### 開發與測試
 
-安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（90%，包含 `src/gui/` 的 GUI 程式；部分 GUI 測試需要可用的 Tk 顯示環境，沒有時會自動略過）：
+安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（95%，包含 `src/gui/` 的 GUI 程式；部分 GUI 測試需要可用的 Tk 顯示環境，沒有時會自動略過）：
 ```bash
 pip install -r requirements-dev.txt
 python -m ruff check .

@@ -411,3 +411,99 @@ def test_stock_order_fields_build_a_real_shioaji_stock_order(
     assert order.time_in_force == sj.TimeInForce.ROD
     assert order.order_lot == getattr(sj.StockOrderLot, order_lot)
     assert order.order_cond == sj.StockOrderCond.Cash
+
+
+@pytest.mark.parametrize(
+    ("signals", "message"),
+    [
+        ([TradeSignal("2330", "TSMC", "HOLD", "2026-10-15", 100, 0)], "未知的買賣訊號"),
+        ([TradeSignal("2330", "TSMC", "BUY", "2026-10-15", float("nan"), 0)], "收盤價無效"),
+        ([TradeSignal("2330", "TSMC", "SELL", "2026-10-15", 0, 0)], "收盤價無效"),
+    ],
+)
+def test_build_order_recommendations_rejects_bad_signals(
+    signals: list[TradeSignal], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        build_order_recommendations(signals)
+
+
+@pytest.mark.parametrize("logout_fails", [False, True])
+def test_connect_order_session_logs_out_when_setup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    logout_fails: bool,
+) -> None:
+    api = Mock()
+    api.list_accounts.return_value = [
+        SimpleNamespace(account_type=SimpleNamespace(name="Future", value="F"))
+    ]
+    manager = Mock()
+    manager.login.return_value = api
+    if logout_fails:
+        manager.logout.side_effect = RuntimeError("network down")
+    monkeypatch.setattr("src.trading.ApiManager", lambda: manager)
+
+    with pytest.raises(RuntimeError, match="找不到可用的證券帳戶"):
+        connect_order_session("api.yaml", "SecondKey", simulation=True)
+
+    manager.logout.assert_called_once_with()
+    assert ("Failed to log out" in caplog.text) is logout_fails
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"account": "future"}, "僅允許使用證券帳戶"),
+        ({"price": float("inf")}, "建議委託價格無效"),
+        ({"price": -1.0}, "建議委託價格無效"),
+        ({"order_lot": "Odd"}, "不支援的委託單位"),
+        ({"action": "HOLD"}, "不支援的買賣方向"),
+    ],
+)
+def test_submit_order_validation_rejects_and_audits(
+    change: dict[str, object],
+    message: str,
+    _isolate_order_audit_log: Path,
+) -> None:
+    session, account = _order_session(object())
+    if change.get("account") == "future":
+        account = SimpleNamespace(account_type=SimpleNamespace(name="Future", value="F"))
+        session.accounts.append(account)
+    recommendation = OrderRecommendation(
+        "2330",
+        "TSMC",
+        str(change.get("action", "BUY")),
+        float(change.get("price", 100.0)),  # type: ignore[arg-type]
+        1,
+    )
+
+    with pytest.raises(ValueError, match=message):
+        submit_stock_limit_order(
+            session, account, recommendation, 1, str(change.get("order_lot", "Common"))
+        )
+
+    session.api.place_order.assert_not_called()
+    assert [record["event"] for record in _audit_records(_isolate_order_audit_log)] == [
+        "rejected"
+    ]
+
+
+def test_broker_failure_is_reraised_even_if_its_audit_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session, account = _order_session(object(), Mock(side_effect=RuntimeError("timeout")))
+
+    def write(path: Path, record: dict[str, object]) -> None:
+        if record["event"] == "failed":
+            raise OSError("disk full")
+
+    monkeypatch.setattr("src.trading._write_order_audit", write)
+
+    with pytest.raises(RuntimeError, match="timeout"):
+        submit_stock_limit_order(
+            session, account, OrderRecommendation("2330", "TSMC", "BUY", 100, 1), 1, "Common"
+        )
+
+    assert "Failed to record order failure" in caplog.text
