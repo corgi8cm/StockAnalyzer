@@ -53,3 +53,16 @@ def test_configure_logging_loads_dict_config_from_json(
     main.configure_logging(config_path)
 
     assert applied == [config]
+
+
+def test_version_matches_pyproject_and_changelog() -> None:
+    import re
+
+    root = Path(main.__file__).resolve().parent
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    (project_version,) = re.findall(r'^version = "([^"]+)"$', pyproject, re.M)
+    changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+    released = re.findall(r"^## (\d+\.\d+\.\d+) - \d{4}-\d{2}-\d{2}$", changelog, re.M)
+
+    assert main.APP_VERSION == project_version
+    assert released[0] == main.APP_VERSION

@@ -104,6 +104,8 @@ python -m pytest --cov=src --cov=main
 ```
 GitHub Actions（`.github/workflows/ci.yml`）會在 push 與 pull request 時於 Windows、Python 3.10／3.13 執行相同檢查。
 
+**發布新版本**：把 `CHANGELOG.md`「未發布」的內容移到新版本標題下（`## X.Y.Z - YYYY-MM-DD`），更新 `main.py` 的 `APP_VERSION` 與 `pyproject.toml` 的 `version`（測試會檢查三者一致），commit 為 `chore: release X.Y.Z`，再於該 commit 建立同名的 annotated tag（`git tag -a X.Y.Z -m "..."`）。
+
 ### 每日自動報告（GitHub Actions）
 
 `.github/workflows/daily-report.yml` 會在每個工作日 UTC 09:00（台灣時間 17:00；GitHub 排程可能延遲數分鐘）以 `etf_200.xlsx` 執行「下載 → 計算 → 分析」（參數與勾選的策略都與 GUI 預設值相同，MACD Short Swing 預設不啟用），再把當天的 `analyze_result.xlsx` 與 `signal_charts.html` 寄到信箱。信件內文附前一交易日美股與買賣建議摘要；HTML 超過 8 MB 時會壓縮成 zip 附加。當天沒有交易資料（休市日）時只寄簡短通知；執行失敗時會寄出錯誤訊息。報告檔也會保留在該次 Actions 執行的 Artifacts 14 天。下載的每日行情（`daily_quotes`，含休市日紀錄）會存在 `.stock_close_cache.sqlite3` 並由 Actions 快取保存，即使執行失敗或被取消也會存檔：第一次執行需要逐日下載約一年的資料（較久，上限 180 分鐘，紀錄中每 10 個交易日顯示一次進度與 Shioaji 剩餘流量；當日剩餘流量低於 50 MB 時會停止下載以免超過上限，已下載的部分保留在快取，下次執行接續），之後每天只會下載新的交易日。排程只會在預設分支（master）執行，也可以在 GitHub 的 Actions 頁面選「Daily report → Run workflow」手動執行（可指定日期）。
