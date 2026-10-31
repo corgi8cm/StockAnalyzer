@@ -143,7 +143,9 @@ StockAnalyzer/
 ├── tests/                  # 單元與流程回歸測試
 └── src/
     ├── analysis.py         # 逐股策略評估與分析結果報表
-    ├── api.py              # 憑證載入與 Shioaji 生命週期
+    ├── analyze_result.py   # 讀取 Analyze Result 工作表（價格列、策略列與訊號）
+    ├── api.py              # 憑證載入、Shioaji 生命週期與商品合約查詢
+    ├── backtest.py         # 回測成交（隔日開盤／滑價）、交易配對、成本與報酬
     ├── daily_report.py     # 每日自動分析與寄送報告（GitHub Actions）
     ├── data_processor.py   # CSV、日期、股票代號及股票清單工具
     ├── gui/                # Tkinter 視窗
@@ -153,13 +155,15 @@ StockAnalyzer/
     │   ├── workflow_tab.py # 下載／計算／分析與基本面表單
     │   ├── history_tab.py  # 買賣紀錄查詢
     │   ├── suggestion_tab.py # 買賣建議
-    │   └── order_tab.py    # 下單建議、批次審核與送出
+    │   ├── order_tab.py    # 下單登入、建議委託與登出
+    │   └── order_review.py # 委託批次審核視窗與送出
     ├── gui_forms.py        # GUI 表單欄位定義與輸入驗證
     ├── models.py           # 設定與資料模型
+    ├── paths.py            # 程式資料夾、工作資料夾與 settings.json
     ├── parser.py           # RSI、MA、BIAS、MACD、量能、漲勢與目標價（向量化計算）
     ├── report_generator.py # Excel 報表建構
     ├── retriever.py        # 日 K 下載與價格快取
-    ├── signal_report.py    # 訊號整理、交易摘要與 HTML 圖表
+    ├── signal_report.py    # 訊號整理與 HTML 圖表
     ├── suggestions.py      # 買賣建議篩選
     ├── trade_report.py     # 個股訊號／交易／績效與分析結果附加工作表
     ├── tracker.py          # 買賣策略與投票

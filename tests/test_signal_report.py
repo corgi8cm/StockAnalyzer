@@ -4,6 +4,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from src import backtest as backtest_module
 from src import signal_report
 from src.models import TradeSignal, TradeSummary
 
@@ -603,7 +604,7 @@ def _trade(
     [("2330", 0.003), ("1101", 0.003), ("0050", 0.001), ("00878", 0.001), ("006208", 0.001)],
 )
 def test_transaction_tax_rate_uses_etf_rate_for_00_codes(code: str, expected: float) -> None:
-    assert signal_report.transaction_tax_rate(code) == expected
+    assert backtest_module.transaction_tax_rate(code) == expected
 
 
 @pytest.mark.parametrize(
@@ -615,26 +616,26 @@ def test_net_return_deducts_both_broker_fees_and_sale_tax(code: str, tax: float)
 
     expected = (110 * (1 - FEE - tax)) / (100 * (1 + FEE)) * 100 - 100
 
-    assert signal_report.net_return_percent(trade) == pytest.approx(expected)
-    assert signal_report.net_return_percent(trade) < trade.return_percent
+    assert backtest_module.net_return_percent(trade) == pytest.approx(expected)
+    assert backtest_module.net_return_percent(trade) < trade.return_percent
 
 
 def test_net_return_of_flat_trade_is_the_round_trip_cost() -> None:
     trade = _trade(entry_price=100, end_price=100)
 
     # Buying and selling at the same price loses roughly 0.585% to costs.
-    assert signal_report.net_return_percent(trade) == pytest.approx(
+    assert backtest_module.net_return_percent(trade) == pytest.approx(
         ((1 - FEE - 0.003) / (1 + FEE) - 1) * 100
     )
-    assert signal_report.net_return_percent(trade) == pytest.approx(-0.584, abs=1e-3)
+    assert backtest_module.net_return_percent(trade) == pytest.approx(-0.584, abs=1e-3)
 
 
 def test_net_return_applies_selling_costs_to_open_positions() -> None:
     closed = _trade(status="已平倉")
     open_trade = _trade(status="持倉中")
 
-    assert signal_report.net_return_percent(open_trade) == pytest.approx(
-        signal_report.net_return_percent(closed)
+    assert backtest_module.net_return_percent(open_trade) == pytest.approx(
+        backtest_module.net_return_percent(closed)
     )
 
 
@@ -643,7 +644,7 @@ def test_net_return_applies_selling_costs_to_open_positions() -> None:
     [([], 0.0), ([10.0], 10.0), ([10.0, -10.0], -1.0), ([50.0, 50.0], 125.0)],
 )
 def test_compounded_return_chains_trades(returns: list[float], expected: float) -> None:
-    assert signal_report.compounded_return_percent(returns) == pytest.approx(expected)
+    assert backtest_module.compounded_return_percent(returns) == pytest.approx(expected)
 
 
 def test_pair_long_trades_averages_buys_before_sell_and_ignores_flat_sells() -> None:
@@ -656,7 +657,7 @@ def test_pair_long_trades_averages_buys_before_sell_and_ignores_flat_sells() -> 
         (dates[4], 105.0, "BUY"),   # opens, still open at the end
     ]
 
-    trades = signal_report._pair_long_trades(
+    trades = backtest_module._pair_long_trades(
         "2330", "TSMC", events, dates, (dates[5], 120.0)
     )
 
@@ -704,7 +705,7 @@ def test_signal_html_report_labels_closing_sell_with_net_return(tmp_path: Path) 
     content = _write_report(
         tmp_path, _profit_results(["buy", "--", "sell"], [100, 105, 110])
     )
-    net = signal_report.net_return_percent(_trade(entry_price=100, end_price=110))
+    net = backtest_module.net_return_percent(_trade(entry_price=100, end_price=110))
 
     assert f">SELL {net:+.1f}%</text>" in content
     assert f"｜淨報酬 {net:+.2f}%｜" in content
@@ -724,15 +725,15 @@ def test_signal_html_report_shows_trade_table_and_stock_summary(tmp_path: Path) 
         tmp_path,
         _profit_results(["buy", "sell", "buy", "--"], [100, 110, 120, 114]),
     )
-    first = signal_report.net_return_percent(_trade(entry_price=100, end_price=110))
-    second = signal_report.net_return_percent(
+    first = backtest_module.net_return_percent(_trade(entry_price=100, end_price=110))
+    second = backtest_module.net_return_percent(
         _trade(entry_price=120, end_price=114, status="持倉中")
     )
     stock = _section(content, "2330 | TSMC")
 
     assert "交易 2 筆｜已平倉勝率 100.0%（1/1）" in stock
     assert (
-        f"累計淨報酬（複利）{signal_report._percent_html(signal_report.compounded_return_percent([first, second]))}"
+        f"累計淨報酬（複利）{signal_report._percent_html(backtest_module.compounded_return_percent([first, second]))}"
         in stock
     )
     trade_rows = stock.split("<th class=\"num\">淨報酬</th></tr></thead><tbody>", 1)[1]
@@ -756,9 +757,9 @@ def test_signal_html_report_overall_summary_aggregates_all_stocks(tmp_path: Path
     )
     content = _write_report(tmp_path, results)
     returns = [
-        signal_report.net_return_percent(_trade("2330", 100, 110)),
-        signal_report.net_return_percent(_trade("0050", 50, 45)),
-        signal_report.net_return_percent(_trade("0050", 46, 46, "持倉中")),
+        backtest_module.net_return_percent(_trade("2330", 100, 110)),
+        backtest_module.net_return_percent(_trade("0050", 50, 45)),
+        backtest_module.net_return_percent(_trade("0050", 46, 46, "持倉中")),
     ]
     overall = _section(content, "整體績效")
 
@@ -798,7 +799,7 @@ def test_signal_html_report_matches_excel_trade_summary(tmp_path: Path) -> None:
     stock = _section(content, "2330 | TSMC")
     for trade in summaries:
         assert f"<td>{trade.entry_date}</td>" in stock
-        assert f"{signal_report.net_return_percent(trade):+.2f}%" in stock
+        assert f"{backtest_module.net_return_percent(trade):+.2f}%" in stock
     assert [trade.status for trade in summaries] == ["已平倉", "持倉中"]
 
 
@@ -814,7 +815,7 @@ def test_pair_long_trades_averages_each_batch_separately() -> None:
         (dates[6], 88.0, "SELL"),    # closes batch 2 at avg 80
     ]
 
-    trades = signal_report._pair_long_trades(
+    trades = backtest_module._pair_long_trades(
         "2330", "TSMC", events, dates, (dates[6], 88.0)
     )
 
@@ -835,7 +836,7 @@ def test_pair_long_trades_closes_on_first_sell_of_a_sell_streak() -> None:
         (dates[3], 120.0, "SELL"),   # already flat: ignored
     ]
 
-    (trade,) = signal_report._pair_long_trades(
+    (trade,) = backtest_module._pair_long_trades(
         "2330", "TSMC", events, dates, (dates[3], 120.0)
     )
 
@@ -848,7 +849,7 @@ def test_pair_long_trades_marks_open_averaged_position_at_latest_close() -> None
     dates = [datetime.date(2026, 10, day) for day in (5, 6, 7)]
     events = [(dates[0], 100.0, "BUY"), (dates[1], 90.0, "BUY")]
 
-    (trade,) = signal_report._pair_long_trades(
+    (trade,) = backtest_module._pair_long_trades(
         "2330", "TSMC", events, dates, (dates[2], 99.75)
     )
 
@@ -860,7 +861,7 @@ def test_pair_long_trades_marks_open_averaged_position_at_latest_close() -> None
 
 
 def test_net_return_uses_average_entry_price() -> None:
-    averaged = signal_report._pair_long_trades(
+    averaged = backtest_module._pair_long_trades(
         "2330",
         "TSMC",
         [
@@ -872,7 +873,7 @@ def test_net_return_uses_average_entry_price() -> None:
         (datetime.date(2026, 10, 7), 115.5),
     )[0]
 
-    assert signal_report.net_return_percent(averaged) == pytest.approx(
+    assert backtest_module.net_return_percent(averaged) == pytest.approx(
         (115.5 * (1 - FEE - 0.003)) / (105 * (1 + FEE)) * 100 - 100
     )
 
@@ -883,7 +884,7 @@ def test_signal_html_report_uses_average_entry_for_exit_label_and_table(
     content = _write_report(
         tmp_path, _profit_results(["buy", "buy", "--", "sell"], [100, 110, 108, 115.5])
     )
-    net = signal_report.net_return_percent(
+    net = backtest_module.net_return_percent(
         _trade(entry_price=105, end_price=115.5)
     )
     stock = _section(content, "2330 | TSMC")

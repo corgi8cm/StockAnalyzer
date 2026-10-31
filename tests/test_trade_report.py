@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 from src import analysis, signal_report, trade_report
+from src import backtest as backtest_module
 from src.models import TradeSummary
 from src.trade_report import StockAnalysis, StockPerformance, StockSignal
 from src.us_market import US_INDICES, UsMarketHistory, UsMarketMove
@@ -35,11 +36,11 @@ def test_performance_counts_closed_net_wins_and_compounds_all_trades() -> None:
 
     stats = StockPerformance.from_trades(trades)
 
-    net = [signal_report.net_return_percent(trade) for trade in trades]
+    net = [backtest_module.net_return_percent(trade) for trade in trades]
     assert (stats.trades, stats.closed, stats.wins) == (3, 2, 1)
     assert stats.win_rate == pytest.approx(50.0)
     assert stats.cumulative_net_return == pytest.approx(
-        signal_report.compounded_return_percent(net)
+        backtest_module.compounded_return_percent(net)
     )
 
 

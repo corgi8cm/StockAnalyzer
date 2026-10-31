@@ -15,13 +15,15 @@ import shioaji as sj
 
 from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
 from src.gui.history_tab import HistoryPanel, HistoryTab
-from src.gui.order_tab import OrderRecommendation, OrderReview, OrderSession, OrderTab
+from src.gui.order_review import OrderReview
+from src.gui.order_tab import OrderTab
 from src.gui.suggestion_tab import SuggestionTab
 from src.gui.workflow_tab import WorkflowTab
 from src.gui_forms import FORMS, Field
 from src.models import TradeSignal
 from src.paths import app_dir, data_dir, data_dir_from_environment, set_data_dir
 from src.retriever import Retriever
+from src.trading import OrderRecommendation, OrderSession
 from src.us_market import UsMarketMove, format_move, headline
 
 logger = logging.getLogger(__name__)
