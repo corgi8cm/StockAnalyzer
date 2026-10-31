@@ -432,7 +432,7 @@ def test_gui_full_analysis_runs_commands_in_order(
     )
     def read_excel(path: str, sheet_name: str | None = None) -> pd.DataFrame:
         events.append(("read_excel", Path(path).name, sheet_name))
-        if sheet_name == "Close Prices":
+        if sheet_name in {"Close Prices", "Open Prices"}:
             return pd.DataFrame(
                 [["2330", "TSMC", 99, 100]],
                 columns=["code", "name", "2026-10-12", "2026-10-13"],

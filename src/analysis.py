@@ -5,18 +5,24 @@ import datetime
 import logging
 import math
 from collections.abc import Mapping, Sequence
+from typing import cast
 
 import pandas as pd
 
 from src.constants import (
     ANALYZE_RESULT_FILENAME_SUFFIX,
     SHEET_ANALYZE_RESULT,
+    SHEET_BACKTEST_SETTINGS,
     SIGNAL_CHARTS_FILENAME_SUFFIX,
     TARGET_PRICE_STRATEGIES,
 )
 from src.data_processor import normalize_stock_code
 from src.models import AnalysisConfig
-from src.signal_report import TARGET_PRICE_DESCRIPTION, generate_signal_html_report
+from src.signal_report import (
+    TARGET_PRICE_DESCRIPTION,
+    backtest_settings_sheet,
+    generate_signal_html_report,
+)
 from src.tracker import (
     BottomRebound,
     DailyBar,
@@ -107,6 +113,7 @@ def validate_analysis_config(config: AnalysisConfig) -> None:
         )
     ):
         raise ValueError("目標價的天數須為正整數，倍數須為正數。")
+    config.backtest  # noqa: B018 - building it validates the fill settings
 
 
 # Inputs that are only provided together, with the error raised when a run
@@ -284,6 +291,16 @@ def build_stock_analysis_series(
     ]
 
 
+def _price_series(row: pd.Series, like: pd.Series, description: str) -> pd.Series:
+    """``row``'s values on ``like``'s dates, named like ``like`` but with
+    ``description``."""
+    code, name, _ = cast(tuple[object, object, object], like.name)
+    return pd.Series(
+        {column: row[column] for column in like.index},
+        name=(code, name, description),
+    )
+
+
 def _rows_by_stock_code(
     frame: pd.DataFrame,
     label: str,
@@ -383,7 +400,7 @@ def run_analyze(
     ``us_market_moves`` is shown at the top of the HTML signal report and
     ``us_market_history`` next to every signal (see
     :func:`generate_signal_html_report`). ``df_target_prices`` adds a
-    Target Price row after each stock's Close row, and
+    Target Price row after each stock's Close (and Open) row, and
     ``target_price_method`` describes how it was calculated.
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
@@ -423,7 +440,8 @@ def run_analyze(
         df_volume,
         df_volume_moving_average,
     )
-    if any(frame is not None for frame in volume_chip_frames) and not all(
+    # Open prices alone are fine: they only fill backtested trades.
+    if any(frame is not None for frame in volume_chip_frames[1:]) and not all(
         frame is not None for frame in volume_chip_frames
     ):
         raise ValueError(
@@ -435,6 +453,14 @@ def run_analyze(
     ):
         raise ValueError(
             "啟用成交量與籌碼震盪策略時必須提供 Open、High、Low、Volume 與 Volume MA。"
+        )
+    open_price_rows: pd.DataFrame | None = None
+    if df_open_prices is not None:
+        open_price_rows, _ = _rows_by_stock_code(
+            df_open_prices,
+            "開盤價",
+            expected_codes=set(long_rsi_rows.index),
+            expected_dates=date_columns,
         )
     volume_chip_rows: tuple[pd.DataFrame, ...] | None = None
     if all(frame is not None for frame in volume_chip_frames):
@@ -537,10 +563,15 @@ def run_analyze(
             config=config,
             enabled_trackers=enabled_trackers,
         )
+        # After Evaluation and Close: Open (read by next-open fills), then
+        # Target Price, each labelled like the Close row.
+        price_rows: list[pd.Series] = []
+        if open_price_rows is not None:
+            price_rows.append(
+                _price_series(open_price_rows.loc[code], stock_series[1], "Open")
+            )
         if target_price_rows is not None:
-            # Right after the Evaluation and Close rows, labelled like them.
-            stock_series.insert(
-                2,
+            price_rows.append(
                 pd.Series(
                     target_price_rows.loc[code].drop(["code", "name"]),
                     name=(
@@ -548,8 +579,9 @@ def run_analyze(
                         long_rsi_rows.loc[code, "name"],
                         TARGET_PRICE_DESCRIPTION,
                     ),
-                ),
+                )
             )
+        stock_series[2:2] = price_rows
         series_results.extend(stock_series)
 
     df_analyze_result = pd.DataFrame(series_results)
@@ -557,9 +589,10 @@ def run_analyze(
 
     # Signal details, trades and performance (the same data as the HTML
     # charts) are saved as extra sheets for Excel and the GUI.
+    backtest = config.backtest
     report_sheets = build_report_sheets(
         stock_analyses_from_report(
-            df_analyze_result.reset_index(), "產生報表", strict=False
+            df_analyze_result.reset_index(), "產生報表", strict=False, backtest=backtest
         ),
         us_market_moves=us_market_moves,
         us_market_history=us_market_history,
@@ -571,6 +604,9 @@ def run_analyze(
         )
         for sheet_name, sheet in report_sheets.items():
             sheet.to_excel(writer, sheet_name=sheet_name, index=False)
+        backtest_settings_sheet(backtest).to_excel(
+            writer, sheet_name=SHEET_BACKTEST_SETTINGS, index=False
+        )
 
     logger.info(f"Saved technical analysis report to {filename}")
     chart_filename = f"{date_obj}{SIGNAL_CHARTS_FILENAME_SUFFIX}"
@@ -580,5 +616,6 @@ def run_analyze(
         us_market_moves=us_market_moves,
         us_market_history=us_market_history,
         target_price_method=target_price_method,
+        backtest=backtest,
     )
     logger.info("Saved buy/sell signal charts to %s", chart_filename)

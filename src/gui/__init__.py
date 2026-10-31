@@ -16,6 +16,7 @@ from src.gui.order_tab import (
     submit_orders,
 )
 from src.gui_forms import (
+    BACKTEST_FIELDS,
     FORMS,
     TARGET_PRICE_FIELDS,
     TRACKER_PARAMETER_FIELDS,
@@ -28,6 +29,7 @@ from src.gui_forms import (
 )
 
 __all__ = [
+    "BACKTEST_FIELDS",
     "FORMS",
     "TRACKERS",
     "TARGET_PRICE_FIELDS",

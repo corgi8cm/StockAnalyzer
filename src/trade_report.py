@@ -21,19 +21,23 @@ from src.constants import (
     SHEET_US_MARKET,
 )
 from src.data_processor import normalize_stock_code
-from src.models import TradeSignal, TradeSummary
+from src.models import BacktestConfig, TradeSignal, TradeSummary
 from src.signal_report import (
     _closed_trade_stats,
-    _pair_long_trades,
     _report_to_stock_rows,
     _signal_label,
     _StockRows,
     _strategies_voting,
     _weekday_prices,
     compounded_return_percent,
+    effective_backtest,
+    exit_returns_by_signal_date,
     net_return_percent,
+    read_backtest_config,
+    simulate_long_trades,
     summarize_analyze_signals,
     target_price_value,
+    weekday_open_prices,
 )
 from src.us_market import (
     US_INDICES,
@@ -127,8 +131,9 @@ def _analyze_stock(
     stock: _StockRows,
     date_columns: list[tuple[datetime.date, str]],
     strict: bool,
+    backtest: BacktestConfig,
 ) -> StockAnalysis:
-    """Collect ``stock``'s signals and trades.
+    """Collect ``stock``'s signals and the trades filled per ``backtest``.
 
     With ``strict`` a signal on a date without a valid close raises
     ``ValueError``; otherwise such a signal is skipped.
@@ -158,17 +163,13 @@ def _analyze_stock(
             )
         )
 
-    trading = [(event_date, prices[column]) for event_date, column in date_columns if column in prices]
-    trades = (
-        _pair_long_trades(
-            code,
-            stock.name,
-            [(item.signal_date, item.close_price, item.signal) for item in signals],
-            [event_date for event_date, _ in trading],
-            trading[-1],
-        )
-        if trading
-        else []
+    trades = simulate_long_trades(
+        code,
+        stock.name,
+        [(item.signal_date, item.close_price, item.signal) for item in signals],
+        [(event_date, prices[column]) for event_date, column in date_columns if column in prices],
+        weekday_open_prices(stock, date_columns),
+        backtest,
     )
     return StockAnalysis(code, str(stock.name), tuple(signals), tuple(trades))
 
@@ -177,16 +178,29 @@ def stock_analyses_from_report(
     report: pd.DataFrame,
     purpose: str,
     strict: bool = True,
+    backtest: BacktestConfig | None = None,
 ) -> list[StockAnalysis]:
-    """Analyze each stock of a flat report (Code/Name/Description + dates)."""
+    """Analyze each stock of a flat report (Code/Name/Description + dates).
+
+    Trades are filled per ``backtest`` (see
+    :func:`src.signal_report.effective_backtest`).
+    """
     date_columns, stocks = _report_to_stock_rows(report, purpose)
-    return [_analyze_stock(stock, date_columns, strict) for stock in stocks]
+    backtest = effective_backtest(
+        backtest, any(stock.open is not None for stock in stocks)
+    )
+    return [
+        _analyze_stock(stock, date_columns, strict, backtest) for stock in stocks
+    ]
 
 
 def load_stock_analyses(analyze_data_file: str | Path) -> list[StockAnalysis]:
-    """Analyze each stock of an analysis-result workbook."""
+    """Analyze each stock of an analysis-result workbook, filling trades
+    with the backtest settings saved in it."""
     report = pd.read_excel(analyze_data_file, sheet_name=SHEET_ANALYZE_RESULT)
-    return stock_analyses_from_report(report, "整理訊號")
+    return stock_analyses_from_report(
+        report, "整理訊號", backtest=read_backtest_config(analyze_data_file)
+    )
 
 
 def load_trade_history(analyze_data_file: str | Path) -> TradeHistory:
@@ -210,7 +224,7 @@ US_MARKET_DETAIL_COLUMNS = [
 ]
 TRADE_COLUMNS = [
     "股票代號", "股票名稱", "狀態", "首次進場日", "BUY 次數", "平均進場價",
-    "出場／標記日", "出場價", "持有交易日", "毛報酬(%)", "淨報酬(%)",
+    "出場／標記日", "出場價", "出場訊號日", "持有交易日", "毛報酬(%)", "淨報酬(%)",
 ]
 STOCK_PERFORMANCE_COLUMNS = [
     "股票代號", "股票名稱", "交易筆數", "已平倉筆數", "獲利筆數",
@@ -240,11 +254,7 @@ def build_report_sheets(
     trades: list[dict[str, object]] = []
     performance: list[dict[str, object]] = []
     for analysis in analyses:
-        exit_returns = {
-            trade.end_date: net_return_percent(trade)
-            for trade in analysis.trades
-            if trade.status == "已平倉"
-        }
+        exit_returns = exit_returns_by_signal_date(list(analysis.trades))
         for signal in analysis.signals:
             row: dict[str, object] = {
                 "股票代號": analysis.code,
@@ -280,6 +290,7 @@ def build_report_sheets(
                     "平均進場價": round(trade.entry_price, 4),
                     "出場／標記日": trade.end_date,
                     "出場價": trade.end_price,
+                    "出場訊號日": trade.exit_signal_date or None,
                     "持有交易日": trade.holding_sessions,
                     "毛報酬(%)": _percent(trade.return_percent),
                     "淨報酬(%)": _percent(net_return_percent(trade)),

@@ -76,7 +76,9 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         field.key
         for tracker_fields in TRACKER_PARAMETER_FIELDS.values()
         for field in tracker_fields
-    } | {field.key for field in TARGET_PRICE_FIELDS}
+    } | {field.key for field in TARGET_PRICE_FIELDS} | {
+        field.key for field in gui_module.BACKTEST_FIELDS
+    }
     assert MACDTracker in gui_module.TRACKERS
     assert VolumeChipOscillationTracker in gui_module.TRACKERS
     assert {
@@ -140,6 +142,8 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
     assert fields_by_action["analyze"] == {
         "date",
         "vip",
+        "backtest_fill",
+        "backtest_slippage_percent",
         "drawdown_refill_trigger_ratio",
         "bottom_rebound_rsi_limit",
         "bottom_rebound_vip_rsi_limit",

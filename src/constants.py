@@ -38,3 +38,13 @@ TARGET_PRICE_STRATEGIES = {
     "recent_high": "近期高點",
     "bollinger": "布林通道上緣",
 }
+SHEET_BACKTEST_SETTINGS = "回測設定"
+
+# How backtested trades are filled: ``value -> label``.
+FILL_NEXT_OPEN = "next_open"
+FILL_SIGNAL_CLOSE = "signal_close"
+FILL_PRICE_MODES = {
+    FILL_NEXT_OPEN: "隔日開盤價",
+    FILL_SIGNAL_CLOSE: "訊號當日收盤價",
+}
+MAX_SLIPPAGE_PERCENT = 10.0

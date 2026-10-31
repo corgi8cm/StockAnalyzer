@@ -12,6 +12,8 @@ import pandas as pd
 from src.constants import (
     API_KEY_FILENAME,
     DEFAULT_API_KEY_NAME,
+    FILL_PRICE_MODES,
+    MAX_SLIPPAGE_PERCENT,
     SHEET_BUY_SIGNALS,
     SHEET_SELL_SIGNALS,
     TARGET_PRICE_STRATEGIES,
@@ -205,6 +207,23 @@ def inactive_target_price_keys(raw_strategy: str) -> set[str]:
         if name != strategy
         for key in keys
     }
+BACKTEST_FIELDS = (
+    Field(
+        "backtest_fill",
+        "成交價",
+        "choice",
+        default=FILL_PRICE_MODES[_DEFAULT_CONFIG.backtest_fill],
+        choices=tuple(FILL_PRICE_MODES.items()),
+    ),
+    _config_field(
+        "backtest_slippage_percent",
+        "滑價（每邊 %）",
+        "decimal",
+        minimum=0.0,
+        maximum=MAX_SLIPPAGE_PERCENT,
+    ),
+)
+BACKTEST_PARAMETER_KEYS = tuple(field.key for field in BACKTEST_FIELDS)
 
 # Strategy parameters consumed while calculating indicators; every other
 # tracker parameter (plus the volume-average period) is used by analysis.
@@ -415,7 +434,11 @@ FORMS = (
                     *TARGET_PRICE_PARAMETER_KEYS,
                 ),
             ),
-            ("analyze", "分析", ("date", "vip", *ANALYSIS_PARAMETER_KEYS)),
+            (
+                "analyze",
+                "分析",
+                ("date", "vip", *ANALYSIS_PARAMETER_KEYS, *BACKTEST_PARAMETER_KEYS),
+            ),
         ),
     ),
 )
