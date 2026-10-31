@@ -18,6 +18,7 @@ import shioaji as sj
 from src.api import stock_contract
 from src.constants import SHEET_CLOSE_PRICES, STOCK_DATA_FILENAME_SUFFIX
 from src.data_processor import DateCalculator, normalize_stock_code
+from src.paths import data_dir
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +67,12 @@ class Retriever:
         api : sj.Shioaji
             Shioaji API instance.
         price_cache_path : Optional[Path]
-            Location for the persistent cache of first-seen daily close prices.
+            Location for the persistent cache of first-seen daily close prices
+            (default: in the working folder).
         """
         self.api = api
         self.price_cache_path = price_cache_path or (
-            Path(__file__).resolve().parent.parent / self.CLOSE_CACHE_FILENAME
+            data_dir() / self.CLOSE_CACHE_FILENAME
         )
 
     def get_stock(self, code: str) -> sj.Stock | None:

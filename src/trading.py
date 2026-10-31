@@ -14,11 +14,17 @@ import shioaji as sj
 
 from src.api import ApiManager, stock_contract
 from src.models import TradeSignal
+from src.paths import data_dir
 
 logger = logging.getLogger(__name__)
 
-# Append-only JSON Lines record of every order attempt and its outcome.
-ORDER_AUDIT_PATH = Path(__file__).resolve().parent.parent / "order_audit.jsonl"
+# Append-only JSON Lines record of every order attempt and its outcome,
+# kept in the working folder.
+ORDER_AUDIT_FILENAME = "order_audit.jsonl"
+
+
+def order_audit_path() -> Path:
+    return data_dir() / ORDER_AUDIT_FILENAME
 
 
 def _is_stock_account(account: sj.Account) -> bool:
@@ -203,12 +209,12 @@ def submit_stock_limit_order(
     """Submit one explicitly reviewed cash limit ROD order.
 
     The price must lie within the contract's daily limit-down/limit-up range.
-    Every attempt is appended to ``audit_path`` (default ``ORDER_AUDIT_PATH``)
+    Every attempt is appended to ``audit_path`` (default :func:`order_audit_path`)
     before it is sent, then its outcome: ``rejected`` (failed validation),
     ``failed`` (the broker call raised) or ``submitted``. An order is never
     sent if its ``requested`` record cannot be written.
     """
-    audit_path = audit_path or ORDER_AUDIT_PATH
+    audit_path = audit_path or order_audit_path()
     base_record: dict[str, object] = {
         **asdict(recommendation),
         "quantity": quantity,

@@ -19,6 +19,7 @@ from src.constants import (
     TARGET_PRICE_STRATEGIES,
 )
 from src.models import AnalysisConfig, TradeSignal
+from src.paths import app_dir
 from src.tracker import (
     BottomRebound,
     DrawdownRefill,
@@ -395,7 +396,7 @@ FORMS = (
         action="full_analysis",
         description=(
             "依序按下「下載」、「計算」、「分析」完成流程。各步驟會使用指定日期"
-            "對應的報表檔案，儲存在程式目前工作資料夾；下方設定依使用的步驟分區。"
+            "對應的報表檔案，儲存在視窗上方的工作資料夾；下方設定依使用的步驟分區。"
         ),
         button="下載",
         fields=(
@@ -421,7 +422,7 @@ FORMS = (
                 "API 憑證 YAML",
                 filetypes=(("YAML 檔案", "*.yaml *.yml"),),
                 default=str(
-                    Path(__file__).resolve().parent.parent / API_KEY_FILENAME
+                    app_dir() / API_KEY_FILENAME
                 ),
             ),
             Field(

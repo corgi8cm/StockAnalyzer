@@ -53,10 +53,11 @@ def _isolate_order_audit_log(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> Path:
-    """Keep tests from appending to the real order_audit.jsonl."""
-    path = tmp_path / "order_audit.jsonl"
-    monkeypatch.setattr("src.trading.ORDER_AUDIT_PATH", path)
-    return path
+    """Keep tests out of the real working folder (order audit log, price
+    cache) and settings file."""
+    monkeypatch.setenv("STOCK_ANALYZER_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("src.paths.settings_path", lambda: tmp_path / "settings.json")
+    return tmp_path / "order_audit.jsonl"
 
 
 @pytest.fixture(autouse=True)
