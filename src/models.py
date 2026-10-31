@@ -88,7 +88,7 @@ class AnalysisConfig:
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
     increase_rate_duration: int = 30
-    target_price_strategy: str = "atr"
+    target_price_strategy: str = "bollinger"
     target_price_atr_days: int = 14
     target_price_atr_multiple: float = 2.0
     target_price_high_days: int = 60

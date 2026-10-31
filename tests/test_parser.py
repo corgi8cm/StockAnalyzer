@@ -621,7 +621,12 @@ def test_target_price_analyzer_rejects_invalid_settings(
 @pytest.mark.parametrize(
     ("config", "settings", "description"),
     [
-        (AnalysisConfig(), ("atr", 14, 2.0), "ATR 倍數：收盤價 + 2 × 14 日 ATR"),
+        (
+            AnalysisConfig(target_price_strategy="atr"),
+            ("atr", 14, 2.0),
+            "ATR 倍數：收盤價 + 2 × 14 日 ATR",
+        ),
+        (AnalysisConfig(), ("bollinger", 20, 2.0), "布林通道上緣：20 日均價 + 2 倍標準差"),
         (
             AnalysisConfig(target_price_strategy="recent_high", target_price_high_days=30),
             ("recent_high", 30, 1.0),

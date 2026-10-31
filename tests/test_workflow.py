@@ -825,6 +825,8 @@ def test_run_calculate_wires_analyzers_and_report_builder(
         macd_signal_period=3,
         macd_history_days=90,
         volume_chip_ma_days=2,
+        # ATR needs high and low prices, so no target prices are added here.
+        target_price_strategy="atr",
     )
     workflow.run_calculate(
         30,
@@ -966,9 +968,14 @@ def _price_frame(offset: float) -> pd.DataFrame:
 @pytest.mark.parametrize(
     ("config", "high_low", "method"),
     [
-        (AnalysisConfig(), True, "ATR 倍數：收盤價 + 2 × 14 日 ATR"),
         (
-            AnalysisConfig(target_price_strategy="bollinger"),
+            AnalysisConfig(target_price_strategy="atr"),
+            True,
+            "ATR 倍數：收盤價 + 2 × 14 日 ATR",
+        ),
+        # The default strategy needs only closes.
+        (
+            AnalysisConfig(),
             False,
             "布林通道上緣：20 日均價 + 2 倍標準差",
         ),
@@ -1012,7 +1019,11 @@ def test_run_calculate_skips_target_prices_without_high_and_low(
     monkeypatch.chdir(tmp_path)
 
     workflow.run_calculate(
-        5, "2026-10-26", pd.DataFrame({"code": ["2330"]}), _price_frame(0)
+        5,
+        "2026-10-26",
+        pd.DataFrame({"code": ["2330"]}),
+        _price_frame(0),
+        config=AnalysisConfig(target_price_strategy="atr"),
     )
 
     sheets = pd.ExcelFile(tmp_path / "2026-10-26_calculate_report.xlsx").sheet_names
