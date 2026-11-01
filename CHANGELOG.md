@@ -2,7 +2,7 @@
 
 每個版本都有同名的 git tag（例如 `4.7.0`），指向該版本的 `chore: release` commit。4.3.0 以前的變更請見 git 歷史。
 
-## 未發布
+## 4.11.0 - 2026-11-01
 
 - HTML 圖表報告改名為「台股分析報告」（`{日期}_analysis_report.html`），在整體績效之後、各股票圖表之前加上「買賣建議」，列出全部買入與賣出建議，點選代號可跳到該股票圖表。
 - 每日報告 Email 只附上分析報告（不再附 `analyze_result.xlsx`，Actions 的 Artifacts 仍會保留）。
