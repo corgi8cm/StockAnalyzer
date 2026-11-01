@@ -54,7 +54,9 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
         self.app_version = app_version
         self.root = tk.Tk()
         self.root.title("Stock Analyzer｜台股分析工具")
-        self.root.geometry("1280x900")
+        # Taller when the screen allows, so the tabs keep room above the log.
+        height = min(1200, max(900, self.root.winfo_screenheight() - 120))
+        self.root.geometry(f"1280x{height}")
         self.root.minsize(1080, 760)
         self.root.protocol("WM_DELETE_WINDOW", self._close)
 
@@ -198,15 +200,21 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
         self._add_data_dir_row(container)
         self._add_us_market_banner(container)
 
-        self.notebook = ttk.Notebook(container)
-        self.notebook.pack(fill=tk.BOTH, expand=True)
+        # A draggable divider between the tabs and the log; the tabs take
+        # any height the window gains or loses.
+        panes = ttk.PanedWindow(container, orient=tk.VERTICAL)
+        panes.pack(fill=tk.BOTH, expand=True)
+        self.notebook = ttk.Notebook(panes)
+        panes.add(self.notebook, weight=1)
         for form in FORMS:
             self._add_form(form)
         self._add_history_tab()
         self._add_suggestion_tab()
         self._add_order_tab()
 
-        footer = ttk.Frame(container)
+        log_pane = ttk.Frame(panes)
+        panes.add(log_pane, weight=0)
+        footer = ttk.Frame(log_pane)
         footer.pack(fill=tk.X, pady=(16, 7))
         ttk.Label(footer, text="執行紀錄", font=("Segoe UI", 12, "bold")).pack(
             side=tk.LEFT
@@ -224,13 +232,13 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
         )
         self.progress_bar.pack(side=tk.RIGHT, padx=(12, 0))
         self.log_widget = scrolledtext.ScrolledText(
-            container,
+            log_pane,
             height=12,
             wrap=tk.WORD,
             state=tk.DISABLED,
             font=("Consolas", 10),
         )
-        self.log_widget.pack(fill=tk.BOTH, expand=False)
+        self.log_widget.pack(fill=tk.BOTH, expand=True)
 
     def _add_data_dir_row(self, parent: ttk.Frame) -> None:
         """The working folder for data, reports, logs and caches."""
