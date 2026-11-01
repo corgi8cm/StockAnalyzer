@@ -36,11 +36,17 @@ def test_run_analyze_writes_excel_and_signal_chart(
     )
 
     assert (tmp_path / "2026-10-13_analyze_result.xlsx").is_file()
-    chart = (tmp_path / "2026-10-13_signal_charts.html").read_text(
+    chart = (tmp_path / "2026-10-13_analysis_report.html").read_text(
         encoding="utf-8"
     )
     assert "2330 | TSMC" in chart
     assert "BUY" in chart
+    # One BUY without closed trades is not a suggestion; the section still
+    # comes before the stock charts.
+    assert "<title>台股分析報告</title>" in chart
+    assert "<h1>台股分析報告（2026-10-13）</h1>" in chart
+    assert "<h3>買入建議（0 檔）</h3>" in chart and "沒有買入建議" in chart
+    assert chart.index("<h2>買賣建議</h2>") < chart.index("2330 | TSMC")
 
 
 def test_run_analyze_aligns_input_rows_by_stock_code(
@@ -521,6 +527,7 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
     frame = pd.DataFrame([["2330", "TSMC", 50]], columns=columns)
     import datetime
 
+    from src.suggestions import TradeSuggestions
     from src.us_market import UsMarketHistory, UsMarketMove
 
     moves = [UsMarketMove("^GSPC", "S&P 500", datetime.date(2026, 10, 6), 101.0, 100.0)]
@@ -539,6 +546,7 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
         "target_price_method": None,
         "backtest": AnalysisConfig().backtest,
         "sector_flows": None,
+        "suggestions": TradeSuggestions(buys=[], sells=[]),
     }
 
 
@@ -602,7 +610,7 @@ def test_run_analyze_adds_target_prices_to_reports(
     assert details[["日期", "訊號", "收盤價", "目標價"]].to_dict("records") == [
         {"日期": "2026-10-13", "訊號": "BUY", "收盤價": 101, "目標價": 111.1}
     ]
-    chart = (tmp_path / "2026-10-13_signal_charts.html").read_text(encoding="utf-8")
+    chart = (tmp_path / "2026-10-13_analysis_report.html").read_text(encoding="utf-8")
     assert '<th class="num">目標價</th>' in chart
     assert "111.10（" in chart and "+10.00%" in chart
     assert "｜目標價 111.1（+10.0%）" in chart

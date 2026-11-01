@@ -122,7 +122,7 @@ def test_trading_day_runs_download_calculate_analyze_with_gui_defaults(
 
     assert result == DailyResult(
         D(2026, 10, 30), True,
-        Path("2026-10-30_analyze_result.xlsx"), Path("2026-10-30_signal_charts.html"),
+        Path("2026-10-30_analyze_result.xlsx"), Path("2026-10-30_analysis_report.html"),
     )
     assert workflow_calls == [
         ("download_data", {"from_list": "etf_200.xlsx", "date": "2026-10-30",
@@ -173,7 +173,7 @@ def _reports(tmp_path: Path, html: str = "<html>chart</html>", us_sheet: bool = 
                  {"指數": "費城半導體", "代號": "^SOX", "美股交易日": "2026-10-29",
                   "收盤": 11000.0, "漲跌": -200.0, "漲跌幅(%)": -1.79}]
             ).to_excel(writer, sheet_name="前一交易日美股", index=False)
-    chart = tmp_path / "2026-10-30_signal_charts.html"
+    chart = tmp_path / "2026-10-30_analysis_report.html"
     chart.write_text(html, encoding="utf-8")
     return DailyResult(D(2026, 10, 30), True, workbook, chart)
 
@@ -189,7 +189,7 @@ def _parse(message: email.message.EmailMessage) -> email.message.EmailMessage:
     return email.message_from_bytes(bytes(message), policy=policy.default)
 
 
-def test_report_email_has_summary_and_both_attachments(tmp_path: Path) -> None:
+def test_report_email_has_summary_and_only_the_html_report(tmp_path: Path) -> None:
     message = _parse(daily_report.build_report_email(_reports(tmp_path), SETTINGS, SUGGESTIONS))
 
     assert message["Subject"] == "台股每日分析 2026-10-30｜買入建議 1 檔、賣出建議 1 檔"
@@ -202,12 +202,10 @@ def test_report_email_has_summary_and_both_attachments(tmp_path: Path) -> None:
     assert "  4958 臻鼎-KY｜賣出 2026-10-12 收盤 581｜前段 7 次買入均價 482.79｜毛報酬 +20.34%" in body
     assert "zip" not in body
     attachments = {part.get_filename(): part for part in message.iter_attachments()}
-    assert set(attachments) == {"2026-10-30_analyze_result.xlsx", "2026-10-30_signal_charts.html"}
-    assert attachments["2026-10-30_signal_charts.html"].get_content_type() == "text/html"
-    assert attachments["2026-10-30_signal_charts.html"].get_content() == "<html>chart</html>"
-    assert attachments["2026-10-30_analyze_result.xlsx"].get_content() == (
-        tmp_path / "2026-10-30_analyze_result.xlsx"
-    ).read_bytes()
+    assert set(attachments) == {"2026-10-30_analysis_report.html"}
+    assert attachments["2026-10-30_analysis_report.html"].get_content_type() == "text/html"
+    assert attachments["2026-10-30_analysis_report.html"].get_content() == "<html>chart</html>"
+    assert "附件：2026-10-30_analysis_report.html" in body
 
 
 def test_report_email_zips_large_html(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,10 +217,10 @@ def test_report_email_zips_large_html(tmp_path: Path, monkeypatch: pytest.Monkey
     )
 
     attachments = {part.get_filename(): part for part in message.iter_attachments()}
-    archive = attachments["2026-10-30_signal_charts.zip"]
+    archive = attachments["2026-10-30_analysis_report.zip"]
     assert archive.get_content_type() == "application/zip"
     with zipfile.ZipFile(io.BytesIO(archive.get_content())) as zipped:
-        assert zipped.read("2026-10-30_signal_charts.html").decode("utf-8") == html
+        assert zipped.read("2026-10-30_analysis_report.html").decode("utf-8") == html
     assert "已壓縮成 zip" in message.get_body(preferencelist=("plain",)).get_content()
 
 
@@ -234,7 +232,7 @@ def test_report_email_lists_at_most_20_suggestions(tmp_path: Path) -> None:
     ).get_body(preferencelist=("plain",)).get_content()
 
     assert body.count("3017 奇鋐") == 20
-    assert "各列出前 20 檔" in body
+    assert "各列出前 20 檔；完整清單見附件報告的「買賣建議」" in body
     assert "賣出建議（0 檔" in body and "  （無）" in body
 
 

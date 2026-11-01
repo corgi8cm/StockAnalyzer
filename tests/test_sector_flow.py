@@ -302,7 +302,7 @@ def test_signal_report_and_workbook_include_the_flows(
 
     sheet = pd.read_excel(tmp_path / "2026-10-30_analyze_result.xlsx", sheet_name="產業資金流向")
     assert sheet["產業"].tolist() == ["半導體"]
-    chart = (tmp_path / "2026-10-30_signal_charts.html").read_text(encoding="utf-8")
+    chart = (tmp_path / "2026-10-30_analysis_report.html").read_text(encoding="utf-8")
     assert "<h2>產業資金流向</h2>" in chart
 
 

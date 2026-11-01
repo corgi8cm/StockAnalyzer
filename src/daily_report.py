@@ -37,10 +37,10 @@ import yaml
 
 from src import workflow
 from src.constants import (
+    ANALYSIS_REPORT_FILENAME_SUFFIX,
     ANALYZE_RESULT_FILENAME_SUFFIX,
     SHEET_CLOSE_PRICES,
     SHEET_US_MARKET,
-    SIGNAL_CHARTS_FILENAME_SUFFIX,
     STOCK_DATA_FILENAME_SUFFIX,
 )
 from src.data_processor import DateCalculator
@@ -57,13 +57,11 @@ logger = logging.getLogger(__name__)
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 GENERATED_API_KEY_NAME = "DailyReport"
-# Larger HTML reports are zipped so both attachments stay well under Gmail's
+# Larger HTML reports are zipped so the attachment stays well under Gmail's
 # 25 MB limit (base64 adds about a third).
 HTML_ZIP_THRESHOLD_BYTES = 8 * 1024 * 1024
-# Suggestions listed in the email body; the workbook has all of them.
+# Suggestions listed in the email body; the attached report has all of them.
 MAX_LISTED_SUGGESTIONS = 20
-
-XLSX_MIME = ("application", "vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @dataclass(frozen=True)
@@ -114,7 +112,7 @@ class DailyResult:
     report_date: datetime.date
     traded: bool
     analyze_result: Path | None = None
-    signal_charts: Path | None = None
+    report: Path | None = None
 
 
 def taipei_today(now: datetime.datetime | None = None) -> datetime.date:
@@ -193,7 +191,7 @@ def run_daily_analysis(
         report_date,
         traded=True,
         analyze_result=Path(f"{date_text}{ANALYZE_RESULT_FILENAME_SUFFIX}"),
-        signal_charts=Path(f"{date_text}{SIGNAL_CHARTS_FILENAME_SUFFIX}"),
+        report=Path(f"{date_text}{ANALYSIS_REPORT_FILENAME_SUFFIX}"),
     )
 
 
@@ -246,23 +244,21 @@ def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
     ] or ["  （無）"]
     if max(len(suggestions.buys), len(suggestions.sells)) > MAX_LISTED_SUGGESTIONS:
         lines.append(
-            f"（各列出前 {MAX_LISTED_SUGGESTIONS} 檔；完整清單可在 GUI 的「買賣建議」頁面"
-            "載入附件的 analyze_result.xlsx 查看）"
+            f"（各列出前 {MAX_LISTED_SUGGESTIONS} 檔；完整清單見附件報告的「買賣建議」）"
         )
     return lines
 
 
 def _attachment(path: Path) -> tuple[bytes, str, str, str]:
-    """``(data, maintype, subtype, filename)``; large HTML is zipped."""
+    """``(data, maintype, subtype, filename)`` of the HTML report; a large one
+    is zipped."""
     data = path.read_bytes()
-    if path.suffix == ".html":
-        if len(data) <= HTML_ZIP_THRESHOLD_BYTES:
-            return data, "text", "html", path.name
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr(path.name, data)
-        return buffer.getvalue(), "application", "zip", f"{path.stem}.zip"
-    return data, *XLSX_MIME, path.name
+    if len(data) <= HTML_ZIP_THRESHOLD_BYTES:
+        return data, "text", "html", path.name
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(path.name, data)
+    return buffer.getvalue(), "application", "zip", f"{path.stem}.zip"
 
 
 def build_report_email(
@@ -283,9 +279,9 @@ def build_report_email(
         )
         return message
 
-    assert result.analyze_result is not None and result.signal_charts is not None
+    assert result.analyze_result is not None and result.report is not None
     suggestions = suggestions or build_trade_suggestions(result.analyze_result)
-    attachments = [_attachment(result.analyze_result), _attachment(result.signal_charts)]
+    data, maintype, subtype, filename = _attachment(result.report)
     message["Subject"] = (
         f"台股每日分析 {date_text}｜買入建議 {len(suggestions.buys)} 檔、"
         f"賣出建議 {len(suggestions.sells)} 檔"
@@ -298,13 +294,12 @@ def build_report_email(
         "",
         *_suggestion_lines(suggestions),
         "",
-        "附件：" + "、".join(filename for *_, filename in attachments),
+        f"附件：{filename}（用瀏覽器開啟，含產業資金流向、整體績效、買賣建議與各股圖表）",
     ]
-    if any(filename.endswith(".zip") for *_, filename in attachments):
-        body.append("（HTML 圖表檔案較大，已壓縮成 zip，解壓縮後即可用瀏覽器開啟。）")
+    if subtype == "zip":
+        body.append("（報告檔案較大，已壓縮成 zip，解壓縮後即可用瀏覽器開啟。）")
     message.set_content("\n".join(body) + "\n")
-    for data, maintype, subtype, filename in attachments:
-        message.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
+    message.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
     return message
 
 

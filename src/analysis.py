@@ -16,11 +16,11 @@ from src.backtest import (
     backtest_settings_sheet,
 )
 from src.constants import (
+    ANALYSIS_REPORT_FILENAME_SUFFIX,
     ANALYZE_RESULT_FILENAME_SUFFIX,
     SHEET_ANALYZE_RESULT,
     SHEET_BACKTEST_SETTINGS,
     SHEET_SECTOR_FLOW,
-    SIGNAL_CHARTS_FILENAME_SUFFIX,
     TARGET_PRICE_STRATEGIES,
 )
 from src.data_processor import normalize_stock_code
@@ -29,6 +29,7 @@ from src.sector_flow import SectorFlowReport, sector_flow_sheet
 from src.signal_report import (
     generate_signal_html_report,
 )
+from src.suggestions import build_trade_suggestions
 from src.tracker import (
     BottomRebound,
     DailyBar,
@@ -621,14 +622,16 @@ def run_analyze(
             )
 
     logger.info(f"Saved technical analysis report to {filename}")
-    chart_filename = f"{date_obj}{SIGNAL_CHARTS_FILENAME_SUFFIX}"
+    report_filename = f"{date_obj}{ANALYSIS_REPORT_FILENAME_SUFFIX}"
     generate_signal_html_report(
         df_analyze_result,
-        chart_filename,
+        report_filename,
         us_market_moves=us_market_moves,
         us_market_history=us_market_history,
         target_price_method=target_price_method,
         backtest=backtest,
         sector_flows=sector_flows,
+        # Read back from the workbook, like the GUI and the daily email.
+        suggestions=build_trade_suggestions(filename),
     )
-    logger.info("Saved buy/sell signal charts to %s", chart_filename)
+    logger.info("Saved the analysis report to %s", report_filename)
