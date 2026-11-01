@@ -225,7 +225,7 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
         self.progress_bar.pack(side=tk.RIGHT, padx=(12, 0))
         self.log_widget = scrolledtext.ScrolledText(
             container,
-            height=9,
+            height=12,
             wrap=tk.WORD,
             state=tk.DISABLED,
             font=("Consolas", 10),
