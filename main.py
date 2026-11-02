@@ -13,7 +13,7 @@ from pathlib import Path
 from src import workflow
 from src.paths import enter_data_dir, resource_path
 
-APP_VERSION = "4.12.0"
+APP_VERSION = "4.12.1"
 
 
 def configure_logging(config_path: Path | None = None) -> None:
