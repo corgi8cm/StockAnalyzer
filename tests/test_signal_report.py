@@ -1089,8 +1089,10 @@ def test_generate_signal_html_report_lists_suggestions_before_the_charts(
         for text in ("<h2>整體績效</h2>", "<h2>買賣建議</h2>", "2330 | TSMC", "2317 | Hon Hai")
     ]
     assert positions == sorted(positions)
-    assert "<h3>買入建議（1 檔）</h3>" in content
-    assert "<h3>賣出建議（1 檔）</h3>" in content
+    assert "<summary>買入建議（1 檔）</summary>" in content
+    assert "<summary>賣出建議（1 檔）</summary>" in content
+    # Both lists start open and can be folded away.
+    assert content.count('<details class="group" open>') == 2
     # Each suggested code links to its stock's chart section.
     assert '<a href="#stock-2317">2317</a></td><td>Hon Hai</td>' in content
     assert '<section id="stock-2317"><h2>2317 | Hon Hai</h2>' in content
@@ -1117,6 +1119,6 @@ def test_generate_signal_html_report_without_suggestions_omits_the_section(
 def test_suggestion_overview_html_notes_empty_lists() -> None:
     section = signal_report.suggestion_overview_html(TradeSuggestions([], []))
 
-    assert "<h3>買入建議（0 檔）</h3>" in section and "沒有買入建議。" in section
-    assert "<h3>賣出建議（0 檔）</h3>" in section and "沒有賣出建議。" in section
+    assert "<summary>買入建議（0 檔）</summary>" in section and "沒有買入建議。" in section
+    assert "<summary>賣出建議（0 檔）</summary>" in section and "沒有賣出建議。" in section
     assert "<table" not in section
