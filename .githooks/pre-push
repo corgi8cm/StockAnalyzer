@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs CI's checks before a push so a failing master or develop is caught
+# here instead of on GitHub. Enable once per clone with:
+#   git config core.hooksPath .githooks
+# Skip in an emergency with: git push --no-verify
+set -e
+
+# The project's virtual environment, wherever it lives.
+for candidate in ../venv/Scripts/python.exe ../venv/bin/python \
+    .venv/Scripts/python.exe .venv/bin/python; do
+    if [ -x "$candidate" ]; then
+        PYTHON=$candidate
+        break
+    fi
+done
+PYTHON=${PYTHON:-python}
+
+echo "pre-push: lint, type check and tests with $PYTHON"
+"$PYTHON" -m ruff check .
+"$PYTHON" -m mypy
+"$PYTHON" -m pytest -q

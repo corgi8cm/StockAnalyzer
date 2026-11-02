@@ -106,6 +106,11 @@ python -m pytest --cov=src --cov=main
 ```
 GitHub Actions（`.github/workflows/ci.yml`）會在 push 與 pull request 時於 Windows、Python 3.10／3.13 執行相同檢查。
 
+建議每個 clone 啟用一次 `.githooks/pre-push`：每次 `git push` 前會先在本機跑同樣的 lint、型別檢查與測試，任何一項失敗就不會推送，避免 GitHub 上的 CI 失敗沒被注意到（緊急時可用 `git push --no-verify` 略過）：
+```bash
+git config core.hooksPath .githooks
+```
+
 **發布新版本**：把 `CHANGELOG.md`「未發布」的內容移到新版本標題下（`## X.Y.Z - YYYY-MM-DD`），更新 `main.py` 的 `APP_VERSION` 與 `pyproject.toml` 的 `version`（測試會檢查三者一致），commit 為 `chore: release X.Y.Z`，再於該 commit 建立同名的 annotated tag（`git tag -a X.Y.Z -m "..."`）。
 
 ### 每日自動報告（GitHub Actions）
