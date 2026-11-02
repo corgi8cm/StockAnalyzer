@@ -833,3 +833,19 @@ def test_daily_quotes_continue_when_usage_is_unavailable(
 
     assert retriever.get_daily_kbars_map(["2330"], datetime.date(2024, 6, 28), 19) is not None
     assert len(requests) == 20
+
+
+def test_current_time_is_taiwan_time_on_a_utc_machine(monkeypatch: pytest.MonkeyPatch) -> None:
+    # 09:10 UTC on a GitHub runner is 17:10 in Taiwan, after the session closed.
+    utc_now = datetime.datetime(2026, 11, 2, 9, 10, tzinfo=datetime.timezone.utc)
+
+    class FakeDatetime(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return utc_now.astimezone(tz)
+
+    monkeypatch.setattr("src.retriever.datetime", SimpleNamespace(datetime=FakeDatetime))
+    retriever = make_retriever()
+
+    assert retriever._current_time() == datetime.datetime(2026, 11, 2, 17, 10)
+    assert retriever._is_final_session("20261102")

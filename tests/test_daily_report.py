@@ -414,13 +414,13 @@ def test_main_dry_run_saves_eml_without_smtp(
 
 # --- GitHub Actions workflow ------------------------------------------------------
 
-def test_daily_workflow_runs_weekdays_at_1700_taipei_with_required_secrets() -> None:
+def test_daily_workflow_runs_weekdays_at_1717_taipei_with_required_secrets() -> None:
     workflow = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "daily-report.yml").read_text(encoding="utf-8")
     )
     triggers = workflow.get("on", workflow.get(True))
 
-    assert triggers["schedule"] == [{"cron": "0 9 * * 1-5"}]
+    assert triggers["schedule"] == [{"cron": "17 9 * * 1-5"}]
     assert "workflow_dispatch" in triggers
     steps = workflow["jobs"]["report"]["steps"]
     run_step = next(step for step in steps if "src.daily_report" in step.get("run", ""))
