@@ -61,6 +61,15 @@ def _isolate_order_audit_log(
 
 
 @pytest.fixture(autouse=True)
+def recorded_suggestions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, ...]]:
+    """Capture the analyze step's suggestion recording: many tests stub
+    run_analyze, which then returns no suggestions to record."""
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr("src.workflow.record_suggestions", lambda *args: calls.append(args))
+    return calls
+
+
+@pytest.fixture(autouse=True)
 def _block_us_market_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail US-market requests fast; tests that need data inject a fake getter."""
 

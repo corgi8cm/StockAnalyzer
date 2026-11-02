@@ -11,6 +11,11 @@ secrets come from environment variables so they never live in the repository:
 
 On a weekday without that day's quotes (a market holiday) a short notice is
 sent instead of the reports. Any failure sends an error email and exits 1.
+
+GitHub sometimes delays or drops scheduled runs, so the workflow also runs
+later as a catch-up. Every emailed report (or holiday notice) is recorded in
+the price cache, and ``--skip-if-sent`` makes those catch-up runs exit quietly
+once the day's email went out.
 """
 
 from __future__ import annotations
@@ -22,20 +27,22 @@ import logging
 import os
 import re
 import smtplib
+import sqlite3
 import sys
 import tempfile
 import traceback
 import zipfile
 from collections.abc import Mapping, Sequence
+from contextlib import closing
 from dataclasses import dataclass
 from email.message import EmailMessage
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yaml
 
 from src import workflow
+from src.clock import taipei_now, taipei_today
 from src.constants import (
     ANALYSIS_REPORT_FILENAME_SUFFIX,
     ANALYZE_RESULT_FILENAME_SUFFIX,
@@ -45,6 +52,7 @@ from src.constants import (
 )
 from src.data_processor import DateCalculator
 from src.gui_forms import DEFAULT_ENABLED_TRACKERS, FORMS
+from src.retriever import default_price_cache_path
 from src.suggestions import (
     BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
@@ -55,13 +63,13 @@ from src.suggestions import (
 
 logger = logging.getLogger(__name__)
 
-TAIPEI = ZoneInfo("Asia/Taipei")
 GENERATED_API_KEY_NAME = "DailyReport"
 # Larger HTML reports are zipped so the attachment stays well under Gmail's
 # 25 MB limit (base64 adds about a third).
 HTML_ZIP_THRESHOLD_BYTES = 8 * 1024 * 1024
 # Suggestions listed in the email body; the attached report has all of them.
 MAX_LISTED_SUGGESTIONS = 20
+CATCH_UP_NOTE = "（今天的主要排程沒有執行，這封由稍晚的補跑排程寄出。）"
 
 
 @dataclass(frozen=True)
@@ -115,11 +123,6 @@ class DailyResult:
     report: Path | None = None
 
 
-def taipei_today(now: datetime.datetime | None = None) -> datetime.date:
-    """Today's date in Taiwan, whatever the machine's time zone."""
-    return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(TAIPEI).date()
-
-
 def form_default(key: str) -> str:
     """The GUI's default for a form field, so the daily run matches the GUI."""
     for form in FORMS:
@@ -147,6 +150,37 @@ def write_api_key_file(env: Mapping[str, str], directory: Path) -> Path:
         encoding="utf-8",
     )
     return path
+
+
+def _report_log(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS daily_report_log "
+        "(report_date TEXT PRIMARY KEY, sent_at TEXT NOT NULL)"
+    )
+
+
+def report_already_sent(cache_path: Path, report_date: datetime.date) -> bool:
+    """Whether the email for ``report_date`` was sent by an earlier run."""
+    if not cache_path.is_file():
+        return False
+    with closing(sqlite3.connect(cache_path)) as connection:
+        _report_log(connection)
+        row = connection.execute(
+            "SELECT 1 FROM daily_report_log WHERE report_date = ?",
+            (report_date.isoformat(),),
+        ).fetchone()
+    return row is not None
+
+
+def record_report_sent(
+    cache_path: Path, report_date: datetime.date, sent_at: datetime.datetime
+) -> None:
+    with closing(sqlite3.connect(cache_path)) as connection, connection:
+        _report_log(connection)
+        connection.execute(
+            "INSERT OR REPLACE INTO daily_report_log (report_date, sent_at) VALUES (?, ?)",
+            (report_date.isoformat(), sent_at.isoformat(timespec="seconds")),
+        )
 
 
 def has_session(stock_data: Path, report_date: datetime.date) -> bool:
@@ -265,8 +299,13 @@ def build_report_email(
     result: DailyResult,
     settings: MailSettings,
     suggestions: TradeSuggestions | None = None,
+    note: str | None = None,
 ) -> EmailMessage:
-    """The daily email: reports with a summary, or a holiday notice."""
+    """The daily email: reports with a summary, or a holiday notice.
+
+    ``note`` opens the body, e.g. :data:`CATCH_UP_NOTE`.
+    """
+    opening = "" if note is None else f"{note}\n\n"
     date_text = result.report_date.isoformat()
     message = EmailMessage()
     message["From"] = settings.username
@@ -274,7 +313,7 @@ def build_report_email(
     if not result.traded:
         message["Subject"] = f"台股每日分析 {date_text}｜今日無交易資料"
         message.set_content(
-            f"{date_text} 沒有取得台股當日交易資料（可能是休市日），因此未產生分析報告。\n"
+            f"{opening}{date_text} 沒有取得台股當日交易資料（可能是休市日），因此未產生分析報告。\n"
             "排程仍正常運作，下一個交易日會照常寄出報告。\n"
         )
         return message
@@ -298,7 +337,7 @@ def build_report_email(
     ]
     if subtype == "zip":
         body.append("（報告檔案較大，已壓縮成 zip，解壓縮後即可用瀏覽器開啟。）")
-    message.set_content("\n".join(body) + "\n")
+    message.set_content(opening + "\n".join(body) + "\n")
     message.add_attachment(data, maintype=maintype, subtype=subtype, filename=filename)
     return message
 
@@ -355,6 +394,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
                         help="Reuse an existing {date}_stock_data.xlsx.")
     parser.add_argument("--dry-run", action="store_true",
                         help="Save the email as an .eml file instead of sending it.")
+    parser.add_argument("--skip-if-sent", action="store_true",
+                        help="Exit without running when this date's email was already sent.")
+    parser.add_argument("--catch-up", action="store_true",
+                        help="Say in the email that the main schedule did not run.")
     return parser.parse_args(argv)
 
 
@@ -363,6 +406,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     args = parse_args(argv)
     report_date = args.date or taipei_today()
     settings = None if args.dry_run else MailSettings.from_env(env)
+    cache_path = default_price_cache_path()
+    if args.skip_if_sent and report_already_sent(cache_path, report_date):
+        logger.info("%s 的報告已經寄出，略過這次執行", report_date)
+        return 0
 
     try:
         with tempfile.TemporaryDirectory() as secrets_dir:
@@ -377,8 +424,16 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
                 report_date, args.stock_list, api_key, api_key_name, args.skip_download
             )
         _deliver(
-            build_report_email(result, settings or _dry_run_settings()), settings, report_date
+            build_report_email(
+                result,
+                settings or _dry_run_settings(),
+                note=CATCH_UP_NOTE if args.catch_up else None,
+            ),
+            settings,
+            report_date,
         )
+        if settings is not None:
+            record_report_sent(cache_path, report_date, taipei_now())
     except Exception as error:
         logger.exception("Daily report failed for %s", report_date)
         try:

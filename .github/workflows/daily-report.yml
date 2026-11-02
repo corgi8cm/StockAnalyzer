@@ -5,6 +5,10 @@ on:
     # 09:17 UTC = 17:17 Asia/Taipei, Monday to Friday. Off the hour because
     # GitHub delays or drops scheduled runs when many start at :00.
     - cron: "17 9 * * 1-5"
+    # Catch-ups at 19:17 and 21:17 for when GitHub skips the run above; they
+    # exit at once if that day's email was already sent.
+    - cron: "17 11 * * 1-5"
+    - cron: "17 13 * * 1-5"
   workflow_dispatch:
     inputs:
       date:
@@ -46,7 +50,13 @@ jobs:
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
           REPORT_DATE: ${{ inputs.date }}
-        run: python -m src.daily_report --stock-list etf_200.xlsx ${REPORT_DATE:+--date "$REPORT_DATE"}
+          # The cron that started this run; empty for a manual run.
+          SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          args=(--stock-list etf_200.xlsx ${REPORT_DATE:+--date "$REPORT_DATE"})
+          if [ -n "$SCHEDULE" ]; then args+=(--skip-if-sent); fi
+          if [ -n "$SCHEDULE" ] && [ "$SCHEDULE" != "17 9 * * 1-5" ]; then args+=(--catch-up); fi
+          python -m src.daily_report "${args[@]}"
       - name: Save price cache
         if: always()
         uses: actions/cache/save@v4

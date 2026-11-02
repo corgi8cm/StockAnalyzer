@@ -19,6 +19,7 @@ from src.analysis import (
     validate_analysis_config,
 )
 from src.api import ApiManager
+from src.clock import taipei_today
 from src.constants import (
     CALCULATION_REPORT_FILENAME_SUFFIX,
     FILL_NEXT_OPEN,
@@ -64,6 +65,7 @@ from src.sector_flow import load_sector_flows, update_stock_industries
 from src.signal_report import (
     summarize_analyze_signals,
 )
+from src.suggestion_history import load_suggestion_tracking, record_suggestions
 from src.suggestions import build_trade_suggestions
 from src.tracker import BottomRebound, MACDTracker, VolumeChipOscillationTracker
 from src.trade_report import load_trade_history
@@ -554,9 +556,12 @@ def _analyze(
     )
     us_market_moves = us_market_history.moves_before(report_date)
     logger.info("前一交易日%s", headline(us_market_moves))
-    sector_flows = load_sector_flows(default_price_cache_path(), report_date)
+    price_cache = default_price_cache_path()
+    sector_flows = load_sector_flows(price_cache, report_date)
+    # Earlier days' suggestions only; this run's are recorded below.
+    suggestion_tracking = load_suggestion_tracking(price_cache, report_date)
 
-    run_analyze(
+    suggestions = run_analyze(
         date,
         long_rsi,
         short_bias,
@@ -568,16 +573,18 @@ def _analyze(
         us_market_history=us_market_history,
         target_price_method=target_price_method,
         sector_flows=sector_flows,
+        suggestion_tracking=suggestion_tracking,
         **optional_data,
     )
+    record_suggestions(price_cache, report_date, suggestions)
 
 
 def us_market(taiwan_date: str | None = None) -> list[UsMarketMove]:
-    """Previous-US-session index moves for ``taiwan_date`` (default today)."""
+    """Previous-US-session index moves for ``taiwan_date`` (default today in Taiwan)."""
     target = (
         datetime.datetime.strptime(taiwan_date, "%Y-%m-%d").date()
         if taiwan_date
-        else datetime.date.today()
+        else taipei_today()
     )
     return fetch_us_market_moves(target)
 
