@@ -54,6 +54,7 @@ from src.us_market import (
 
 if TYPE_CHECKING:
     # src.suggestions imports this module through src.trade_report.
+    from src.suggestion_history import SuggestionTracking
     from src.suggestions import TradeSuggestions
 
 logger = logging.getLogger(__name__)
@@ -70,12 +71,14 @@ def generate_signal_html_report(
     backtest: BacktestConfig | None = None,
     sector_flows: Sequence[SectorFlowReport] | None = None,
     suggestions: "TradeSuggestions | None" = None,
+    suggestion_tracking: "SuggestionTracking | None" = None,
 ) -> Path:
     """Write a dependency-free HTML report with close-price signal markers.
 
     ``sector_flows`` adds the industry fund-flow bubble chart, one tab per
     period, below the US-market section. ``suggestions`` adds the buy and
-    sell suggestions, linked to their stocks' charts, before the charts.
+    sell suggestions, linked to their stocks' charts, before the charts, and
+    ``suggestion_tracking`` how earlier days' suggestions turned out.
 
     Every signal shows its date's target price when the results have Target
     Price rows; ``target_price_method`` describes how they were calculated.
@@ -288,6 +291,7 @@ def generate_signal_html_report(
     content = _us_market_html(us_market_moves) + sector_flow_html(sector_flows) + (
         _overall_performance_html(all_trades, backtest)
         + ("" if suggestions is None else suggestion_overview_html(suggestions))
+        + ("" if suggestion_tracking is None else suggestion_tracking_html(suggestion_tracking))
         + "".join(pages)
         if pages
         else "<p>此分析結果沒有買入或賣出訊號。</p>"
@@ -413,6 +417,76 @@ def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
         f'<details class="group" open><summary>賣出建議（{len(suggestions.sells)} 檔）</summary>'
         f'<p class="summary">最近連續賣出且毛報酬 &gt; '
         f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。</p>{sells}</details></section>"
+    )
+
+
+def suggestion_tracking_html(tracking: "SuggestionTracking") -> str:
+    """How earlier days' suggestions moved: totals per horizon, then by day."""
+    from src.suggestion_history import BUY
+
+    intro = (
+        '<section id="suggestion-tracking"><h2>過去建議追蹤</h2>'
+        '<p class="summary">以建議當天的收盤價為起點，看之後幾個交易日的漲跌：'
+        "買入建議上漲、賣出建議下跌算判斷正確；同一檔股票連續多天被建議會各算一次。</p>"
+    )
+    if not tracking.recorded_days:
+        return (
+            f"{intro}<p class=\"summary\">從這次分析開始記錄每天的買賣建議，"
+            "累積幾個交易日後會在這裡顯示結果。</p></section>"
+        )
+
+    def percent(value: float | None) -> str:
+        return '<td class="num">—</td>' if value is None else (
+            f'<td class="num">{_percent_html(value)}</td>'
+        )
+
+    def share(part: int, whole: int) -> str:
+        if not whole:
+            return '<td class="num">—</td>'
+        return f'<td class="num">{part / whole * 100:.1f}%（{part}/{whole}）</td>'
+
+    totals = "".join(
+        f"<tr><td>{'買入' if stats.side == BUY else '賣出'}</td>"
+        f'<td class="num">{stats.sessions} 日</td>'
+        f'<td class="num">{stats.samples}</td>'
+        f"{percent(stats.average_return)}{share(stats.favorable, stats.samples)}"
+        # Only buys have target prices.
+        + (share(stats.target_hits, stats.target_samples) if stats.side == BUY else percent(None))
+        + "</tr>"
+        for stats in tracking.horizons
+    )
+    horizons = sorted({stats.sessions for stats in tracking.horizons})
+
+    def day_heads(side: str) -> str:
+        return "".join(f'<th class="num">{side} {h} 日後</th>' for h in horizons)
+
+    day_rows = "".join(
+        f"<tr><td>{day.report_date.isoformat()}</td>"
+        f'<td class="num">{day.buys}</td>'
+        + "".join(percent(day.buy_returns.get(h)) for h in horizons)
+        + f'<td class="num">{day.sells}</td>'
+        + "".join(percent(day.sell_returns.get(h)) for h in horizons)
+        + "</tr>"
+        for day in tracking.days
+    )
+    pending = (
+        ""
+        if any(stats.samples for stats in tracking.horizons)
+        else f'<p class="summary">已記錄 {tracking.recorded_days} 天的建議，'
+        "還沒有一天累積到足夠的後續交易日。</p>"
+    )
+    return (
+        f"{intro}{pending}"
+        '<div class="scroll"><table class="signals"><thead><tr><th>建議</th>'
+        '<th class="num">期間</th><th class="num">樣本數</th><th class="num">平均報酬</th>'
+        '<th class="num">判斷正確</th><th class="num">達到目標價</th></tr></thead>'
+        f"<tbody>{totals}</tbody></table></div>"
+        f"<details><summary>各日建議的平均報酬（最近 {len(tracking.days)} 天，"
+        f"共記錄 {tracking.recorded_days} 天）</summary>"
+        '<div class="scroll"><table class="signals"><thead><tr><th>建議日</th>'
+        f'<th class="num">買入檔數</th>{day_heads("買入")}'
+        f'<th class="num">賣出檔數</th>{day_heads("賣出")}'
+        f"</tr></thead><tbody>{day_rows}</tbody></table></div></details></section>"
     )
 
 

@@ -547,6 +547,7 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
         "backtest": AnalysisConfig().backtest,
         "sector_flows": None,
         "suggestions": TradeSuggestions(buys=[], sells=[]),
+        "suggestion_tracking": None,
     }
 
 

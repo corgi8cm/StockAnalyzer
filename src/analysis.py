@@ -29,7 +29,8 @@ from src.sector_flow import SectorFlowReport, sector_flow_sheet
 from src.signal_report import (
     generate_signal_html_report,
 )
-from src.suggestions import build_trade_suggestions
+from src.suggestion_history import SuggestionTracking
+from src.suggestions import TradeSuggestions, build_trade_suggestions
 from src.tracker import (
     BottomRebound,
     DailyBar,
@@ -402,15 +403,18 @@ def run_analyze(
     df_target_prices: pd.DataFrame | None = None,
     target_price_method: str | None = None,
     sector_flows: Sequence[SectorFlowReport] | None = None,
-) -> None:
-    """Evaluate selected trackers and write analysis and signal reports.
+    suggestion_tracking: SuggestionTracking | None = None,
+) -> TradeSuggestions:
+    """Evaluate selected trackers, write analysis and signal reports, and
+    return the trade suggestions shown in the report.
 
     ``us_market_moves`` is shown at the top of the HTML signal report and
     ``us_market_history`` next to every signal (see
     :func:`generate_signal_html_report`). ``df_target_prices`` adds a
     Target Price row after each stock's Close (and Open) row, and
     ``target_price_method`` describes how it was calculated. ``sector_flows``
-    adds the industry fund-flow chart and sheet.
+    adds the industry fund-flow chart and sheet, and ``suggestion_tracking``
+    how earlier suggestions turned out.
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     config = config or AnalysisConfig()
@@ -623,6 +627,8 @@ def run_analyze(
 
     logger.info(f"Saved technical analysis report to {filename}")
     report_filename = f"{date_obj}{ANALYSIS_REPORT_FILENAME_SUFFIX}"
+    # Read back from the workbook, like the GUI and the daily email.
+    suggestions = build_trade_suggestions(filename)
     generate_signal_html_report(
         df_analyze_result,
         report_filename,
@@ -631,7 +637,8 @@ def run_analyze(
         target_price_method=target_price_method,
         backtest=backtest,
         sector_flows=sector_flows,
-        # Read back from the workbook, like the GUI and the daily email.
-        suggestions=build_trade_suggestions(filename),
+        suggestions=suggestions,
+        suggestion_tracking=suggestion_tracking,
     )
     logger.info("Saved the analysis report to %s", report_filename)
+    return suggestions

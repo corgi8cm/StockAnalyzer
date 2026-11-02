@@ -7,6 +7,7 @@ import pytest
 from src import backtest as backtest_module
 from src import signal_report
 from src.models import TradeSignal, TradeSummary
+from src.suggestion_history import SuggestionTracking
 from src.suggestions import BuySuggestion, SellSuggestion, TradeSuggestions
 
 
@@ -1122,3 +1123,82 @@ def test_suggestion_overview_html_notes_empty_lists() -> None:
     assert "<summary>買入建議（0 檔）</summary>" in section and "沒有買入建議。" in section
     assert "<summary>賣出建議（0 檔）</summary>" in section and "沒有賣出建議。" in section
     assert "<table" not in section
+
+
+def _tracking(days: int = 1, samples: int = 4) -> SuggestionTracking:
+    from src.suggestion_history import DayOutcome, HorizonStats
+
+    return SuggestionTracking(
+        horizons=[
+            HorizonStats("buy", 5, samples, 2.5 if samples else None, 3 if samples else 0, 4, 1),
+            HorizonStats("buy", 20, 0, None, 0),
+            HorizonStats("sell", 5, 2 if samples else 0, -4.0 if samples else None, 1),
+            HorizonStats("sell", 20, 0, None, 0),
+        ],
+        days=[
+            DayOutcome(datetime.date(2026, 11, 2), 4, 2, {5: 2.5 if samples else None, 20: None},
+                       {5: -4.0 if samples else None, 20: None})
+        ] * days,
+        recorded_days=days,
+    )
+
+
+def test_suggestion_tracking_html_shows_totals_and_days() -> None:
+    section = signal_report.suggestion_tracking_html(_tracking())
+
+    assert section.startswith('<section id="suggestion-tracking"><h2>過去建議追蹤</h2>')
+    assert (
+        '<tr><td>買入</td><td class="num">5 日</td><td class="num">4</td>'
+        '<td class="num"><span class="gain">+2.50%</span></td>'
+        '<td class="num">75.0%（3/4）</td><td class="num">25.0%（1/4）</td></tr>'
+    ) in section
+    # Sells have no target price; horizons not reached yet show a dash.
+    assert (
+        '<tr><td>賣出</td><td class="num">5 日</td><td class="num">2</td>'
+        '<td class="num"><span class="loss">-4.00%</span></td>'
+        '<td class="num">50.0%（1/2）</td><td class="num">—</td></tr>'
+    ) in section
+    assert '<tr><td>買入</td><td class="num">20 日</td><td class="num">0</td>' in section
+    assert "各日建議的平均報酬（最近 1 天，共記錄 1 天）" in section
+    assert '<th class="num">買入 5 日後</th><th class="num">買入 20 日後</th>' in section
+    assert (
+        '<tr><td>2026-11-02</td><td class="num">4</td>'
+        '<td class="num"><span class="gain">+2.50%</span></td><td class="num">—</td>'
+        '<td class="num">2</td>'
+    ) in section
+
+
+def test_suggestion_tracking_html_before_any_record() -> None:
+    from src.suggestion_history import SuggestionTracking
+
+    section = signal_report.suggestion_tracking_html(SuggestionTracking([], [], 0))
+
+    assert "從這次分析開始記錄每天的買賣建議" in section
+    assert "<table" not in section
+
+
+def test_suggestion_tracking_html_while_no_day_has_enough_sessions() -> None:
+    section = signal_report.suggestion_tracking_html(_tracking(days=3, samples=0))
+
+    assert "已記錄 3 天的建議，還沒有一天累積到足夠的後續交易日。" in section
+
+
+def test_generate_signal_html_report_puts_tracking_after_suggestions(tmp_path: Path) -> None:
+    content = signal_report.generate_signal_html_report(
+        _two_stock_results(), tmp_path / "report.html",
+        suggestions=TradeSuggestions([], []), suggestion_tracking=_tracking(),
+    ).read_text(encoding="utf-8")
+
+    positions = [
+        content.index(text)
+        for text in ("<h2>買賣建議</h2>", "<h2>過去建議追蹤</h2>", "2330 | TSMC")
+    ]
+    assert positions == sorted(positions)
+
+
+def test_generate_signal_html_report_without_tracking_omits_it(tmp_path: Path) -> None:
+    content = signal_report.generate_signal_html_report(
+        _two_stock_results(), tmp_path / "report.html"
+    ).read_text(encoding="utf-8")
+
+    assert "過去建議追蹤" not in content

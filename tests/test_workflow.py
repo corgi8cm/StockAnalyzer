@@ -1086,3 +1086,44 @@ def test_analyze_workflow_passes_target_prices_and_method(
     assert isinstance(aligned, pd.DataFrame)
     assert aligned.columns.tolist() == columns
     assert captured["target_price_method"] == "ATR 倍數：x"
+
+
+def test_analyze_tracks_earlier_suggestions_and_records_this_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, recorded_suggestions: list
+) -> None:
+    import datetime
+
+    from src.suggestion_history import SuggestionTracking
+    from src.suggestions import TradeSuggestions
+    from src.us_market import UsMarketHistory
+
+    columns = ["code", "name", "2026-10-14", "2026-10-15"]
+    frames = {
+        "Close Prices": pd.DataFrame([["2330", "TSMC", 100, 101]], columns=columns),
+        "Long Term RSI": pd.DataFrame([["2330", "TSMC", 50, 51]], columns=columns),
+        "Short Bias Ratios": pd.DataFrame([["2330", "TSMC", 1, 2]], columns=columns),
+    }
+
+    def read_excel(path: str, sheet_name: str) -> pd.DataFrame:
+        if sheet_name not in frames:
+            raise ValueError(f"Worksheet named '{sheet_name}' not found")
+        return frames[sheet_name]
+
+    tracking = SuggestionTracking([], [], 0)
+    load = Mock(return_value=tracking)
+    suggestions = TradeSuggestions([], [])
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(pd, "read_excel", read_excel)
+    monkeypatch.setattr(workflow, "fetch_us_market_history", lambda *_: UsMarketHistory({}))
+    monkeypatch.setattr(workflow, "load_sector_flows", lambda *_: [])
+    monkeypatch.setattr(workflow, "load_suggestion_tracking", load)
+    monkeypatch.setattr(
+        workflow, "run_analyze", lambda *args, **kwargs: (captured.update(kwargs), suggestions)[1]
+    )
+
+    workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])
+
+    cache = tmp_path / ".stock_close_cache.sqlite3"
+    load.assert_called_once_with(cache, datetime.date(2026, 10, 15))
+    assert captured["suggestion_tracking"] is tracking
+    assert recorded_suggestions == [(cache, datetime.date(2026, 10, 15), suggestions)]
