@@ -45,7 +45,7 @@ def test_run_analyze_writes_excel_and_signal_chart(
     # comes before the stock charts.
     assert "<title>台股分析報告</title>" in chart
     assert "<h1>台股分析報告（2026-10-13）</h1>" in chart
-    assert "<h3>買入建議（0 檔）</h3>" in chart and "沒有買入建議" in chart
+    assert "<summary>買入建議（0 檔）</summary>" in chart and "沒有買入建議" in chart
     assert chart.index("<h2>買賣建議</h2>") < chart.index("2330 | TSMC")
 
 

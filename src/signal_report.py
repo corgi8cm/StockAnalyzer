@@ -315,6 +315,8 @@ def generate_signal_html_report(
         "table.signals .sell{color:#c0392b;font-weight:bold}"
         "table.signals .us-market{font-size:13px}"
         "h3{font-size:15px;margin:16px 0 4px}"
+        "details.group{margin-top:16px}"
+        "details.group>summary{color:#202733;font-size:15px;font-weight:bold}"
         ".gain{color:#c0392b}.loss{color:#16803c}"
         ".summary{margin:4px 0;color:#202733}"
         ".method{font-size:13px;color:#586174;padding-left:20px}"
@@ -403,12 +405,14 @@ def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
     return (
         '<section id="suggestions"><h2>買賣建議</h2>'
         '<p class="summary">點選代號可跳到該股票的圖表。</p>'
-        f"<h3>買入建議（{len(suggestions.buys)} 檔）</h3>"
+        # Open by default, unlike the per-stock details, but each list can be
+        # folded away to reach the charts faster.
+        f'<details class="group" open><summary>買入建議（{len(suggestions.buys)} 檔）</summary>'
         f'<p class="summary">最近連續買入、已平倉 ≥ {BUY_MIN_CLOSED_TRADES} 筆'
-        f"且勝率 &gt; {BUY_WIN_RATE_THRESHOLD:.1f}%。</p>{buys}"
-        f"<h3>賣出建議（{len(suggestions.sells)} 檔）</h3>"
+        f"且勝率 &gt; {BUY_WIN_RATE_THRESHOLD:.1f}%。</p>{buys}</details>"
+        f'<details class="group" open><summary>賣出建議（{len(suggestions.sells)} 檔）</summary>'
         f'<p class="summary">最近連續賣出且毛報酬 &gt; '
-        f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。</p>{sells}</section>"
+        f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。</p>{sells}</details></section>"
     )
 
 
