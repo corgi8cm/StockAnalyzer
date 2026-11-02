@@ -402,19 +402,25 @@ def test_main_dry_run_saves_eml_without_smtp(
 
 # --- GitHub Actions workflow ------------------------------------------------------
 
-def test_daily_workflow_runs_weekdays_at_1717_taipei_with_required_secrets() -> None:
+def test_daily_workflow_runs_weekdays_at_1717_taipei_with_catch_ups() -> None:
     workflow = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "daily-report.yml").read_text(encoding="utf-8")
     )
     triggers = workflow.get("on", workflow.get(True))
 
-    assert triggers["schedule"] == [{"cron": "17 9 * * 1-5"}]
+    assert triggers["schedule"] == [
+        {"cron": "17 9 * * 1-5"}, {"cron": "17 11 * * 1-5"}, {"cron": "17 13 * * 1-5"},
+    ]
     assert "workflow_dispatch" in triggers
     steps = workflow["jobs"]["report"]["steps"]
     run_step = next(step for step in steps if "src.daily_report" in step.get("run", ""))
     assert set(run_step["env"]) >= {
         "SHIOAJI_API_KEY", "SHIOAJI_SECRET_KEY", "SMTP_USERNAME", "SMTP_PASSWORD", "MAIL_TO",
     }
+    # Scheduled runs skip a day already sent; only the later crons are catch-ups.
+    assert run_step["env"]["SCHEDULE"] == "${{ github.event.schedule }}"
+    assert '--skip-if-sent' in run_step["run"] and '--catch-up' in run_step["run"]
+    assert '"$SCHEDULE" != "17 9 * * 1-5"' in run_step["run"]
     assert "--stock-list etf_200.xlsx" in run_step["run"]
 
 
@@ -503,3 +509,91 @@ def test_report_email_lists_target_prices(tmp_path: Path) -> None:
     assert "目標價" not in daily_report.build_report_email(
         _reports(tmp_path), SETTINGS, SUGGESTIONS
     ).get_body(preferencelist=("plain",)).get_content()
+
+
+# --- catch-up runs ----------------------------------------------------------------
+
+def _cache() -> Path:
+    # conftest points the data folder at the test's tmp_path.
+    return daily_report.default_price_cache_path()
+
+
+def test_report_already_sent_without_a_cache_file(tmp_path: Path) -> None:
+    assert not daily_report.report_already_sent(tmp_path / "missing.sqlite3", D(2026, 11, 2))
+    assert not (tmp_path / "missing.sqlite3").exists()
+
+
+def test_record_report_sent_marks_only_that_date(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite3"
+
+    daily_report.record_report_sent(cache, D(2026, 11, 2), datetime.datetime(2026, 11, 2, 17, 20))
+
+    assert daily_report.report_already_sent(cache, D(2026, 11, 2))
+    assert not daily_report.report_already_sent(cache, D(2026, 11, 3))
+
+
+def test_main_records_the_sent_email(monkeypatch: pytest.MonkeyPatch, sent: list) -> None:
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda d, *_: DailyResult(d, False))
+
+    assert daily_report.main(["--date", "2026-11-02"], ENV) == 0
+
+    assert daily_report.report_already_sent(_cache(), D(2026, 11, 2))
+
+
+def test_main_skip_if_sent_exits_without_running_or_emailing(
+    monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    daily_report.record_report_sent(_cache(), D(2026, 11, 2), datetime.datetime(2026, 11, 2, 17, 20))
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda *_: pytest.fail("ran again"))
+
+    assert daily_report.main(["--date", "2026-11-02", "--skip-if-sent"], ENV) == 0
+    assert sent == []
+
+
+def test_main_skip_if_sent_runs_when_the_day_was_missed(
+    monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    daily_report.record_report_sent(_cache(), D(2026, 10, 30), datetime.datetime(2026, 10, 30, 17, 20))
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda d, *_: DailyResult(d, False))
+
+    assert daily_report.main(["--date", "2026-11-02", "--skip-if-sent", "--catch-up"], ENV) == 0
+
+    assert len(sent) == 1
+    assert sent[0].get_content().startswith(daily_report.CATCH_UP_NOTE)
+    assert daily_report.report_already_sent(_cache(), D(2026, 11, 2))
+
+
+def test_main_without_catch_up_has_no_note(monkeypatch: pytest.MonkeyPatch, sent: list) -> None:
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda d, *_: DailyResult(d, False))
+
+    daily_report.main(["--date", "2026-11-02"], ENV)
+
+    assert daily_report.CATCH_UP_NOTE not in sent[0].get_content()
+
+
+def test_main_does_not_record_a_failed_run(monkeypatch: pytest.MonkeyPatch, sent: list) -> None:
+    # A catch-up should retry a day whose run failed.
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda *_: 1 / 0)
+
+    assert daily_report.main(["--date", "2026-11-02"], ENV) == 1
+
+    assert not daily_report.report_already_sent(_cache(), D(2026, 11, 2))
+
+
+def test_main_dry_run_does_not_record(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda d, *_: DailyResult(d, False))
+
+    daily_report.main(["--date", "2026-11-02", "--dry-run", "--skip-download"], {})
+
+    assert not daily_report.report_already_sent(_cache(), D(2026, 11, 2))
+
+
+def test_report_email_with_note_opens_the_body(tmp_path: Path) -> None:
+    message = daily_report.build_report_email(
+        DailyResult(D(2026, 11, 2), traded=False), SETTINGS, note="（補跑）"
+    )
+
+    assert message.get_content().startswith("（補跑）\n\n2026-11-02 沒有取得")

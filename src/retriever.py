@@ -23,6 +23,7 @@ from src.paths import data_dir
 
 logger = logging.getLogger(__name__)
 
+
 def default_price_cache_path() -> Path:
     """The close-price and daily-quote cache in the working folder."""
     return data_dir() / Retriever.CLOSE_CACHE_FILENAME
