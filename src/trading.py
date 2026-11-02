@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime
 import json
 import logging
 import math
@@ -13,6 +12,7 @@ from typing import Any
 import shioaji as sj
 
 from src.api import ApiManager, stock_contract
+from src.clock import taipei_now
 from src.models import TradeSignal
 from src.paths import data_dir
 
@@ -228,7 +228,7 @@ def submit_stock_limit_order(
         _write_order_audit(
             audit_path,
             {
-                "time": datetime.datetime.now().isoformat(timespec="seconds"),
+                "time": taipei_now().isoformat(timespec="seconds"),
                 "event": event,
                 **base_record,
                 **details,

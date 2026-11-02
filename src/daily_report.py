@@ -30,12 +30,12 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from email.message import EmailMessage
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 import yaml
 
 from src import workflow
+from src.clock import taipei_today
 from src.constants import (
     ANALYSIS_REPORT_FILENAME_SUFFIX,
     ANALYZE_RESULT_FILENAME_SUFFIX,
@@ -55,7 +55,6 @@ from src.suggestions import (
 
 logger = logging.getLogger(__name__)
 
-TAIPEI = ZoneInfo("Asia/Taipei")
 GENERATED_API_KEY_NAME = "DailyReport"
 # Larger HTML reports are zipped so the attachment stays well under Gmail's
 # 25 MB limit (base64 adds about a third).
@@ -113,11 +112,6 @@ class DailyResult:
     traded: bool
     analyze_result: Path | None = None
     report: Path | None = None
-
-
-def taipei_today(now: datetime.datetime | None = None) -> datetime.date:
-    """Today's date in Taiwan, whatever the machine's time zone."""
-    return (now or datetime.datetime.now(datetime.timezone.utc)).astimezone(TAIPEI).date()
 
 
 def form_default(key: str) -> str:

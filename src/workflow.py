@@ -19,6 +19,7 @@ from src.analysis import (
     validate_analysis_config,
 )
 from src.api import ApiManager
+from src.clock import taipei_today
 from src.constants import (
     CALCULATION_REPORT_FILENAME_SUFFIX,
     FILL_NEXT_OPEN,
@@ -573,11 +574,11 @@ def _analyze(
 
 
 def us_market(taiwan_date: str | None = None) -> list[UsMarketMove]:
-    """Previous-US-session index moves for ``taiwan_date`` (default today)."""
+    """Previous-US-session index moves for ``taiwan_date`` (default today in Taiwan)."""
     target = (
         datetime.datetime.strptime(taiwan_date, "%Y-%m-%d").date()
         if taiwan_date
-        else datetime.date.today()
+        else taipei_today()
     )
     return fetch_us_market_moves(target)
 

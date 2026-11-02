@@ -953,7 +953,9 @@ def test_us_market_handler_parses_taiwan_date(
     )
 
     assert workflow.us_market(argument) == ["m"]
-    expected = datetime.date(2026, 10, 15) if expected_offset is None else datetime.date.today()
+    expected = (
+        datetime.date(2026, 10, 15) if expected_offset is None else workflow.taipei_today()
+    )
     assert requested == [expected]
 
 

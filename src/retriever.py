@@ -11,19 +11,17 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, cast
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 import shioaji as sj
 
 from src.api import stock_contract
+from src.clock import taipei_now
 from src.constants import SHEET_CLOSE_PRICES, STOCK_DATA_FILENAME_SUFFIX
 from src.data_processor import DateCalculator, normalize_stock_code
 from src.paths import data_dir
 
 logger = logging.getLogger(__name__)
-
-TAIPEI = ZoneInfo("Asia/Taipei")
 
 def default_price_cache_path() -> Path:
     """The close-price and daily-quote cache in the working folder."""
@@ -510,7 +508,7 @@ class Retriever:
     @staticmethod
     def _current_time() -> datetime.datetime:
         """Naive Taiwan time, whatever the machine's zone (GitHub runners use UTC)."""
-        return datetime.datetime.now(TAIPEI).replace(tzinfo=None)
+        return taipei_now()
 
     def _is_final_session(self, trade_date: str) -> bool:
         """Return whether a ``YYYYMMDD`` session's close can no longer change."""

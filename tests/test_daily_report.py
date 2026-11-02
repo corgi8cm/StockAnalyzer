@@ -50,18 +50,6 @@ def test_mail_settings_name_missing_variables() -> None:
         MailSettings.from_env({})
 
 
-@pytest.mark.parametrize(
-    ("utc", "expected"),
-    [
-        (datetime.datetime(2026, 10, 30, 9, 0, tzinfo=datetime.timezone.utc), D(2026, 10, 30)),
-        (datetime.datetime(2026, 10, 30, 15, 59, tzinfo=datetime.timezone.utc), D(2026, 10, 30)),
-        (datetime.datetime(2026, 10, 30, 16, 0, tzinfo=datetime.timezone.utc), D(2026, 10, 31)),
-    ],
-)
-def test_taipei_today(utc: datetime.datetime, expected: datetime.date) -> None:
-    assert daily_report.taipei_today(utc) == expected
-
-
 def test_form_defaults_follow_gui() -> None:
     assert daily_report.form_default("data_duration") == "365"
     assert daily_report.form_default("calculate_duration") == "300"

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
+from src.clock import taipei_today
 from src.constants import (
     API_KEY_FILENAME,
     DEFAULT_API_KEY_NAME,
@@ -405,7 +406,7 @@ FORMS = (
                 "股票清單",
                 filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
             ),
-            Field("date", "資料日期 (YYYY-MM-DD)", "date", default=date.today().isoformat()),
+            Field("date", "資料日期 (YYYY-MM-DD)", "date", default=taipei_today().isoformat()),
             Field("data_duration", "K 線回溯天數", "number", default="365"),
             Field("calculate_duration", "技術指標回溯天數", "number", default="300"),
             _config_field("rsi_short_term_range", "短期 RSI 週期"),

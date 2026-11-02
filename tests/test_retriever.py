@@ -844,7 +844,10 @@ def test_current_time_is_taiwan_time_on_a_utc_machine(monkeypatch: pytest.Monkey
         def now(cls, tz=None):  # type: ignore[override]
             return utc_now.astimezone(tz)
 
-    monkeypatch.setattr("src.retriever.datetime", SimpleNamespace(datetime=FakeDatetime))
+    monkeypatch.setattr(
+        "src.clock.datetime",
+        SimpleNamespace(datetime=FakeDatetime, timezone=datetime.timezone),
+    )
     retriever = make_retriever()
 
     assert retriever._current_time() == datetime.datetime(2026, 11, 2, 17, 10)

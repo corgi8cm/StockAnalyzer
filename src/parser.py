@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
+from src.clock import taipei_today
 from src.constants import TARGET_PRICE_STRATEGIES
 from src.models import AnalysisConfig
 from src.retriever import Retriever
@@ -372,9 +373,9 @@ class VolumeAnalyzer:
     ) -> float | None:
         """Return the short/long average volume ratio, or ``None``.
 
-        ``end_date`` defaults to today.
+        ``end_date`` defaults to today in Taiwan.
         """
-        end_date = end_date or dt.date.today()
+        end_date = end_date or taipei_today()
         kbar = self.retriever.get_kbars(code, end_date, long_term_range)
         if kbar is None or len(kbar.Volume) < long_term_range:
             return None
