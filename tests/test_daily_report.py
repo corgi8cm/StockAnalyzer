@@ -424,6 +424,22 @@ def test_daily_workflow_runs_weekdays_at_1717_taipei_with_catch_ups() -> None:
     assert "--stock-list etf_200.xlsx" in run_step["run"]
 
 
+def test_daily_workflow_lets_an_external_scheduler_skip_and_catch_up() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "daily-report.yml").read_text(encoding="utf-8")
+    )
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    for name in ("skip_if_sent", "catch_up"):
+        assert (inputs[name]["type"], inputs[name]["default"]) == ("boolean", False)
+    steps = workflow["jobs"]["report"]["steps"]
+    run_step = next(step for step in steps if "src.daily_report" in step.get("run", ""))
+
+    assert run_step["env"]["SKIP_IF_SENT"] == "${{ inputs.skip_if_sent }}"
+    assert run_step["env"]["CATCH_UP"] == "${{ inputs.catch_up }}"
+    assert '[ "$SKIP_IF_SENT" = true ]; then args+=(--skip-if-sent)' in run_step["run"]
+    assert '[ "$CATCH_UP" = true ]; then' in run_step["run"]
+
+
 def test_daily_workflow_stock_list_is_committed_not_ignored() -> None:
     assert (ROOT / "etf_200.xlsx").is_file()
     ignored = subprocess.run(

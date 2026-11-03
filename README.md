@@ -133,6 +133,26 @@ python -m src.daily_report --date 2026-10-29 --api-key path/to/api_key.yaml --dr
 ```
 信件會存成 `{日期}_daily_report.eml`，可用 Outlook 等郵件程式開啟。
 
+#### 用 cron-job.org 定時啟動
+
+GitHub 的排程在這個 repo 從未執行過（停用再啟用也一樣），所以改由免費的 [cron-job.org](https://cron-job.org) 每個工作日呼叫 GitHub API，以「手動執行」的方式啟動 Daily report。上面的 GitHub 排程仍然保留；當天已寄出時，排程與外部觸發都會直接結束，不會重複寄信。
+
+1. **建立 GitHub token**：GitHub 右上角頭像 → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**。
+   - Repository access 選 **Only select repositories → StockAnalyzer**。
+   - Permissions 的 **Actions** 選 **Read and write**，其他權限都不用開。
+   - 記下到期日，到期前要重新產生，並更新 cron-job.org 裡的 token。
+2. **在 cron-job.org 建立兩個 job**（Create cronjob → Advanced）：
+
+   | 欄位 | 17:17 主要執行 | 19:17 補跑 |
+   |---|---|---|
+   | URL | `https://api.github.com/repos/corgi8cm/StockAnalyzer/actions/workflows/daily-report.yml/dispatches` | 同左 |
+   | Schedule | 自訂：每週一到五 17:17，時區 `Asia/Taipei` | 每週一到五 19:17，時區 `Asia/Taipei` |
+   | Request method | `POST` | `POST` |
+   | Headers | `Authorization: Bearer <token>`、`Accept: application/vnd.github+json`、`X-GitHub-Api-Version: 2022-11-28`、`User-Agent: cron-job.org` | 同左 |
+   | Request body | `{"ref":"master","inputs":{"skip_if_sent":"true"}}` | `{"ref":"master","inputs":{"skip_if_sent":"true","catch_up":"true"}}` |
+
+3. **測試**：在 cron-job.org 對 17:17 的 job 按 **Test run**，回應是 `204` 就代表成功，GitHub 的 Actions 頁面會出現一筆新的 Daily report。如果當天已經寄過信，這一筆大約 1 分鐘就會結束。回應是 `401` 代表 token 錯誤，`403` 或 `404` 則是 token 權限或 repo 設定不對。
+
 ### 程式流程
 
 1. **登入與下載** - 使用 API 認證登入 Shioaji，下載分析所需的歷史資料

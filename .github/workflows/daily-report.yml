@@ -14,6 +14,16 @@ on:
       date:
         description: "Report date YYYY-MM-DD (empty = today in Taiwan)"
         required: false
+      # For the external scheduler (cron-job.org) that starts this workflow
+      # through the API, since GitHub never fires the schedule above.
+      skip_if_sent:
+        description: "Exit at once if this day's email was already sent"
+        type: boolean
+        default: false
+      catch_up:
+        description: "Note in the email that the main run did not happen"
+        type: boolean
+        default: false
 
 concurrency:
   group: daily-report
@@ -52,10 +62,14 @@ jobs:
           REPORT_DATE: ${{ inputs.date }}
           # The cron that started this run; empty for a manual run.
           SCHEDULE: ${{ github.event.schedule }}
+          SKIP_IF_SENT: ${{ inputs.skip_if_sent }}
+          CATCH_UP: ${{ inputs.catch_up }}
         run: |
           args=(--stock-list etf_200.xlsx ${REPORT_DATE:+--date "$REPORT_DATE"})
-          if [ -n "$SCHEDULE" ]; then args+=(--skip-if-sent); fi
-          if [ -n "$SCHEDULE" ] && [ "$SCHEDULE" != "17 9 * * 1-5" ]; then args+=(--catch-up); fi
+          if [ -n "$SCHEDULE" ] || [ "$SKIP_IF_SENT" = true ]; then args+=(--skip-if-sent); fi
+          if { [ -n "$SCHEDULE" ] && [ "$SCHEDULE" != "17 9 * * 1-5" ]; } || [ "$CATCH_UP" = true ]; then
+            args+=(--catch-up)
+          fi
           python -m src.daily_report "${args[@]}"
       - name: Save price cache
         if: always()
