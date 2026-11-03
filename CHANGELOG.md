@@ -2,7 +2,7 @@
 
 每個版本都有同名的 git tag（例如 `4.7.0`），指向該版本的 `chore: release` commit。4.3.0 以前的變更請見 git 歷史。
 
-## 未發布
+## 4.15.0 - 2026-11-03
 
 - 每日自動報告改由 cron-job.org 透過 GitHub API 定時啟動：GitHub 的排程在這個 repo 從未執行過。手動執行新增「當天已寄出就略過」（`skip_if_sent`）與「註明為補跑」（`catch_up`）兩個選項，供外部排程使用，避免重複寄信。設定方式見 README。
 
