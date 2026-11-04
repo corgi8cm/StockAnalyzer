@@ -52,7 +52,7 @@ from src.constants import (
 )
 from src.data_processor import DateCalculator
 from src.gui_forms import DEFAULT_ENABLED_TRACKERS, FORMS
-from src.retriever import default_price_cache_path
+from src.retriever import Retriever, default_price_cache_path
 from src.suggestions import (
     BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
@@ -69,7 +69,10 @@ GENERATED_API_KEY_NAME = "DailyReport"
 HTML_ZIP_THRESHOLD_BYTES = 8 * 1024 * 1024
 # Suggestions listed in the email body; the attached report has all of them.
 MAX_LISTED_SUGGESTIONS = 20
-CATCH_UP_NOTE = "（今天的主要排程沒有執行，這封由稍晚的補跑排程寄出。）"
+CATCH_UP_NOTE = "（主要排程沒有準時執行，這封由稍晚的補跑排程寄出。）"
+# The day's closes are final only after this; an email sent earlier for that
+# day had no real data.
+SESSION_FINAL_TIME = Retriever.SESSION_FINAL_TIME
 
 
 @dataclass(frozen=True)
@@ -160,16 +163,38 @@ def _report_log(connection: sqlite3.Connection) -> None:
 
 
 def report_already_sent(cache_path: Path, report_date: datetime.date) -> bool:
-    """Whether the email for ``report_date`` was sent by an earlier run."""
+    """Whether the email for ``report_date`` was sent by an earlier run.
+
+    An email sent before that day's session was final does not count: it
+    could only say there was no data yet.
+    """
     if not cache_path.is_file():
         return False
+    final = datetime.datetime.combine(report_date, SESSION_FINAL_TIME)
     with closing(sqlite3.connect(cache_path)) as connection:
         _report_log(connection)
         row = connection.execute(
-            "SELECT 1 FROM daily_report_log WHERE report_date = ?",
-            (report_date.isoformat(),),
+            "SELECT 1 FROM daily_report_log WHERE report_date = ? AND sent_at >= ?",
+            (report_date.isoformat(), final.isoformat(timespec="seconds")),
         ).fetchone()
     return row is not None
+
+
+def scheduled_report_date(now: datetime.datetime | None = None) -> datetime.date:
+    """The day an automatic run reports on.
+
+    GitHub has started the evening schedule hours late, past midnight. A run
+    that starts before today's session is final belongs to the previous
+    weekday, not to a today that has no data yet.
+    """
+    current = taipei_now(now)
+    day = current.date()
+    if current.time() >= SESSION_FINAL_TIME:
+        return day
+    day -= datetime.timedelta(days=1)
+    while day.weekday() >= 5:
+        day -= datetime.timedelta(days=1)
+    return day
 
 
 def record_report_sent(
@@ -404,7 +429,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     env = os.environ if env is None else env
     args = parse_args(argv)
-    report_date = args.date or taipei_today()
+    report_date = args.date or (scheduled_report_date() if args.skip_if_sent else taipei_today())
     settings = None if args.dry_run else MailSettings.from_env(env)
     cache_path = default_price_cache_path()
     if args.skip_if_sent and report_already_sent(cache_path, report_date):
