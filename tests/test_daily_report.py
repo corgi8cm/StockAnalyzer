@@ -14,6 +14,7 @@ import yaml
 
 from src import daily_report
 from src.api import ConfigLoader
+from src.clock import TAIPEI
 from src.daily_report import DailyResult, MailSettings
 from src.suggestions import BuySuggestion, SellSuggestion, TradeSuggestions
 
@@ -546,6 +547,51 @@ def test_record_report_sent_marks_only_that_date(tmp_path: Path) -> None:
 
     assert daily_report.report_already_sent(cache, D(2026, 11, 2))
     assert not daily_report.report_already_sent(cache, D(2026, 11, 3))
+
+
+def test_an_email_sent_before_the_session_was_final_does_not_count(tmp_path: Path) -> None:
+    # GitHub started the 19:17 catch-up past midnight, which emailed "no data"
+    # for a session that had not happened yet.
+    cache = tmp_path / "cache.sqlite3"
+    daily_report.record_report_sent(cache, D(2026, 11, 4), datetime.datetime(2026, 11, 4, 2, 28))
+
+    assert not daily_report.report_already_sent(cache, D(2026, 11, 4))
+
+    daily_report.record_report_sent(cache, D(2026, 11, 4), datetime.datetime(2026, 11, 4, 14, 30))
+    assert daily_report.report_already_sent(cache, D(2026, 11, 4))
+
+
+@pytest.mark.parametrize(
+    ("taipei", "expected"),
+    [
+        (datetime.datetime(2026, 11, 3, 17, 17), D(2026, 11, 3)),
+        (datetime.datetime(2026, 11, 3, 14, 30), D(2026, 11, 3)),
+        # Late runs before the session is final belong to the weekday before.
+        (datetime.datetime(2026, 11, 4, 2, 28), D(2026, 11, 3)),
+        (datetime.datetime(2026, 11, 4, 14, 29), D(2026, 11, 3)),
+        (datetime.datetime(2026, 11, 7, 1, 0), D(2026, 11, 6)),   # Saturday
+        (datetime.datetime(2026, 11, 9, 1, 0), D(2026, 11, 6)),   # Monday
+    ],
+)
+def test_scheduled_report_date(taipei: datetime.datetime, expected: datetime.date) -> None:
+    now = taipei.replace(tzinfo=TAIPEI)
+
+    assert daily_report.scheduled_report_date(now) == expected
+
+
+def test_main_skip_if_sent_reports_the_scheduled_date(
+    monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    monkeypatch.setattr(daily_report, "scheduled_report_date", lambda: D(2026, 11, 3))
+    monkeypatch.setattr(daily_report, "taipei_today", lambda: pytest.fail("used today"))
+    ran: list[datetime.date] = []
+    monkeypatch.setattr(
+        daily_report, "run_daily_analysis", lambda d, *_: ran.append(d) or DailyResult(d, False)
+    )
+
+    assert daily_report.main(["--skip-if-sent"], ENV) == 0
+
+    assert ran == [D(2026, 11, 3)]
 
 
 def test_main_records_the_sent_email(monkeypatch: pytest.MonkeyPatch, sent: list) -> None:
