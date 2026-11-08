@@ -10,6 +10,7 @@ from src import workflow
 from src.models import AnalysisConfig
 from src.retriever import KbarsData
 from src.us_market import UsMarketHistory
+from tests.conftest import analyze_call
 
 
 @pytest.fixture
@@ -296,7 +297,7 @@ def test_gui_analyze_reads_short_rsi_for_bottom_rebound(
     captured: dict[str, object] = {}
     monkeypatch.setattr(pd, "read_excel", read_excel)
     monkeypatch.setattr(
-        workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs)
+        workflow, "run_analyze", lambda *args, **kwargs: captured.update(analyze_call(*args, **kwargs))
     )
 
     workflow.analyze(
@@ -306,8 +307,8 @@ def test_gui_analyze_reads_short_rsi_for_bottom_rebound(
         bottom_rebound_rsi_limit=35,
     )
 
-    assert ("2026-10-15_calculate_report.xlsx", "Short Term RSI") in reads
-    assert captured["df_short_rsi"] is frames["Short Term RSI"]
+    assert (str(Path("output", "2026-10-15_calculate_report.xlsx")), "Short Term RSI") in reads
+    assert captured["short_rsi"] is frames["Short Term RSI"]
     assert captured["config"] == AnalysisConfig(bottom_rebound_rsi_limit=35)
 
 
@@ -669,10 +670,7 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
     monkeypatch.setattr(
         workflow,
         "run_analyze",
-        lambda _date, _rsi, _bias, closes, *_args, **_kwargs: captured.update(
-            close_prices=closes,
-            kwargs=_kwargs,
-        ),
+        lambda *args, **kwargs: captured.update(kwargs=analyze_call(*args, **kwargs)),
     )
 
     handlers["analyze"](
@@ -692,18 +690,18 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
     )
 
     pd.testing.assert_frame_equal(
-        captured["close_prices"],
+        captured["kwargs"]["close"],
         close_prices.loc[:, ["code", "name", "2026-10-14", "2026-10-15"]],
     )
-    assert captured["kwargs"]["df_macd_dif"] is macd_dif
-    assert captured["kwargs"]["df_macd_signal"] is macd_signal
-    assert captured["kwargs"]["df_macd_histogram"] is macd_histogram
+    assert captured["kwargs"]["macd_dif"] is macd_dif
+    assert captured["kwargs"]["macd_signal"] is macd_signal
+    assert captured["kwargs"]["macd_histogram"] is macd_histogram
     for key, frame in (
-        ("df_open_prices", open_prices),
-        ("df_high_prices", high_prices),
-        ("df_low_prices", low_prices),
-        ("df_volume", volume),
-        ("df_volume_moving_average", volume_ma),
+        ("open", open_prices),
+        ("high", high_prices),
+        ("low", low_prices),
+        ("volume", volume),
+        ("volume_ma", volume_ma),
     ):
         pd.testing.assert_frame_equal(
             captured["kwargs"][key],
@@ -911,7 +909,7 @@ def test_gui_analyze_fetches_us_history_once_for_all_analysis_dates(
     )
     monkeypatch.setattr(workflow, "headline", lambda received: "headline")
     captured: dict[str, object] = {}
-    monkeypatch.setattr(workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(workflow, "run_analyze", lambda *args, **kwargs: captured.update(analyze_call(*args, **kwargs)))
 
     workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])
 
@@ -927,7 +925,7 @@ def test_gui_analyze_still_runs_when_us_market_is_unavailable(
     frame = pd.DataFrame([["2330", "TSMC", 30]], columns=["code", "name", "2026-10-15"])
     monkeypatch.setattr(pd, "read_excel", lambda path, sheet_name: frame)
     captured: dict[str, object] = {}
-    monkeypatch.setattr(workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(workflow, "run_analyze", lambda *args, **kwargs: captured.update(analyze_call(*args, **kwargs)))
 
     workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])
 
@@ -1003,7 +1001,7 @@ def test_run_calculate_writes_target_prices(
         df_low_prices=_price_frame(-1) if high_low else None,
     )
 
-    report = tmp_path / "2026-10-26_calculate_report.xlsx"
+    report = tmp_path / "output" / "2026-10-26_calculate_report.xlsx"
     targets = pd.read_excel(report, sheet_name="Target Prices")
     assert targets.columns.tolist() == ["code", "name", *closes.columns[-5:]]
     assert (targets.iloc[0, 2:] > closes.iloc[0, -5:].to_numpy()).all()
@@ -1028,7 +1026,7 @@ def test_run_calculate_skips_target_prices_without_high_and_low(
         config=AnalysisConfig(target_price_strategy="atr"),
     )
 
-    sheets = pd.ExcelFile(tmp_path / "2026-10-26_calculate_report.xlsx").sheet_names
+    sheets = pd.ExcelFile(tmp_path / "output" / "2026-10-26_calculate_report.xlsx").sheet_names
     assert "Target Prices" not in sheets
     assert "略過ATR 倍數目標價計算" in caplog.text
 
@@ -1077,12 +1075,12 @@ def test_analyze_workflow_passes_target_prices_and_method(
     monkeypatch.setattr(pd, "read_excel", read_excel)
     monkeypatch.setattr(workflow, "fetch_us_market_history", lambda *_: UsMarketHistory({}))
     monkeypatch.setattr(
-        workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs)
+        workflow, "run_analyze", lambda *args, **kwargs: captured.update(analyze_call(*args, **kwargs))
     )
 
     workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])
 
-    aligned = captured["df_target_prices"]
+    aligned = captured["target_price"]
     assert isinstance(aligned, pd.DataFrame)
     assert aligned.columns.tolist() == columns
     assert captured["target_price_method"] == "ATR 倍數：x"
@@ -1118,7 +1116,8 @@ def test_analyze_tracks_earlier_suggestions_and_records_this_runs(
     monkeypatch.setattr(workflow, "load_sector_flows", lambda *_: [])
     monkeypatch.setattr(workflow, "load_suggestion_tracking", load)
     monkeypatch.setattr(
-        workflow, "run_analyze", lambda *args, **kwargs: (captured.update(kwargs), suggestions)[1]
+        workflow, "run_analyze",
+        lambda *args, **kwargs: (captured.update(analyze_call(*args, **kwargs)), suggestions)[1],
     )
 
     workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])

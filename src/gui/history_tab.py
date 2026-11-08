@@ -12,6 +12,7 @@ from typing import Mapping
 from src.gui.base import GuiBase
 from src.gui_forms import _write_trade_history_report
 from src.models import TradeSignal
+from src.paths import OUTPUT_DIRNAME
 from src.trade_report import StockPerformance, TradeHistory
 
 
@@ -141,6 +142,8 @@ class HistoryTab(GuiBase):
         path = filedialog.askopenfilename(
             title="選擇分析結果檔案",
             filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
+            # Where the analysis results are written.
+            initialdir=Path(OUTPUT_DIRNAME).resolve(),
         )
         if path:
             self.history_file_var.set(path)

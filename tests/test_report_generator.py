@@ -126,7 +126,7 @@ def test_stock_data_report_builder_writes_registered_sheets_in_code_order(
 
     builder.build("2024-01-02")
 
-    output = tmp_path / "2024-01-02_stock_data.xlsx"
+    output = tmp_path / "output" / "2024-01-02_stock_data.xlsx"
     assert output.exists()
     with pd.ExcelFile(output) as workbook:
         fundamentals = pd.read_excel(workbook, sheet_name="Fundamentals")
@@ -155,9 +155,31 @@ def test_calculation_report_builder_copies_data_and_skips_empty_crossovers(
 
     builder.build("2024-01-02")
 
-    output = tmp_path / "2024-01-02_calculate_report.xlsx"
+    output = tmp_path / "output" / "2024-01-02_calculate_report.xlsx"
     assert output.exists()
     with pd.ExcelFile(output) as workbook:
         assert workbook.sheet_names == ["Fundamentals"]
         result = pd.read_excel(workbook, sheet_name="Fundamentals")
     assert result["value"].tolist() == [1]
+
+
+def test_stock_data_report_builder_keeps_sessions_in_date_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The first stock missed a session, which pandas would append last.
+    monkeypatch.chdir(tmp_path)
+    close_map = {
+        "2317": pd.Series({"20250812": 100, "20250814": 102}),
+        "2330": pd.Series({"20250812": 500, "20250813": 501, "20250814": 502}),
+    }
+    builder = StockDataReportBuilder().set_code_name_map({"2317": "Hon Hai", "2330": "TSMC"})
+    builder.register_sheet("Close Prices", close_map)
+
+    builder.build("2025-08-14")
+
+    closes = pd.read_excel(tmp_path / "output" / "2025-08-14_stock_data.xlsx")
+    assert [str(column) for column in closes.columns] == [
+        "code", "name", "20250812", "20250813", "20250814",
+    ]
+    assert closes.iloc[1, 2:].tolist() == [500, 501, 502]

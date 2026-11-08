@@ -20,6 +20,7 @@ from src.gui_forms import (
     _parse_field_value,
 )
 from src.models import LEGACY_BACKTEST, AnalysisConfig, BacktestConfig
+from tests.conftest import analyze_call
 
 D = datetime.date
 NEXT_OPEN = BacktestConfig("next_open", 0.1)
@@ -568,20 +569,22 @@ def test_run_analyze_saves_open_row_and_settings(
 
     analysis.run_analyze(
         "2026-10-07",
-        _frame(75, 76, 72),
-        _frame(1.0, 0.5, 0.2),
-        _frame(100, 101, 102),
+        analysis.AnalysisFrames(
+            long_rsi=_frame(75, 76, 72),
+            bias=_frame(1.0, 0.5, 0.2),
+            close=_frame(100, 101, 102),
+            open=_frame(99, 100.5, 101.5),
+        ),
         config=AnalysisConfig(backtest_slippage_percent=0.25),
         enabled_trackers=["Top Pullback"],
-        df_open_prices=_frame(99, 100.5, 101.5),
     )
 
-    workbook = tmp_path / "2026-10-07_analyze_result.xlsx"
+    workbook = tmp_path / "output" / "2026-10-07_analyze_result.xlsx"
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert result["Description"].tolist() == ["Evaluation", "Close", "Open", "Top Pullback"]
     assert result.iloc[2, 3:].tolist() == [99, 100.5, 101.5]
     assert backtest_module.read_backtest_config(workbook) == BacktestConfig("next_open", 0.25)
-    chart = (tmp_path / "2026-10-07_analysis_report.html").read_text(encoding="utf-8")
+    chart = (tmp_path / "output" / "2026-10-07_analysis_report.html").read_text(encoding="utf-8")
     assert "下一個交易日開盤價買進" in chart
 
 
@@ -592,14 +595,16 @@ def test_run_analyze_without_open_prices_saves_requested_settings(
 
     analysis.run_analyze(
         "2026-10-07",
-        _frame(75, 76, 72),
-        _frame(1.0, 0.5, 0.2),
-        _frame(100, 101, 102),
+        analysis.AnalysisFrames(
+            long_rsi=_frame(75, 76, 72),
+            bias=_frame(1.0, 0.5, 0.2),
+            close=_frame(100, 101, 102),
+        ),
         config=AnalysisConfig(backtest_fill="signal_close", backtest_slippage_percent=0),
         enabled_trackers=["Top Pullback"],
     )
 
-    workbook = tmp_path / "2026-10-07_analyze_result.xlsx"
+    workbook = tmp_path / "output" / "2026-10-07_analyze_result.xlsx"
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert "Open" not in result["Description"].tolist()
     assert backtest_module.read_backtest_config(workbook) == LEGACY_BACKTEST
@@ -614,11 +619,13 @@ def test_run_analyze_rejects_open_prices_on_other_dates(
     with pytest.raises(ValueError, match="開盤價 的日期欄位與其他分析資料不一致"):
         analysis.run_analyze(
             "2026-10-07",
-            _frame(75, 76, 72),
-            _frame(1.0, 0.5, 0.2),
-            _frame(100, 101, 102),
+            analysis.AnalysisFrames(
+                long_rsi=_frame(75, 76, 72),
+                bias=_frame(1.0, 0.5, 0.2),
+                close=_frame(100, 101, 102),
+                open=shifted,
+            ),
             enabled_trackers=["Top Pullback"],
-            df_open_prices=shifted,
         )
 
 
@@ -630,11 +637,13 @@ def test_run_analyze_still_requires_the_whole_volume_chip_group(
     with pytest.raises(ValueError, match="必須同時提供 Open、High、Low"):
         analysis.run_analyze(
             "2026-10-07",
-            _frame(75, 76, 72),
-            _frame(1.0, 0.5, 0.2),
-            _frame(100, 101, 102),
+            analysis.AnalysisFrames(
+                long_rsi=_frame(75, 76, 72),
+                bias=_frame(1.0, 0.5, 0.2),
+                close=_frame(100, 101, 102),
+                high=_frame(101, 102, 103),
+            ),
             enabled_trackers=["Top Pullback"],
-            df_high_prices=_frame(101, 102, 103),
         )
 
 
@@ -654,7 +663,7 @@ def _analyze_with(
     captured: dict[str, object] = {}
     monkeypatch.setattr(pd, "read_excel", read_excel)
     monkeypatch.setattr(
-        workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs)
+        workflow, "run_analyze", lambda *args, **kwargs: captured.update(analyze_call(*args, **kwargs))
     )
     workflow.analyze(
         date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"], **parameters
@@ -682,7 +691,7 @@ def test_analyze_reads_open_prices_for_next_open_fills(
     sheets, captured = _analyze_with(monkeypatch, frames)
 
     assert "Open Prices" in sheets
-    opens = captured["df_open_prices"]
+    opens = captured["open"]
     assert isinstance(opens, pd.DataFrame)
     assert opens["2026-10-15"].tolist() == [99]
     assert captured["config"] == AnalysisConfig()
@@ -696,7 +705,7 @@ def test_analyze_skips_open_prices_for_close_fills(
     )
 
     assert "Open Prices" not in sheets
-    assert "df_open_prices" not in captured
+    assert "open" not in captured
     assert captured["config"] == AnalysisConfig(
         backtest_fill="signal_close", backtest_slippage_percent=0.0
     )
@@ -709,7 +718,7 @@ def test_analyze_warns_when_stock_data_has_no_open_prices(
 
     _, captured = _analyze_with(monkeypatch, _input_frames())
 
-    assert "df_open_prices" not in captured
+    assert "open" not in captured
     assert "無法以隔日開盤價成交" in caplog.text
 
 
@@ -790,15 +799,17 @@ def test_run_analyze_with_open_and_target_prices_keeps_them_out_of_strategies(
 
     analysis.run_analyze(
         "2026-10-14",
-        frame(25, 25, 25),
-        frame(0.1, 0.2, 0.3),
-        frame(100, 101, 102),
+        analysis.AnalysisFrames(
+            long_rsi=frame(25, 25, 25),
+            bias=frame(0.1, 0.2, 0.3),
+            close=frame(100, 101, 102),
+            open=frame(99, 100.5, 101.5),
+            target_price=frame(108, 111.1, 112),
+        ),
         enabled_trackers=["Bottom Rebound"],
-        df_open_prices=frame(99, 100.5, 101.5),
-        df_target_prices=frame(108, 111.1, 112),
     )
 
-    workbook = tmp_path / "2026-10-14_analyze_result.xlsx"
+    workbook = tmp_path / "output" / "2026-10-14_analyze_result.xlsx"
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert result["Description"].tolist() == [
         "Evaluation", "Close", "Open", "Target Price", "Bottom Rebound",

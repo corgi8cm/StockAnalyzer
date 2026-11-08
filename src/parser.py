@@ -15,6 +15,7 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 from src.clock import taipei_today
 from src.constants import TARGET_PRICE_STRATEGIES
+from src.data_processor import in_date_order
 from src.models import AnalysisConfig
 from src.retriever import Retriever
 
@@ -24,7 +25,9 @@ _LABEL_COLUMNS = ("code", "name")
 
 
 def _date_columns(frame: pd.DataFrame) -> list[object]:
-    return [column for column in frame.columns if column not in _LABEL_COLUMNS]
+    """The frame's session columns, oldest first (stock data written before
+    4.17.0 could list a session out of order)."""
+    return in_date_order(column for column in frame.columns if column not in _LABEL_COLUMNS)
 
 
 def _require_labels(frame: pd.DataFrame, indicator: str) -> None:

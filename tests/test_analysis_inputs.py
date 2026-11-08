@@ -103,15 +103,15 @@ def test_align_market_data_rejects_missing_columns(data: pd.DataFrame, message: 
 
 def _all_inputs() -> dict[str, pd.DataFrame]:
     return {
-        "df_macd_dif": _frame(-1, 0, 1),
-        "df_macd_signal": _frame(0, 0, 0),
-        "df_macd_histogram": _frame(-1, 0, 1),
-        "df_open_prices": _frame(99, 100, 101),
-        "df_high_prices": _frame(101, 102, 103),
-        "df_low_prices": _frame(98, 99, 100),
-        "df_volume": _frame(1000, 3000, 1000),
-        "df_volume_moving_average": _frame(1000, 1000, 1000),
-        "df_short_rsi": _frame(20, 25, 30),
+        "macd_dif": _frame(-1, 0, 1),
+        "macd_signal": _frame(0, 0, 0),
+        "macd_histogram": _frame(-1, 0, 1),
+        "open": _frame(99, 100, 101),
+        "high": _frame(101, 102, 103),
+        "low": _frame(98, 99, 100),
+        "volume": _frame(1000, 3000, 1000),
+        "volume_ma": _frame(1000, 1000, 1000),
+        "short_rsi": _frame(20, 25, 30),
     }
 
 
@@ -129,16 +129,18 @@ def test_run_analyze_with_every_optional_input_and_strategy(
 
     analysis.run_analyze(
         DATES[-1],
-        _frame(25, 26, 27),
-        _frame(-1, 0, 1),
-        _frame(100, 101, 102),
+        analysis.AnalysisFrames(
+            long_rsi=_frame(25, 26, 27),
+            bias=_frame(-1, 0, 1),
+            close=_frame(100, 101, 102),
+            **_all_inputs(),
+        ),
         df_vip=pd.DataFrame({"code": ["2330"]}),
         enabled_trackers=trackers,
-        **_all_inputs(),
     )
 
     result = pd.read_excel(
-        tmp_path / f"{DATES[-1]}_analyze_result.xlsx", sheet_name="Analyze Result"
+        tmp_path / "output" / f"{DATES[-1]}_analyze_result.xlsx", sheet_name="Analyze Result"
     )
     descriptions = result["Description"].tolist()
     assert descriptions[:3] == ["Evaluation", "Close", "Open"]
@@ -148,10 +150,10 @@ def test_run_analyze_with_every_optional_input_and_strategy(
 @pytest.mark.parametrize(
     ("trackers", "drop", "message"),
     [
-        (["Volume & Chip Oscillation"], ("df_open_prices", "df_high_prices", "df_low_prices",
-         "df_volume", "df_volume_moving_average"), "啟用成交量與籌碼震盪策略時必須提供"),
-        (["Bottom Rebound"], ("df_macd_histogram",), "MACD 分析資料必須同時提供"),
-        (["MACD Short Swing"], ("df_macd_dif", "df_macd_signal", "df_macd_histogram"),
+        (["Volume & Chip Oscillation"], ("open", "high", "low",
+         "volume", "volume_ma"), "啟用成交量與籌碼震盪策略時必須提供"),
+        (["Bottom Rebound"], ("macd_histogram",), "MACD 分析資料必須同時提供"),
+        (["MACD Short Swing"], ("macd_dif", "macd_signal", "macd_histogram"),
          "啟用 MACD 策略時必須提供"),
     ],
 )
@@ -167,8 +169,14 @@ def test_run_analyze_requires_the_inputs_of_enabled_strategies(
 
     with pytest.raises(ValueError, match=message):
         analysis.run_analyze(
-            DATES[-1], _frame(25, 26, 27), _frame(-1, 0, 1), _frame(100, 101, 102),
-            enabled_trackers=trackers, **inputs,
+            DATES[-1],
+            analysis.AnalysisFrames(
+                long_rsi=_frame(25, 26, 27),
+                bias=_frame(-1, 0, 1),
+                close=_frame(100, 101, 102),
+                **inputs,
+            ),
+            enabled_trackers=trackers,
         )
 
 
@@ -179,6 +187,12 @@ def test_run_analyze_requires_a_code_column_in_the_vip_list(
 
     with pytest.raises(ValueError, match="VIP 股票清單缺少 code 欄位"):
         analysis.run_analyze(
-            DATES[-1], _frame(25, 26, 27), _frame(-1, 0, 1), _frame(100, 101, 102),
-            df_vip=pd.DataFrame({"stock": ["2330"]}), enabled_trackers=["Bottom Rebound"],
+            DATES[-1],
+            analysis.AnalysisFrames(
+                long_rsi=_frame(25, 26, 27),
+                bias=_frame(-1, 0, 1),
+                close=_frame(100, 101, 102),
+            ),
+            df_vip=pd.DataFrame({"stock": ["2330"]}),
+            enabled_trackers=["Bottom Rebound"],
         )

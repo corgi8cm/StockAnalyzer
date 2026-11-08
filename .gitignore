@@ -23,3 +23,4 @@ htmlcov/
 # The daily GitHub Actions report reads this stock list.
 !etf_200.xlsx
 *.eml
+output/

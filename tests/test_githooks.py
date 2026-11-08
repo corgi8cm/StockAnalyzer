@@ -37,3 +37,12 @@ def test_pre_push_hook_stops_at_the_first_failure() -> None:
 def test_hooks_keep_lf_line_endings() -> None:
     assert ".githooks/* text eol=lf" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert b"\r\n" not in HOOK.read_bytes()
+
+
+def test_ci_tests_each_pushed_commit_once() -> None:
+    # master is rebased onto develop and pushed with it: the same commit.
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+
+    assert triggers["push"] == {"branches": ["develop"]}
+    assert {"pull_request", "workflow_dispatch"} <= triggers.keys()

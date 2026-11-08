@@ -14,6 +14,8 @@ import shioaji as sj
 from tqdm import tqdm
 
 from src.analysis import (
+    AnalysisFrames,
+    ReportContext,
     align_market_data_to_analysis_dates,
     run_analyze,
     validate_analysis_config,
@@ -55,6 +57,7 @@ from src.parser import (
     describe_target_price,
     target_price_settings,
 )
+from src.paths import dated_output
 from src.report_generator import (
     CalculationReportBuilder,
     FundamentalsReportBuilder,
@@ -404,11 +407,11 @@ def generate_fundamentals_and_filter(
 
 
 def _stock_data_path(date: str) -> str:
-    return f"{date}{STOCK_DATA_FILENAME_SUFFIX}"
+    return str(dated_output(date, STOCK_DATA_FILENAME_SUFFIX))
 
 
 def _calculation_report_path(date: str) -> str:
-    return f"{date}{CALCULATION_REPORT_FILENAME_SUFFIX}"
+    return str(dated_output(date, CALCULATION_REPORT_FILENAME_SUFFIX))
 
 
 def _read_optional_sheet(path: str, sheet_name: str) -> pd.DataFrame | None:
@@ -496,40 +499,40 @@ def _analyze(
 
     optional_data: dict[str, pd.DataFrame] = {}
     if BottomRebound.NAME in enabled_trackers:
-        optional_data["df_short_rsi"] = pd.read_excel(
+        optional_data["short_rsi"] = pd.read_excel(
             calculation_report, sheet_name=SHEET_SHORT_TERM_RSI
         )
     if MACDTracker.NAME in enabled_trackers:
         for key, sheet_name in (
-            ("df_macd_dif", SHEET_MACD_DIF),
-            ("df_macd_signal", SHEET_MACD_SIGNAL),
-            ("df_macd_histogram", SHEET_MACD_HISTOGRAM),
+            ("macd_dif", SHEET_MACD_DIF),
+            ("macd_signal", SHEET_MACD_SIGNAL),
+            ("macd_histogram", SHEET_MACD_HISTOGRAM),
         ):
             optional_data[key] = pd.read_excel(
                 calculation_report, sheet_name=sheet_name
             )
     if VolumeChipOscillationTracker.NAME in enabled_trackers:
         for key, sheet_name, label in (
-            ("df_open_prices", SHEET_OPEN_PRICES, "開盤價"),
-            ("df_high_prices", SHEET_HIGH_PRICES, "最高價"),
-            ("df_low_prices", SHEET_LOW_PRICES, "最低價"),
-            ("df_volume", SHEET_VOLUME, "成交量"),
+            ("open", SHEET_OPEN_PRICES, "開盤價"),
+            ("high", SHEET_HIGH_PRICES, "最高價"),
+            ("low", SHEET_LOW_PRICES, "最低價"),
+            ("volume", SHEET_VOLUME, "成交量"),
         ):
             optional_data[key] = align_market_data_to_analysis_dates(
                 pd.read_excel(stock_data, sheet_name=sheet_name),
                 label,
                 analysis_dates,
             )
-        optional_data["df_volume_moving_average"] = pd.read_excel(
+        optional_data["volume_ma"] = pd.read_excel(
             calculation_report, sheet_name=SHEET_VOLUME_MOVING_AVERAGE
         )
-    if config.backtest_fill == FILL_NEXT_OPEN and "df_open_prices" not in optional_data:
+    if config.backtest_fill == FILL_NEXT_OPEN and "open" not in optional_data:
         try:
             open_prices = pd.read_excel(stock_data, sheet_name=SHEET_OPEN_PRICES)
         except ValueError:
             logger.warning("股票資料沒有 %s 工作表，無法以隔日開盤價成交。", SHEET_OPEN_PRICES)
         else:
-            optional_data["df_open_prices"] = align_market_data_to_analysis_dates(
+            optional_data["open"] = align_market_data_to_analysis_dates(
                 open_prices, "開盤價", analysis_dates
             )
 
@@ -537,7 +540,7 @@ def _analyze(
     target_prices = _read_optional_sheet(calculation_report, SHEET_TARGET_PRICES)
     target_price_method: str | None = None
     if target_prices is not None:
-        optional_data["df_target_prices"] = align_market_data_to_analysis_dates(
+        optional_data["target_price"] = align_market_data_to_analysis_dates(
             target_prices, "目標價", analysis_dates
         )
         strategy = _read_optional_sheet(calculation_report, SHEET_TARGET_PRICE_STRATEGY)
@@ -563,18 +566,17 @@ def _analyze(
 
     suggestions = run_analyze(
         date,
-        long_rsi,
-        short_bias,
-        close_prices,
+        AnalysisFrames(long_rsi=long_rsi, bias=short_bias, close=close_prices, **optional_data),
         vip_data,
         config=config,
         enabled_trackers=enabled_trackers,
-        us_market_moves=us_market_moves,
-        us_market_history=us_market_history,
-        target_price_method=target_price_method,
-        sector_flows=sector_flows,
-        suggestion_tracking=suggestion_tracking,
-        **optional_data,
+        context=ReportContext(
+            us_market_moves=us_market_moves,
+            us_market_history=us_market_history,
+            target_price_method=target_price_method,
+            sector_flows=sector_flows,
+            suggestion_tracking=suggestion_tracking,
+        ),
     )
     record_suggestions(price_cache, report_date, suggestions)
 

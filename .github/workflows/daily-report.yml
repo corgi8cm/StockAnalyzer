@@ -117,7 +117,7 @@ jobs:
         with:
           name: daily-report-${{ github.run_id }}
           path: |
-            *_analyze_result.xlsx
-            *_analysis_report.html
+            output/*_analyze_result.xlsx
+            output/*_analysis_report.html
           if-no-files-found: ignore
           retention-days: 14
