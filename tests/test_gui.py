@@ -994,7 +994,7 @@ def test_download_defaults_to_one_year_of_kbars() -> None:
         if field.key == "data_duration"
     ]
 
-    assert data_duration.default == "365"
+    assert data_duration.default == "650"
     assert _field_validation_error(data_duration, data_duration.default) is None
 
 
@@ -1095,7 +1095,7 @@ def test_indicator_history_defaults_to_300_days() -> None:
         if field.key == "calculate_duration"
     ]
 
-    assert calculate_duration.default == "300"
+    assert calculate_duration.default == "540"
     assert _field_validation_error(calculate_duration, calculate_duration.default) is None
 
 

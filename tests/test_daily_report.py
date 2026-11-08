@@ -52,8 +52,8 @@ def test_mail_settings_name_missing_variables() -> None:
 
 
 def test_form_defaults_follow_gui() -> None:
-    assert daily_report.form_default("data_duration") == "365"
-    assert daily_report.form_default("calculate_duration") == "300"
+    assert daily_report.form_default("data_duration") == "650"
+    assert daily_report.form_default("calculate_duration") == "540"
     with pytest.raises(KeyError):
         daily_report.form_default("no_such_field")
 
@@ -117,9 +117,9 @@ def test_trading_day_runs_download_calculate_analyze_with_gui_defaults(
     )
     assert workflow_calls == [
         ("download_data", {"from_list": "etf_200.xlsx", "date": "2026-10-30",
-                           "data_duration": 365, "api_key": "key.yaml",
+                           "data_duration": 650, "api_key": "key.yaml",
                            "api_key_name": "DailyReport"}),
-        ("calculate", {"date": "2026-10-30", "calculate_duration": 300}),
+        ("calculate", {"date": "2026-10-30", "calculate_duration": 540}),
         ("analyze", {"date": "2026-10-30", "vip": None,
                      "enabled_trackers": [
                          "Drawdown Refill", "Bottom Rebound", "Top Pullback",

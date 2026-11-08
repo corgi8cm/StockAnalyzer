@@ -482,7 +482,7 @@ class VolumeChipOscillationTracker(Tracker):
         low_high_score: float = 2.0,
         low_mild_score: float = 1.0,
         reversal_score: float = 1.0,
-        buy_score_threshold: float = 3.0,
+        buy_score_threshold: float = 4.0,
     ) -> None:
         if low_days <= 0:
             raise ValueError("Volume-chip low period must be positive.")

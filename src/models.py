@@ -84,7 +84,9 @@ class AnalysisConfig:
     volume_chip_low_high_score: float = 2.0
     volume_chip_low_mild_score: float = 1.0
     volume_chip_reversal_score: float = 1.0
-    volume_chip_buy_score_threshold: float = 3.0
+    # 4 needs both a volume surge and a recent low (2 points each); at 3,
+    # either one plus almost any candle with a lower shadow was a BUY.
+    volume_chip_buy_score_threshold: float = 4.0
     volume_long_term_range: int = 5
     volume_short_term_range: int = 1
     increase_rate_duration: int = 30
