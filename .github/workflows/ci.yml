@@ -1,9 +1,12 @@
 name: CI
 
 on:
+  # master is rebased onto develop and pushed with it, so both point at the
+  # same commit; testing develop covers master too. Run by hand when needed.
   push:
-    branches: [master, develop]
+    branches: [develop]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
