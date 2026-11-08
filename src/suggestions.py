@@ -22,7 +22,7 @@ from pathlib import Path
 from src.trade_report import StockAnalysis, load_stock_analyses
 
 BUY_WIN_RATE_THRESHOLD = 60.0
-BUY_MIN_CLOSED_TRADES = 5
+BUY_MIN_CLOSED_TRADES = 8
 SELL_GROSS_RETURN_THRESHOLD = 0.0
 
 
