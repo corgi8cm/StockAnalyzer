@@ -228,12 +228,16 @@ def _run_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     analysis.run_analyze(
         "2026-10-07",
-        frame(75, 76, 72),           # long RSI: >= 70 every day
-        frame(1.0, 0.5, 0.2),         # BIAS keeps falling -> Top Pullback SELL
-        frame(100, 101, 102),
+        analysis.AnalysisFrames(
+            long_rsi=frame(75, 76, 72),
+            bias=frame(1.0, 0.5, 0.2),
+            close=frame(100, 101, 102),
+        ),
         enabled_trackers=["Top Pullback"],
-        us_market_moves=history.moves_before(D(2026, 10, 7)),
-        us_market_history=history,
+        context=analysis.ReportContext(
+            us_market_moves=history.moves_before(D(2026, 10, 7)),
+            us_market_history=history,
+        ),
     )
     return tmp_path / "2026-10-07_analyze_result.xlsx"
 

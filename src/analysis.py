@@ -381,162 +381,124 @@ def align_market_data_to_analysis_dates(
     return market_data.loc[:, ["code", "name", *analysis_dates]]
 
 
+@dataclasses.dataclass(frozen=True)
+class AnalysisFrames:
+    """The per-stock inputs of :func:`run_analyze`.
+
+    Each frame has ``code`` and ``name`` columns and one column per analysis
+    date, for the same stocks and dates as ``long_rsi``. Fields are named
+    after the :class:`DailyBar` fields they feed, plus ``target_price``.
+    Open prices alone only fill backtested trades; the other Volume & Chip
+    Oscillation inputs and the MACD inputs come in complete groups.
+    """
+
+    long_rsi: pd.DataFrame
+    bias: pd.DataFrame
+    close: pd.DataFrame
+    short_rsi: pd.DataFrame | None = None
+    macd_dif: pd.DataFrame | None = None
+    macd_signal: pd.DataFrame | None = None
+    macd_histogram: pd.DataFrame | None = None
+    open: pd.DataFrame | None = None
+    high: pd.DataFrame | None = None
+    low: pd.DataFrame | None = None
+    volume: pd.DataFrame | None = None
+    volume_ma: pd.DataFrame | None = None
+    # Adds a Target Price row after each stock's Close (and Open) row.
+    target_price: pd.DataFrame | None = None
+
+    def provided(self) -> dict[str, pd.DataFrame]:
+        """The frames given, by field name, in field order."""
+        return {
+            field.name: frame
+            for field in dataclasses.fields(self)
+            if (frame := getattr(self, field.name)) is not None
+        }
+
+
+_FRAME_LABELS = {
+    "long_rsi": "長期 RSI",
+    "bias": "短期 BIAS",
+    "close": "收盤價",
+    "short_rsi": "短期 RSI",
+    "macd_dif": "MACD DIF",
+    "macd_signal": "MACD Signal",
+    "macd_histogram": "MACD Histogram",
+    "open": "開盤價",
+    "high": "最高價",
+    "low": "最低價",
+    "volume": "成交量",
+    "volume_ma": "成交量均線",
+    "target_price": "目標價",
+}
+
+
+@dataclasses.dataclass(frozen=True)
+class ReportContext:
+    """What the HTML signal report shows besides the analysis itself.
+
+    ``us_market_moves`` is shown at the top and ``us_market_history`` next to
+    every signal (see :func:`generate_signal_html_report`).
+    ``target_price_method`` describes how the target prices were calculated,
+    ``sector_flows`` adds the industry fund-flow chart and sheet, and
+    ``suggestion_tracking`` how earlier suggestions turned out.
+    """
+
+    us_market_moves: list[UsMarketMove] | None = None
+    us_market_history: UsMarketHistory | None = None
+    target_price_method: str | None = None
+    sector_flows: Sequence[SectorFlowReport] | None = None
+    suggestion_tracking: SuggestionTracking | None = None
+
+
+def _check_frame_groups(
+    provided: Mapping[str, pd.DataFrame], enabled_trackers: list[str] | None
+) -> None:
+    for group, message in _INPUT_GROUPS:
+        # Open prices alone are fine: they only fill backtested trades.
+        if (group & provided.keys()) - {"open"} and not group <= provided.keys():
+            raise ValueError(message)
+    for tracker in TRACKER_CLASSES:
+        if (
+            tracker.NAME in _MISSING_INPUT_MESSAGES
+            and tracker.NAME in (enabled_trackers or [])
+            and not tracker.REQUIRED_FIELDS <= provided.keys()
+        ):
+            raise ValueError(_MISSING_INPUT_MESSAGES[tracker.NAME])
+
+
 def run_analyze(
     date: str,
-    df_long_rsi: pd.DataFrame,
-    df_short_bias: pd.DataFrame,
-    df_close_prices: pd.DataFrame,
+    frames: AnalysisFrames,
     df_vip: pd.DataFrame | None = None,
     config: AnalysisConfig | None = None,
     enabled_trackers: list[str] | None = None,
-    df_macd_dif: pd.DataFrame | None = None,
-    df_macd_signal: pd.DataFrame | None = None,
-    df_macd_histogram: pd.DataFrame | None = None,
-    df_open_prices: pd.DataFrame | None = None,
-    df_high_prices: pd.DataFrame | None = None,
-    df_low_prices: pd.DataFrame | None = None,
-    df_volume: pd.DataFrame | None = None,
-    df_volume_moving_average: pd.DataFrame | None = None,
-    df_short_rsi: pd.DataFrame | None = None,
-    us_market_moves: list[UsMarketMove] | None = None,
-    us_market_history: UsMarketHistory | None = None,
-    df_target_prices: pd.DataFrame | None = None,
-    target_price_method: str | None = None,
-    sector_flows: Sequence[SectorFlowReport] | None = None,
-    suggestion_tracking: SuggestionTracking | None = None,
+    context: ReportContext | None = None,
 ) -> TradeSuggestions:
     """Evaluate selected trackers, write analysis and signal reports, and
-    return the trade suggestions shown in the report.
-
-    ``us_market_moves`` is shown at the top of the HTML signal report and
-    ``us_market_history`` next to every signal (see
-    :func:`generate_signal_html_report`). ``df_target_prices`` adds a
-    Target Price row after each stock's Close (and Open) row, and
-    ``target_price_method`` describes how it was calculated. ``sector_flows``
-    adds the industry fund-flow chart and sheet, and ``suggestion_tracking``
-    how earlier suggestions turned out.
-    """
+    return the trade suggestions shown in the report."""
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     config = config or AnalysisConfig()
+    context = context or ReportContext()
     validate_analysis_config(config)
-    long_rsi_rows, date_columns = _rows_by_stock_code(
-        df_long_rsi, "長期 RSI"
-    )
-    short_rsi_rows: pd.DataFrame | None = None
-    if df_short_rsi is not None:
-        short_rsi_rows, _ = _rows_by_stock_code(
-            df_short_rsi,
-            "短期 RSI",
-            expected_codes=set(long_rsi_rows.index),
-            expected_dates=date_columns,
-        )
-    elif BottomRebound.NAME in (enabled_trackers or [BottomRebound.NAME]):
+    provided = frames.provided()
+    long_rsi_rows, date_columns = _rows_by_stock_code(frames.long_rsi, _FRAME_LABELS["long_rsi"])
+    rows_by_field = {"long_rsi": long_rsi_rows}
+    for field, frame in provided.items():
+        if field != "long_rsi":
+            rows_by_field[field], _ = _rows_by_stock_code(
+                frame,
+                _FRAME_LABELS[field],
+                expected_codes=set(long_rsi_rows.index),
+                expected_dates=date_columns,
+            )
+    if frames.short_rsi is None and BottomRebound.NAME in (
+        enabled_trackers or [BottomRebound.NAME]
+    ):
         logger.warning(
             "未提供短期 RSI；Bottom Rebound 的 RSI 變化改用長期 RSI 計算。"
         )
-    short_bias_rows, _ = _rows_by_stock_code(
-        df_short_bias,
-        "短期 BIAS",
-        expected_codes=set(long_rsi_rows.index),
-        expected_dates=date_columns,
-    )
-    close_price_rows, _ = _rows_by_stock_code(
-        df_close_prices,
-        "收盤價",
-        expected_codes=set(long_rsi_rows.index),
-        expected_dates=date_columns,
-    )
-    volume_chip_frames = (
-        df_open_prices,
-        df_high_prices,
-        df_low_prices,
-        df_volume,
-        df_volume_moving_average,
-    )
-    # Open prices alone are fine: they only fill backtested trades.
-    if any(frame is not None for frame in volume_chip_frames[1:]) and not all(
-        frame is not None for frame in volume_chip_frames
-    ):
-        raise ValueError(
-            "成交量與籌碼震盪分析資料必須同時提供 Open、High、Low、Volume 與 Volume MA。"
-        )
-    if (
-        VolumeChipOscillationTracker.NAME in (enabled_trackers or [])
-        and not all(frame is not None for frame in volume_chip_frames)
-    ):
-        raise ValueError(
-            "啟用成交量與籌碼震盪策略時必須提供 Open、High、Low、Volume 與 Volume MA。"
-        )
-    open_price_rows: pd.DataFrame | None = None
-    if df_open_prices is not None:
-        open_price_rows, _ = _rows_by_stock_code(
-            df_open_prices,
-            "開盤價",
-            expected_codes=set(long_rsi_rows.index),
-            expected_dates=date_columns,
-        )
-    volume_chip_rows: tuple[pd.DataFrame, ...] | None = None
-    if all(frame is not None for frame in volume_chip_frames):
-        labels = (
-            "開盤價",
-            "最高價",
-            "最低價",
-            "成交量",
-            "成交量均線",
-        )
-        volume_chip_rows = tuple(
-            _rows_by_stock_code(
-                frame,
-                label,
-                expected_codes=set(long_rsi_rows.index),
-                expected_dates=date_columns,
-            )[0]
-            for frame, label in zip(volume_chip_frames, labels)
-            if frame is not None
-        )
-    macd_frames = (df_macd_dif, df_macd_signal, df_macd_histogram)
-    if any(frame is not None for frame in macd_frames) and not all(
-        frame is not None for frame in macd_frames
-    ):
-        raise ValueError("MACD 分析資料必須同時提供 DIF、Signal 與 Histogram。")
-    if MACDTracker.NAME in (enabled_trackers or []) and not all(
-        frame is not None for frame in macd_frames
-    ):
-        raise ValueError("啟用 MACD 策略時必須提供 DIF、Signal 與 Histogram。")
-    macd_rows: tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame] | None = None
-    if (
-        df_macd_dif is not None
-        and df_macd_signal is not None
-        and df_macd_histogram is not None
-    ):
-        macd_rows = (
-            _rows_by_stock_code(
-                df_macd_dif,
-                "MACD DIF",
-                expected_codes=set(long_rsi_rows.index),
-                expected_dates=date_columns,
-            )[0],
-            _rows_by_stock_code(
-                df_macd_signal,
-                "MACD Signal",
-                expected_codes=set(long_rsi_rows.index),
-                expected_dates=date_columns,
-            )[0],
-            _rows_by_stock_code(
-                df_macd_histogram,
-                "MACD Histogram",
-                expected_codes=set(long_rsi_rows.index),
-                expected_dates=date_columns,
-            )[0],
-        )
-    target_price_rows: pd.DataFrame | None = None
-    if df_target_prices is not None:
-        target_price_rows, _ = _rows_by_stock_code(
-            df_target_prices,
-            "目標價",
-            expected_codes=set(long_rsi_rows.index),
-            expected_dates=date_columns,
-        )
+    _check_frame_groups(provided, enabled_trackers)
     if df_vip is not None:
         if "code" not in df_vip.columns:
             raise ValueError("VIP 股票清單缺少 code 欄位。")
@@ -554,21 +516,15 @@ def run_analyze(
         "套用於清單內股票" if df_vip is not None else "未使用",
     )
 
-    rows_by_input: dict[str, pd.DataFrame] = {
-        "long_rsi": long_rsi_rows,
-        "bias": short_bias_rows,
-        "close": close_price_rows,
+    # Strategy inputs; open prices count only with the rest of their group.
+    volume_chip = next(group for group, _ in _INPUT_GROUPS if "open" in group)
+    rows_by_input = {
+        field: rows
+        for field, rows in rows_by_field.items()
+        if field in _BAR_FIELDS and (field not in volume_chip or volume_chip <= provided.keys())
     }
-    if short_rsi_rows is not None:
-        rows_by_input["short_rsi"] = short_rsi_rows
-    if macd_rows is not None:
-        rows_by_input.update(
-            zip(("macd_dif", "macd_signal", "macd_histogram"), macd_rows)
-        )
-    if volume_chip_rows is not None:
-        rows_by_input.update(
-            zip(("open", "high", "low", "volume", "volume_ma"), volume_chip_rows)
-        )
+    open_price_rows = rows_by_field.get("open")
+    target_price_rows = rows_by_field.get("target_price")
     for code in long_rsi_rows.index:
         stock_series = build_stock_analysis_series(
             {field: rows.loc[code] for field, rows in rows_by_input.items()},
@@ -607,8 +563,8 @@ def run_analyze(
         stock_analyses_from_report(
             df_analyze_result.reset_index(), "產生報表", strict=False, backtest=backtest
         ),
-        us_market_moves=us_market_moves,
-        us_market_history=us_market_history,
+        us_market_moves=context.us_market_moves,
+        us_market_history=context.us_market_history,
     )
     filename = f"{date_obj}{ANALYZE_RESULT_FILENAME_SUFFIX}"
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
@@ -620,8 +576,8 @@ def run_analyze(
         backtest_settings_sheet(backtest).to_excel(
             writer, sheet_name=SHEET_BACKTEST_SETTINGS, index=False
         )
-        if sector_flows:
-            sector_flow_sheet(sector_flows).to_excel(
+        if context.sector_flows:
+            sector_flow_sheet(context.sector_flows).to_excel(
                 writer, sheet_name=SHEET_SECTOR_FLOW, index=False
             )
 
@@ -632,13 +588,13 @@ def run_analyze(
     generate_signal_html_report(
         df_analyze_result,
         report_filename,
-        us_market_moves=us_market_moves,
-        us_market_history=us_market_history,
-        target_price_method=target_price_method,
+        us_market_moves=context.us_market_moves,
+        us_market_history=context.us_market_history,
+        target_price_method=context.target_price_method,
         backtest=backtest,
-        sector_flows=sector_flows,
+        sector_flows=context.sector_flows,
         suggestions=suggestions,
-        suggestion_tracking=suggestion_tracking,
+        suggestion_tracking=context.suggestion_tracking,
     )
     logger.info("Saved the analysis report to %s", report_filename)
     return suggestions

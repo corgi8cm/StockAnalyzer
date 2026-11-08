@@ -88,3 +88,20 @@ def fake_contracts(stocks: dict[str, object]) -> object:
         get=lambda code, security_type=None: code if code in stocks else None,
         info=lambda base: stocks[base],
     )
+
+
+def analyze_call(*args: object, **kwargs: object) -> dict[str, object]:
+    """A ``run_analyze`` call as one mapping, for fakes that capture it: the
+    keyword arguments, the given frames by field name and the report
+    context's fields."""
+    from src.analysis import AnalysisFrames, ReportContext
+
+    flat: dict[str, object] = {
+        key: value for key, value in kwargs.items() if key != "context"
+    }
+    frames = next(arg for arg in args if isinstance(arg, AnalysisFrames))
+    flat.update(frames.provided())
+    context = kwargs.get("context") or ReportContext()
+    assert isinstance(context, ReportContext)
+    flat.update(vars(context))
+    return flat

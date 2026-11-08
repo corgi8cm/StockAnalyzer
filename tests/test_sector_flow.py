@@ -24,6 +24,7 @@ from src.sector_flow import (
 )
 from src.sector_flow_html import _axis_limit, labelled_categories, sector_flow_html
 from src.signal_report import generate_signal_html_report
+from tests.conftest import analyze_call
 
 D = datetime.date
 # Newest first: the period is the latest session(s), then the starting
@@ -296,8 +297,16 @@ def test_signal_report_and_workbook_include_the_flows(
     flows = [_report(_flow("24", 4e11, 2.0, 3.0))]
 
     analysis.run_analyze(
-        "2026-10-30", frame(25, 25), frame(0.1, 0.2), frame(100, 101),
-        enabled_trackers=["Bottom Rebound"], sector_flows=flows,
+        "2026-10-30",
+        analysis.AnalysisFrames(
+            long_rsi=frame(25, 25),
+            bias=frame(0.1, 0.2),
+            close=frame(100, 101),
+        ),
+        enabled_trackers=["Bottom Rebound"],
+        context=analysis.ReportContext(
+            sector_flows=flows,
+        ),
     )
 
     sheet = pd.read_excel(tmp_path / "2026-10-30_analyze_result.xlsx", sheet_name="產業資金流向")
@@ -330,7 +339,12 @@ def test_workbook_has_no_flow_sheet_without_flows(
     frame = lambda *values: pd.DataFrame([["2330", "TSMC", *values]], columns=columns)  # noqa: E731
 
     analysis.run_analyze(
-        "2026-10-30", frame(25, 25), frame(0.1, 0.2), frame(100, 101),
+        "2026-10-30",
+        analysis.AnalysisFrames(
+            long_rsi=frame(25, 25),
+            bias=frame(0.1, 0.2),
+            close=frame(100, 101),
+        ),
         enabled_trackers=["Bottom Rebound"],
     )
 
@@ -397,7 +411,7 @@ def test_analyze_step_passes_flows_from_the_working_folder_cache(
     monkeypatch.setattr(pd, "read_excel", read_excel)
     monkeypatch.setattr(workflow, "fetch_us_market_history", lambda *_: UsMarketHistory({}))
     monkeypatch.setattr(workflow, "load_sector_flows", load)
-    monkeypatch.setattr(workflow, "run_analyze", lambda *args, **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(workflow, "run_analyze", lambda *args, **kwargs: captured.update(analyze_call(*args, **kwargs)))
 
     workflow.analyze(date="2026-10-15", vip=None, enabled_trackers=["Top Pullback"])
 

@@ -30,9 +30,11 @@ def test_run_analyze_writes_excel_and_signal_chart(
 
     analysis.run_analyze(
         "2026-10-13",
-        long_rsi,
-        short_bias,
-        close_prices,
+        analysis.AnalysisFrames(
+            long_rsi=long_rsi,
+            bias=short_bias,
+            close=close_prices,
+        ),
     )
 
     assert (tmp_path / "2026-10-13_analyze_result.xlsx").is_file()
@@ -76,9 +78,11 @@ def test_run_analyze_aligns_input_rows_by_stock_code(
 
     analysis.run_analyze(
         "2026-10-13",
-        long_rsi,
-        short_bias,
-        close_prices,
+        analysis.AnalysisFrames(
+            long_rsi=long_rsi,
+            bias=short_bias,
+            close=close_prices,
+        ),
         enabled_trackers=[],
     )
 
@@ -96,9 +100,11 @@ def test_run_analyze_rejects_mismatched_input_stocks() -> None:
     with pytest.raises(ValueError, match="股票代號不一致"):
         analysis.run_analyze(
             "2026-10-13",
-            long_rsi,
-            short_bias,
-            close_prices,
+            analysis.AnalysisFrames(
+                long_rsi=long_rsi,
+                bias=short_bias,
+                close=close_prices,
+            ),
             enabled_trackers=[],
         )
 
@@ -461,12 +467,14 @@ def test_run_analyze_passes_short_rsi_rows_to_bottom_rebound(
 
     analysis.run_analyze(
         "2026-10-07",
-        frame(25, 26),
-        frame(-1, 0),
-        frame(100, 101),
+        analysis.AnalysisFrames(
+            long_rsi=frame(25, 26),
+            bias=frame(-1, 0),
+            close=frame(100, 101),
+            short_rsi=frame(40, 20),
+        ),
         config=AnalysisConfig(bottom_rebound_rsi_change_min=-5),
         enabled_trackers=["Bottom Rebound"],
-        df_short_rsi=frame(40, 20),
     )
 
     rows = captured["results"]
@@ -484,11 +492,13 @@ def test_run_analyze_rejects_short_rsi_for_other_stocks(
     with pytest.raises(ValueError, match="短期 RSI 股票代號不一致"):
         analysis.run_analyze(
             "2026-10-07",
-            frame,
-            frame,
-            frame,
+            analysis.AnalysisFrames(
+                long_rsi=frame,
+                bias=frame,
+                close=frame,
+                short_rsi=pd.DataFrame([["2317", "Hon Hai", 1]], columns=columns),
+            ),
             enabled_trackers=["Bottom Rebound"],
-            df_short_rsi=pd.DataFrame([["2317", "Hon Hai", 1]], columns=columns),
         )
 
 
@@ -502,9 +512,11 @@ def test_run_analyze_matches_numeric_and_text_stock_codes(
 
     analysis.run_analyze(
         "2026-10-07",
-        pd.DataFrame([["0050", "ETF", 50]], columns=columns),
-        pd.DataFrame([[50, "ETF", 0]], columns=columns),
-        pd.DataFrame([[50.0, "ETF", 100]], columns=columns),
+        analysis.AnalysisFrames(
+            long_rsi=pd.DataFrame([["0050", "ETF", 50]], columns=columns),
+            bias=pd.DataFrame([[50, "ETF", 0]], columns=columns),
+            close=pd.DataFrame([[50.0, "ETF", 100]], columns=columns),
+        ),
         enabled_trackers=["Top Pullback"],
     )
 
@@ -534,10 +546,17 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
     history = UsMarketHistory({})
 
     analysis.run_analyze(
-        "2026-10-07", frame, frame, frame,
+        "2026-10-07",
+        analysis.AnalysisFrames(
+            long_rsi=frame,
+            bias=frame,
+            close=frame,
+        ),
         enabled_trackers=["Top Pullback"],
-        us_market_moves=moves,
-        us_market_history=history,
+        context=analysis.ReportContext(
+            us_market_moves=moves,
+            us_market_history=history,
+        ),
     )
 
     assert received == {
@@ -594,12 +613,16 @@ def test_run_analyze_adds_target_prices_to_reports(
 
     analysis.run_analyze(
         "2026-10-13",
-        long_rsi,
-        short_bias,
-        close_prices,
+        analysis.AnalysisFrames(
+            long_rsi=long_rsi,
+            bias=short_bias,
+            close=close_prices,
+            target_price=target_prices,
+        ),
         enabled_trackers=["Bottom Rebound"],
-        df_target_prices=target_prices,
-        target_price_method="ATR 倍數：收盤價 + 2 × 14 日 ATR",
+        context=analysis.ReportContext(
+            target_price_method="ATR 倍數：收盤價 + 2 × 14 日 ATR",
+        ),
     )
 
     workbook = tmp_path / "2026-10-13_analyze_result.xlsx"
@@ -625,10 +648,12 @@ def test_run_analyze_rejects_target_prices_for_other_stocks() -> None:
     with pytest.raises(ValueError, match="目標價 股票代號不一致"):
         analysis.run_analyze(
             "2026-10-13",
-            frame,
-            frame,
-            frame,
-            df_target_prices=pd.DataFrame([["2317", "Hon Hai", 60]], columns=columns),
+            analysis.AnalysisFrames(
+                long_rsi=frame,
+                bias=frame,
+                close=frame,
+                target_price=pd.DataFrame([["2317", "Hon Hai", 60]], columns=columns),
+            ),
         )
 
 
