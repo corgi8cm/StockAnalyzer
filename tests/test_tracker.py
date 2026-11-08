@@ -510,7 +510,7 @@ def test_volume_chip_tracker_uses_updated_defaults() -> None:
     assert tracker.low_mild_days == 13
     assert tracker.volume_surge_ratio == 1.5
     assert tracker.volume_mild_ratio == 1.3
-    assert tracker.buy_score_threshold == 3.0
+    assert tracker.buy_score_threshold == 4.0
 
 
 def test_volume_chip_oscillation_accepts_lower_wick_reversal() -> None:
@@ -575,7 +575,8 @@ def test_volume_chip_oscillation_ignores_missing_volume_average() -> None:
 
     # New low (2) + green candle (1), no volume points without a valid average.
     assert tracker.score == 3.0
-    assert tracker.evaluate() is Vote.BUY
+    # A low without a volume surge is not enough at the default threshold of 4.
+    assert tracker.evaluate() is Vote.HOLD
 
 
 def test_macd_tracker_resets_cross_streak_on_invalid_session() -> None:
@@ -661,3 +662,18 @@ def test_drawdown_refill_records_close_of_each_combined_buy() -> None:
     tracker.record_evaluation(Vote.BUY, DailyBar(close=float("nan")))
 
     assert tracker.previous_buy_prices == 100
+
+
+def test_volume_chip_oscillation_needs_both_volume_and_a_low_by_default() -> None:
+    def vote(open_price: float, close: float, volume: float) -> Vote:
+        tracker = VolumeChipOscillationTracker(low_days=2, low_mild_days=3)
+        tracker.step(11, 11.5, 10.5, 11, 100, 100)
+        tracker.step(11, 11.5, 10.5, 11, 100, 100)
+        tracker.step(open_price, max(open_price, close), min(open_price, close) - 0.1, close, volume, 100)
+        return tracker.evaluate()
+
+    # Green candle at a new low with a surge: 1 + 2 + 2.
+    assert vote(9.5, 10, 200) is Vote.BUY
+    # The same candle without the surge, or the surge above the low: 3 points.
+    assert vote(9.5, 10, 100) is Vote.HOLD
+    assert vote(11.5, 12, 200) is Vote.HOLD

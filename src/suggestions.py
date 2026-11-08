@@ -22,7 +22,9 @@ from pathlib import Path
 from src.trade_report import StockAnalysis, load_stock_analyses
 
 BUY_WIN_RATE_THRESHOLD = 60.0
-BUY_MIN_CLOSED_TRADES = 8
+# With the default strategies a stock closes a median of 3 trades a year, so
+# 5 keeps roughly the most-traded quarter of the stocks with a BUY run.
+BUY_MIN_CLOSED_TRADES = 5
 SELL_GROSS_RETURN_THRESHOLD = 0.0
 
 

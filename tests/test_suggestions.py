@@ -78,11 +78,11 @@ def test_buy_suggestion_requires_win_rate_above_60(wins: int, losses: int, expec
 
 @pytest.mark.parametrize(
     ("wins", "expected"),
-    [(7, False), (8, True)],
-    ids=["7-of-7-too-few", "8-of-8"],
+    [(4, False), (5, True)],
+    ids=["4-of-4-too-few", "5-of-5"],
 )
 def test_buy_suggestion_requires_minimum_closed_trades(wins: int, expected: bool) -> None:
-    assert suggestions.BUY_MIN_CLOSED_TRADES == 8
+    assert suggestions.BUY_MIN_CLOSED_TRADES == 5
     suggestion = suggestions.buy_suggestion(_wins_then_buy(wins, losses=0))
 
     assert (suggestion is not None) is expected
