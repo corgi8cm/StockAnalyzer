@@ -23,7 +23,7 @@ from src.constants import (
     SHEET_SECTOR_FLOW,
     TARGET_PRICE_STRATEGIES,
 )
-from src.data_processor import normalize_stock_code
+from src.data_processor import in_date_order, normalize_stock_code
 from src.models import AnalysisConfig
 from src.paths import dated_output
 from src.sector_flow import SectorFlowReport, sector_flow_sheet
@@ -260,9 +260,11 @@ def build_stock_analysis_series(
     evaluation_vote = EvaluationVote().register(active_trackers)
 
     close_row = inputs["close"]
-    data_cols = [
+    # Oldest first: the trackers step through the sessions in this order, and
+    # reports calculated before 4.17.0 could list a session out of order.
+    data_cols = in_date_order(
         column for column in close_row.index if column not in ["code", "name"]
-    ]
+    )
     result_dicts: dict[str, dict[object, object]] = {
         "Evaluation": {},
         "Close": {},

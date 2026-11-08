@@ -2,9 +2,10 @@
 
 import logging
 import math
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import TypeVar, cast
 
 import pandas as pd
 import requests
@@ -12,6 +13,28 @@ import requests
 from src.models import StockCode
 
 logger: logging.Logger = logging.getLogger(__name__)
+T = TypeVar("T")
+
+
+def in_date_order(columns: Iterable[T]) -> list[T]:
+    """Session labels (``20250813``, ``"2025-08-13"``, dates) oldest first.
+
+    The order is kept when any label is not a date.
+    """
+    labels = list(columns)
+    keys = [_session_date(label) for label in labels]
+    if any(key is None for key in keys):
+        return labels
+    order = sorted(range(len(labels)), key=lambda index: cast(date, keys[index]))
+    return [labels[index] for index in order]
+
+
+def _session_date(label: object) -> date | None:
+    if isinstance(label, datetime):
+        return label.date()
+    if isinstance(label, date):
+        return label
+    return DateCalculator.parse_date(str(label))
 
 
 def normalize_stock_code(value: object) -> str | None:

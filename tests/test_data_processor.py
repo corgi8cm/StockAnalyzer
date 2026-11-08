@@ -1,3 +1,4 @@
+import datetime
 import logging
 from datetime import date
 from pathlib import Path
@@ -13,6 +14,7 @@ from src.data_processor import (
     NumericConverter,
     StockCodeFetcher,
     StockFilter,
+    in_date_order,
     normalize_stock_code,
 )
 from src.models import StockCode
@@ -312,3 +314,21 @@ def test_stock_filter_without_logic_returns_empty_list() -> None:
 )
 def test_normalize_stock_code(value: object, expected: str | None) -> None:
     assert normalize_stock_code(value) == expected
+
+
+@pytest.mark.parametrize(
+    ("labels", "expected"),
+    [
+        ([20250812, 20250814, 20250813], [20250812, 20250813, 20250814]),
+        (["2025-08-14", "2025-08-12"], ["2025-08-12", "2025-08-14"]),
+        (
+            [datetime.datetime(2025, 8, 14), datetime.date(2025, 8, 13)],
+            [datetime.date(2025, 8, 13), datetime.datetime(2025, 8, 14)],
+        ),
+        (["d2", "d10", "d1"], ["d2", "d10", "d1"]),
+    ],
+)
+def test_in_date_order_sorts_session_labels_and_keeps_other_labels(
+    labels: list[object], expected: list[object]
+) -> None:
+    assert in_date_order(labels) == expected

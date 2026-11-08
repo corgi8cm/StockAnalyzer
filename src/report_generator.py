@@ -10,7 +10,7 @@ from src.constants import (
     CALCULATION_REPORT_FILENAME_SUFFIX,
     STOCK_DATA_FILENAME_SUFFIX,
 )
-from src.data_processor import CSVReader, NumericConverter
+from src.data_processor import CSVReader, NumericConverter, in_date_order
 from src.paths import dated_output
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -216,7 +216,12 @@ class StockDataReportBuilder:
                     df = data.copy()
                 else:
                     df = pd.DataFrame.from_dict(data, orient="index")
-                    df = df.reindex(list(self.code_name_map))
+                    # The union of the stocks' dates puts a session the first
+                    # stock lacks at the end, so put the sessions back in order.
+                    df = df.reindex(
+                        index=list(self.code_name_map),
+                        columns=in_date_order(df.columns),
+                    )
                     df.insert(0, "code", df.index)
                     df.insert(1, "name", df["code"].map(self.code_name_map))
                 df.to_excel(writer, sheet_name=sheet_name, index=False)

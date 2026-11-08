@@ -651,3 +651,22 @@ def test_target_price_settings_and_description(
 def test_target_price_settings_reject_unknown_strategy() -> None:
     with pytest.raises(ValueError, match="未知的目標價策略"):
         target_price_settings(AnalysisConfig(target_price_strategy="typo"))
+
+
+def test_indicators_read_sessions_oldest_first_whatever_the_column_order() -> None:
+    ordered = pd.DataFrame(
+        [["2330", "TSMC", 10, 12, 11, 15, 14]],
+        columns=["code", "name", 20250811, 20250812, 20250813, 20250814, 20250815],
+    )
+    shuffled = ordered.loc[:, ["code", "name", 20250811, 20250812, 20250814, 20250815, 20250813]]
+
+    def rsi_and_average(close_prices: pd.DataFrame) -> tuple[list[object], list[object]]:
+        rsi = RSIAnalyzer()
+        rsi.set_close_prices(close_prices)
+        long_rsi, _ = rsi.build(2, 2, 3)
+        average = MovingAverageAnalyzer()
+        average.set_close_prices(close_prices)
+        averages = average.build(window_days=2, history_days=3)
+        return long_rsi.iloc[0].tolist(), averages.iloc[0].tolist()
+
+    assert rsi_and_average(shuffled) == rsi_and_average(ordered)

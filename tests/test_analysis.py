@@ -671,3 +671,21 @@ def test_validate_analysis_config_rejects_invalid_target_price_settings(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         analysis.validate_analysis_config(AnalysisConfig(**changes))  # type: ignore[arg-type]
+
+
+def test_build_stock_analysis_series_steps_through_sessions_oldest_first() -> None:
+    # A session listed last by mistake must still be evaluated in date order.
+    def row(values: dict[str, float]) -> pd.Series:
+        return pd.Series({"code": "2330", "name": "TSMC", **values})
+
+    dates = ["2026-10-05", "2026-10-07", "2026-10-06"]
+    close_prices = row(dict(zip(dates, [100, 80, 101])))
+
+    result = analysis.build_stock_analysis_series(
+        _inputs(row(dict.fromkeys(dates, 50)), row(dict.fromkeys(dates, 0)), close_prices),
+        config=AnalysisConfig(drawdown_refill_trigger_ratio=0.85),
+        enabled_trackers=["Drawdown Refill"],
+    )
+
+    assert result[1].index.tolist() == ["2026-10-05", "2026-10-06", "2026-10-07"]
+    assert result[1].tolist() == [100, 101, 80]
