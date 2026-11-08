@@ -5,10 +5,15 @@ from pathlib import Path
 
 import pytest
 
+from src import suggestion_history
 from src.suggestion_history import (
+    BACKUP_COLUMNS,
     BUY,
     SELL,
+    BackupError,
     HorizonStats,
+    export_suggestions,
+    import_suggestions,
     load_suggestion_tracking,
     record_suggestions,
 )
@@ -171,3 +176,96 @@ def test_lists_recent_days_newest_first(tmp_path: Path) -> None:
 
     assert tracking.recorded_days == 4
     assert [day.report_date for day in tracking.days] == [D(2026, 11, 5), D(2026, 11, 4)]
+
+
+# --- backup -----------------------------------------------------------------------
+
+def _days(path: Path) -> list[str]:
+    with closing(sqlite3.connect(path)) as connection:
+        return [row[0] for row in connection.execute(
+            "SELECT DISTINCT report_date FROM suggestion_history ORDER BY 1"
+        )]
+
+
+def test_export_then_import_restores_a_lost_cache(tmp_path: Path) -> None:
+    cache, backup = tmp_path / "c.sqlite3", tmp_path / "backup.csv"
+    record_suggestions(cache, D(2026, 11, 2), TradeSuggestions([_buy("2330", 108.5)], [_sell("2454")]))
+    record_suggestions(cache, D(2026, 11, 3), TradeSuggestions([_buy("2317")], []))
+
+    assert export_suggestions(cache, backup) == 3
+    restored = tmp_path / "restored.sqlite3"
+    assert import_suggestions(restored, backup) == 2
+
+    with closing(sqlite3.connect(restored)) as connection:
+        rows = connection.execute(
+            "SELECT report_date, side, code, name, target_price FROM suggestion_history ORDER BY 1, 2"
+        ).fetchall()
+    assert rows == [
+        ("2026-11-02", BUY, "2330", "name-2330", 108.5),
+        ("2026-11-02", SELL, "2454", "name-2454", None),
+        ("2026-11-03", BUY, "2317", "name-2317", None),
+    ]
+    assert backup.read_text(encoding="utf-8").splitlines()[0] == ",".join(BACKUP_COLUMNS)
+
+
+def test_import_keeps_the_days_the_cache_already_has(tmp_path: Path) -> None:
+    cache, backup = tmp_path / "c.sqlite3", tmp_path / "backup.csv"
+    record_suggestions(cache, D(2026, 11, 2), TradeSuggestions([_buy("2330")], []))
+    record_suggestions(cache, D(2026, 11, 3), TradeSuggestions([_buy("2317")], []))
+    export_suggestions(cache, backup)
+    # A re-run replaced 11-03 after the backup was taken.
+    record_suggestions(cache, D(2026, 11, 3), TradeSuggestions([_buy("2454")], []))
+
+    assert import_suggestions(cache, backup) == 0
+
+    with closing(sqlite3.connect(cache)) as connection:
+        codes = connection.execute(
+            "SELECT code FROM suggestion_history WHERE report_date = '2026-11-03'"
+        ).fetchall()
+    assert codes == [("2454",)]
+
+
+def test_import_without_a_backup(tmp_path: Path) -> None:
+    assert import_suggestions(tmp_path / "c.sqlite3", tmp_path / "missing.csv") == 0
+    assert not (tmp_path / "c.sqlite3").exists()
+
+
+def test_export_refuses_to_drop_backed_up_days(tmp_path: Path) -> None:
+    cache, backup = tmp_path / "c.sqlite3", tmp_path / "backup.csv"
+    record_suggestions(cache, D(2026, 11, 2), TradeSuggestions([_buy("2330")], []))
+    export_suggestions(cache, backup)
+    before = backup.read_text(encoding="utf-8")
+    # The Actions cache was dropped and the restore did not run.
+    fresh = tmp_path / "fresh.sqlite3"
+    record_suggestions(fresh, D(2026, 11, 3), TradeSuggestions([_buy("2317")], []))
+
+    with pytest.raises(BackupError, match="2026-11-02"):
+        export_suggestions(fresh, backup)
+    assert backup.read_text(encoding="utf-8") == before
+
+
+def test_export_without_a_cache_writes_only_the_header(tmp_path: Path) -> None:
+    backup = tmp_path / "backup.csv"
+
+    assert export_suggestions(tmp_path / "missing.sqlite3", backup) == 0
+    assert backup.read_text(encoding="utf-8") == ",".join(BACKUP_COLUMNS) + "\n"
+
+
+def test_cli_backs_up_and_restores_the_default_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = tmp_path / "c.sqlite3"
+    monkeypatch.setattr("src.retriever.default_price_cache_path", lambda: cache)
+    record_suggestions(cache, D(2026, 11, 2), TradeSuggestions([_buy("2330")], []))
+    backup = tmp_path / "backup.csv"
+
+    assert suggestion_history.main(["export", str(backup)]) == 0
+    cache.unlink()
+    assert suggestion_history.main(["import", str(backup)]) == 0
+    assert _days(cache) == ["2026-11-02"]
+
+    record_suggestions(cache, D(2026, 11, 3), TradeSuggestions([_buy("2330")], []))
+    suggestion_history.main(["export", str(backup)])
+    cache.unlink()
+    record_suggestions(cache, D(2026, 11, 4), TradeSuggestions([_buy("2330")], []))
+    assert suggestion_history.main(["export", str(backup)]) == 1

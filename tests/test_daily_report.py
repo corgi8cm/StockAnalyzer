@@ -441,6 +441,28 @@ def test_daily_workflow_lets_an_external_scheduler_skip_and_catch_up() -> None:
     assert '[ "$CATCH_UP" = true ]; then' in run_step["run"]
 
 
+def test_daily_workflow_backs_up_suggestion_history_to_the_data_branch() -> None:
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "daily-report.yml").read_text(encoding="utf-8")
+    )
+    job = workflow["jobs"]["report"]
+    names = [step.get("name") for step in job["steps"]]
+    restore = job["steps"][names.index("Restore suggestion history")]
+    backup = job["steps"][names.index("Back up suggestion history")]
+
+    assert job["permissions"] == {"contents": "write"}
+    assert names.index("Restore price cache") < names.index("Restore suggestion history")
+    assert names.index("Restore suggestion history") < names.index("Analyze and email reports")
+    assert "python -m src.suggestion_history import suggestion_history.csv" in restore["run"]
+    assert backup["if"] == "always()"
+    # The current backup is fetched first so the export can refuse to shrink it.
+    run = backup["run"]
+    assert run.index("git show FETCH_HEAD:suggestion_history.csv") < run.index(
+        "python -m src.suggestion_history export suggestion_history.csv"
+    )
+    assert 'git push origin "$commit:refs/heads/data"' in run
+
+
 def test_daily_workflow_stock_list_is_committed_not_ignored() -> None:
     assert (ROOT / "etf_200.xlsx").is_file()
     ignored = subprocess.run(
