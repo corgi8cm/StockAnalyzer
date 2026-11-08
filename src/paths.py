@@ -4,10 +4,11 @@
   API key file. For a frozen executable this is the executable's folder.
 * :func:`resource_path` - read-only files shipped with the program, such as
   ``logging_config.json``.
-* :func:`data_dir` - the working folder for downloaded data, reports, logs,
-  the close-price cache and the order audit log. ``STOCK_ANALYZER_DATA_DIR``
-  wins over the folder saved in ``settings.json``; the default is the
-  program folder.
+* :func:`data_dir` - the working folder for logs, the close-price cache and
+  the order audit log. ``STOCK_ANALYZER_DATA_DIR`` wins over the folder
+  saved in ``settings.json``; the default is the program folder.
+* :func:`dated_output` - each day's downloads and reports, in the working
+  folder's ``output`` folder.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -22,6 +24,12 @@ logger = logging.getLogger(__name__)
 
 DATA_DIR_ENV = "STOCK_ANALYZER_DATA_DIR"
 SETTINGS_FILENAME = "settings.json"
+OUTPUT_DIRNAME = "output"
+# Dated files that versions before the output folder wrote next to the cache.
+_DATED_OUTPUT = re.compile(
+    r"\d{4}-\d{2}-\d{2}_(stock_data\.xlsx|calculate_report\.xlsx|analyze_result\.xlsx"
+    r"|analysis_report\.html|daily_report\.eml)"
+)
 
 
 def app_dir() -> Path:
@@ -86,8 +94,37 @@ def set_data_dir(path: Path) -> None:
 
 def enter_data_dir() -> Path:
     """Create the working folder if needed and make it the current directory,
-    where the workflows read and write their dated files."""
+    under which the workflows read and write their dated files."""
     path = data_dir()
     path.mkdir(parents=True, exist_ok=True)
     os.chdir(path)
+    move_dated_files_to_output(path)
     return path
+
+
+def dated_output(date: object, suffix: str) -> Path:
+    """``{date}{suffix}`` in the ``output`` folder of the current directory
+    (the working folder), which is created if needed."""
+    folder = Path(OUTPUT_DIRNAME)
+    folder.mkdir(exist_ok=True)
+    return folder / f"{date}{suffix}"
+
+
+def move_dated_files_to_output(folder: Path) -> int:
+    """Move dated downloads and reports from ``folder`` into its ``output``
+    folder, leaving any whose name is already taken there; returns how many
+    moved."""
+    output = folder / OUTPUT_DIRNAME
+    moved = 0
+    for path in sorted(folder.iterdir()):
+        if not (path.is_file() and _DATED_OUTPUT.fullmatch(path.name)):
+            continue
+        target = output / path.name
+        if target.exists():
+            continue
+        output.mkdir(exist_ok=True)
+        path.replace(target)
+        moved += 1
+    if moved:
+        logger.info("已將 %d 個日期檔案移到 %s", moved, output)
+    return moved

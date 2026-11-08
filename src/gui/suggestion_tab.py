@@ -8,6 +8,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from src.gui.base import GuiBase
+from src.paths import OUTPUT_DIRNAME
 from src.suggestions import (
     BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
@@ -127,6 +128,8 @@ class SuggestionTab(GuiBase):
         path = filedialog.askopenfilename(
             title="選擇分析結果檔案",
             filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
+            # Where the analysis results are written.
+            initialdir=Path(OUTPUT_DIRNAME).resolve(),
         )
         if path:
             self.suggestion_file_var.set(path)

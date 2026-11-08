@@ -239,7 +239,7 @@ def _run_analysis(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             us_market_history=history,
         ),
     )
-    return tmp_path / "2026-10-07_analyze_result.xlsx"
+    return tmp_path / "output" / "2026-10-07_analyze_result.xlsx"
 
 
 def test_run_analyze_saves_signal_chart_sheets_in_workbook(

@@ -25,6 +25,7 @@ from src.constants import (
 )
 from src.data_processor import normalize_stock_code
 from src.models import AnalysisConfig
+from src.paths import dated_output
 from src.sector_flow import SectorFlowReport, sector_flow_sheet
 from src.signal_report import (
     generate_signal_html_report,
@@ -566,7 +567,7 @@ def run_analyze(
         us_market_moves=context.us_market_moves,
         us_market_history=context.us_market_history,
     )
-    filename = f"{date_obj}{ANALYZE_RESULT_FILENAME_SUFFIX}"
+    filename = dated_output(date_obj, ANALYZE_RESULT_FILENAME_SUFFIX)
     with pd.ExcelWriter(filename, engine="openpyxl") as writer:
         df_analyze_result.to_excel(
             writer, sheet_name=SHEET_ANALYZE_RESULT, index=True
@@ -582,7 +583,7 @@ def run_analyze(
             )
 
     logger.info(f"Saved technical analysis report to {filename}")
-    report_filename = f"{date_obj}{ANALYSIS_REPORT_FILENAME_SUFFIX}"
+    report_filename = dated_output(date_obj, ANALYSIS_REPORT_FILENAME_SUFFIX)
     # Read back from the workbook, like the GUI and the daily email.
     suggestions = build_trade_suggestions(filename)
     generate_signal_html_report(

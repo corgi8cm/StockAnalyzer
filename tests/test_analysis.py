@@ -37,8 +37,8 @@ def test_run_analyze_writes_excel_and_signal_chart(
         ),
     )
 
-    assert (tmp_path / "2026-10-13_analyze_result.xlsx").is_file()
-    chart = (tmp_path / "2026-10-13_analysis_report.html").read_text(
+    assert (tmp_path / "output" / "2026-10-13_analyze_result.xlsx").is_file()
+    chart = (tmp_path / "output" / "2026-10-13_analysis_report.html").read_text(
         encoding="utf-8"
     )
     assert "2330 | TSMC" in chart
@@ -520,7 +520,7 @@ def test_run_analyze_matches_numeric_and_text_stock_codes(
         enabled_trackers=["Top Pullback"],
     )
 
-    assert (tmp_path / "2026-10-07_analyze_result.xlsx").exists()
+    assert (tmp_path / "output" / "2026-10-07_analyze_result.xlsx").exists()
 
 
 
@@ -625,7 +625,7 @@ def test_run_analyze_adds_target_prices_to_reports(
         ),
     )
 
-    workbook = tmp_path / "2026-10-13_analyze_result.xlsx"
+    workbook = tmp_path / "output" / "2026-10-13_analyze_result.xlsx"
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert result["Description"].tolist() == [
         "Evaluation", "Close", "Target Price", "Bottom Rebound",
@@ -634,7 +634,7 @@ def test_run_analyze_adds_target_prices_to_reports(
     assert details[["日期", "訊號", "收盤價", "目標價"]].to_dict("records") == [
         {"日期": "2026-10-13", "訊號": "BUY", "收盤價": 101, "目標價": 111.1}
     ]
-    chart = (tmp_path / "2026-10-13_analysis_report.html").read_text(encoding="utf-8")
+    chart = (tmp_path / "output" / "2026-10-13_analysis_report.html").read_text(encoding="utf-8")
     assert '<th class="num">目標價</th>' in chart
     assert "111.10（" in chart and "+10.00%" in chart
     assert "｜目標價 111.1（+10.0%）" in chart

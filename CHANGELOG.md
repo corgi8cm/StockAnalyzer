@@ -4,6 +4,7 @@
 
 ## 未發布
 
+- 每天產生的下載資料與報告（`{日期}_stock_data.xlsx`、`_calculate_report.xlsx`、`_analyze_result.xlsx`、`_analysis_report.html`、`_daily_report.eml`）改存到工作資料夾的 `output` 資料夾，不再堆在根目錄。程式啟動時會自動把根目錄裡舊的這些檔案搬進 `output`；GUI 選擇分析結果檔案時也會直接開在 `output`。
 - 買入建議的已平倉交易門檻從 5 筆提高到 8 筆：挑選股票和計算勝率用的是同一段歷史，筆數太少時勝率容易因運氣被高估。以 11/2 的資料為例，買入建議從 118 檔降到 57 檔。
 
 ## 4.16.0 - 2026-11-08

@@ -11,6 +11,7 @@ from src.constants import (
     STOCK_DATA_FILENAME_SUFFIX,
 )
 from src.data_processor import CSVReader, NumericConverter
+from src.paths import dated_output
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -208,7 +209,7 @@ class StockDataReportBuilder:
         if self.code_name_map is None:
             raise ValueError("Code-name mapping must be set before building the report")
 
-        output_path = Path(f"{date}{STOCK_DATA_FILENAME_SUFFIX}")
+        output_path = dated_output(date, STOCK_DATA_FILENAME_SUFFIX)
         with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
             for sheet_name, data in self.registered_sheets.items():
                 if isinstance(data, pd.DataFrame):
@@ -243,7 +244,7 @@ class CalculationReportBuilder:
 
     def build(self, date: str) -> Path:
         """Write the technical analysis report and return its path."""
-        output_path = Path(f"{date}{CALCULATION_REPORT_FILENAME_SUFFIX}")
+        output_path = dated_output(date, CALCULATION_REPORT_FILENAME_SUFFIX)
         logger.info("Saving technical analysis reports to %s...", output_path)
         with pd.ExcelWriter(output_path, engine="openpyxl") as writer:
             for sheet_name, df in self.sheets:

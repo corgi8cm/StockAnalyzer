@@ -126,7 +126,7 @@ def test_stock_data_report_builder_writes_registered_sheets_in_code_order(
 
     builder.build("2024-01-02")
 
-    output = tmp_path / "2024-01-02_stock_data.xlsx"
+    output = tmp_path / "output" / "2024-01-02_stock_data.xlsx"
     assert output.exists()
     with pd.ExcelFile(output) as workbook:
         fundamentals = pd.read_excel(workbook, sheet_name="Fundamentals")
@@ -155,7 +155,7 @@ def test_calculation_report_builder_copies_data_and_skips_empty_crossovers(
 
     builder.build("2024-01-02")
 
-    output = tmp_path / "2024-01-02_calculate_report.xlsx"
+    output = tmp_path / "output" / "2024-01-02_calculate_report.xlsx"
     assert output.exists()
     with pd.ExcelFile(output) as workbook:
         assert workbook.sheet_names == ["Fundamentals"]

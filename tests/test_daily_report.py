@@ -75,8 +75,10 @@ def test_api_key_file_requires_both_secrets(tmp_path: Path) -> None:
 # --- Daily run ------------------------------------------------------------------
 
 def _write_stock_data(directory: Path, report_date: str, dates: list[str]) -> None:
+    (directory / "output").mkdir(exist_ok=True)
     pd.DataFrame([["0050", "ETF", *range(len(dates))]], columns=["code", "name", *dates]).to_excel(
-        directory / f"{report_date}_stock_data.xlsx", sheet_name="Close Prices", index=False
+        directory / "output" / f"{report_date}_stock_data.xlsx", sheet_name="Close Prices",
+        index=False,
     )
 
 
@@ -93,7 +95,7 @@ def workflow_calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str,
 
 def test_has_session(tmp_path: Path) -> None:
     _write_stock_data(tmp_path, "2026-10-30", ["20261029", "20261030"])
-    path = tmp_path / "2026-10-30_stock_data.xlsx"
+    path = tmp_path / "output" / "2026-10-30_stock_data.xlsx"
 
     assert daily_report.has_session(path, D(2026, 10, 30))
     assert not daily_report.has_session(path, D(2026, 10, 31))
@@ -111,7 +113,7 @@ def test_trading_day_runs_download_calculate_analyze_with_gui_defaults(
 
     assert result == DailyResult(
         D(2026, 10, 30), True,
-        Path("2026-10-30_analyze_result.xlsx"), Path("2026-10-30_analysis_report.html"),
+        Path("output/2026-10-30_analyze_result.xlsx"), Path("output/2026-10-30_analysis_report.html"),
     )
     assert workflow_calls == [
         ("download_data", {"from_list": "etf_200.xlsx", "date": "2026-10-30",
@@ -395,7 +397,7 @@ def test_main_dry_run_saves_eml_without_smtp(
 
     assert daily_report.main(["--date", "2026-10-30", "--dry-run", "--skip-download"], {}) == 0
     saved = email.message_from_bytes(
-        (tmp_path / "2026-10-30_daily_report.eml").read_bytes(), policy=policy.default
+        (tmp_path / "output" / "2026-10-30_daily_report.eml").read_bytes(), policy=policy.default
     )
     assert saved["Subject"] == "台股每日分析 2026-10-30｜今日無交易資料"
     assert sent == []

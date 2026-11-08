@@ -52,6 +52,7 @@ from src.constants import (
 )
 from src.data_processor import DateCalculator
 from src.gui_forms import DEFAULT_ENABLED_TRACKERS, FORMS
+from src.paths import dated_output
 from src.retriever import Retriever, default_price_cache_path
 from src.suggestions import (
     BUY_MIN_CLOSED_TRADES,
@@ -234,7 +235,7 @@ def run_daily_analysis(
             api_key=str(api_key),
             api_key_name=api_key_name,
         )
-    if not has_session(Path(f"{date_text}{STOCK_DATA_FILENAME_SUFFIX}"), report_date):
+    if not has_session(dated_output(date_text, STOCK_DATA_FILENAME_SUFFIX), report_date):
         logger.warning("%s 沒有交易資料，視為休市日", date_text)
         return DailyResult(report_date, traded=False)
     workflow.calculate(
@@ -249,8 +250,8 @@ def run_daily_analysis(
     return DailyResult(
         report_date,
         traded=True,
-        analyze_result=Path(f"{date_text}{ANALYZE_RESULT_FILENAME_SUFFIX}"),
-        report=Path(f"{date_text}{ANALYSIS_REPORT_FILENAME_SUFFIX}"),
+        analyze_result=dated_output(date_text, ANALYZE_RESULT_FILENAME_SUFFIX),
+        report=dated_output(date_text, ANALYSIS_REPORT_FILENAME_SUFFIX),
     )
 
 
@@ -398,7 +399,7 @@ def _deliver(
 ) -> None:
     """Send ``message``, or save it as an .eml file when ``settings`` is None."""
     if settings is None:
-        path = Path(f"{report_date.isoformat()}_daily_report.eml")
+        path = dated_output(report_date.isoformat(), "_daily_report.eml")
         path.write_bytes(bytes(message))
         logger.info("Dry run: email saved to %s", path)
         return
@@ -416,7 +417,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--api-key-name", default=None,
                         help="Credential section in --api-key (default: the GUI default).")
     parser.add_argument("--skip-download", action="store_true",
-                        help="Reuse an existing {date}_stock_data.xlsx.")
+                        help="Reuse an existing output/{date}_stock_data.xlsx.")
     parser.add_argument("--dry-run", action="store_true",
                         help="Save the email as an .eml file instead of sending it.")
     parser.add_argument("--skip-if-sent", action="store_true",

@@ -140,7 +140,7 @@ def test_run_analyze_with_every_optional_input_and_strategy(
     )
 
     result = pd.read_excel(
-        tmp_path / f"{DATES[-1]}_analyze_result.xlsx", sheet_name="Analyze Result"
+        tmp_path / "output" / f"{DATES[-1]}_analyze_result.xlsx", sheet_name="Analyze Result"
     )
     descriptions = result["Description"].tolist()
     assert descriptions[:3] == ["Evaluation", "Close", "Open"]

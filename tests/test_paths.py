@@ -101,3 +101,48 @@ def test_default_cache_and_audit_files_live_in_the_working_folder(
     assert Retriever(SimpleNamespace()).price_cache_path == (
         tmp_path / "work" / ".stock_close_cache.sqlite3"
     )
+
+
+def test_dated_output_is_in_the_output_folder_of_the_working_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    path = paths.dated_output("2026-11-06", "_analyze_result.xlsx")
+
+    assert path == Path("output", "2026-11-06_analyze_result.xlsx")
+    assert (tmp_path / "output").is_dir()
+
+
+def test_entering_the_data_dir_moves_old_dated_files_into_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # restored after the test
+    monkeypatch.setenv(paths.DATA_DIR_ENV, str(tmp_path))
+    for name in (
+        "2026-11-02_stock_data.xlsx", "2026-11-02_calculate_report.xlsx",
+        "2026-11-02_analyze_result.xlsx", "2026-11-02_analysis_report.html",
+        "2026-10-30_daily_report.eml",
+        # Not dated outputs: kept where they are.
+        "etf_200.xlsx", "focus.xlsx", "main.log", "notes_2026-11-02_analyze_result.xlsx",
+    ):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    # A newer copy already in output wins over the old one.
+    (tmp_path / "output").mkdir()
+    (tmp_path / "output" / "2026-11-02_analysis_report.html").write_text("new", encoding="utf-8")
+
+    paths.enter_data_dir()
+
+    assert sorted(p.name for p in (tmp_path / "output").iterdir()) == [
+        "2026-10-30_daily_report.eml", "2026-11-02_analysis_report.html",
+        "2026-11-02_analyze_result.xlsx", "2026-11-02_calculate_report.xlsx",
+        "2026-11-02_stock_data.xlsx",
+    ]
+    assert (tmp_path / "output" / "2026-11-02_analysis_report.html").read_text(
+        encoding="utf-8"
+    ) == "new"
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == [
+        "2026-11-02_analysis_report.html", "etf_200.xlsx", "focus.xlsx", "main.log",
+        "notes_2026-11-02_analyze_result.xlsx",
+    ]
+    assert paths.move_dated_files_to_output(tmp_path) == 0

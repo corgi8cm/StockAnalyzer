@@ -57,6 +57,7 @@ from src.parser import (
     describe_target_price,
     target_price_settings,
 )
+from src.paths import dated_output
 from src.report_generator import (
     CalculationReportBuilder,
     FundamentalsReportBuilder,
@@ -406,11 +407,11 @@ def generate_fundamentals_and_filter(
 
 
 def _stock_data_path(date: str) -> str:
-    return f"{date}{STOCK_DATA_FILENAME_SUFFIX}"
+    return str(dated_output(date, STOCK_DATA_FILENAME_SUFFIX))
 
 
 def _calculation_report_path(date: str) -> str:
-    return f"{date}{CALCULATION_REPORT_FILENAME_SUFFIX}"
+    return str(dated_output(date, CALCULATION_REPORT_FILENAME_SUFFIX))
 
 
 def _read_optional_sheet(path: str, sheet_name: str) -> pd.DataFrame | None:

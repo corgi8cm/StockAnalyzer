@@ -579,12 +579,12 @@ def test_run_analyze_saves_open_row_and_settings(
         enabled_trackers=["Top Pullback"],
     )
 
-    workbook = tmp_path / "2026-10-07_analyze_result.xlsx"
+    workbook = tmp_path / "output" / "2026-10-07_analyze_result.xlsx"
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert result["Description"].tolist() == ["Evaluation", "Close", "Open", "Top Pullback"]
     assert result.iloc[2, 3:].tolist() == [99, 100.5, 101.5]
     assert backtest_module.read_backtest_config(workbook) == BacktestConfig("next_open", 0.25)
-    chart = (tmp_path / "2026-10-07_analysis_report.html").read_text(encoding="utf-8")
+    chart = (tmp_path / "output" / "2026-10-07_analysis_report.html").read_text(encoding="utf-8")
     assert "下一個交易日開盤價買進" in chart
 
 
@@ -604,7 +604,7 @@ def test_run_analyze_without_open_prices_saves_requested_settings(
         enabled_trackers=["Top Pullback"],
     )
 
-    workbook = tmp_path / "2026-10-07_analyze_result.xlsx"
+    workbook = tmp_path / "output" / "2026-10-07_analyze_result.xlsx"
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert "Open" not in result["Description"].tolist()
     assert backtest_module.read_backtest_config(workbook) == LEGACY_BACKTEST
@@ -809,7 +809,7 @@ def test_run_analyze_with_open_and_target_prices_keeps_them_out_of_strategies(
         enabled_trackers=["Bottom Rebound"],
     )
 
-    workbook = tmp_path / "2026-10-14_analyze_result.xlsx"
+    workbook = tmp_path / "output" / "2026-10-14_analyze_result.xlsx"
     result = pd.read_excel(workbook, sheet_name="Analyze Result")
     assert result["Description"].tolist() == [
         "Evaluation", "Close", "Open", "Target Price", "Bottom Rebound",

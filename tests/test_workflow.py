@@ -307,7 +307,7 @@ def test_gui_analyze_reads_short_rsi_for_bottom_rebound(
         bottom_rebound_rsi_limit=35,
     )
 
-    assert ("2026-10-15_calculate_report.xlsx", "Short Term RSI") in reads
+    assert (str(Path("output", "2026-10-15_calculate_report.xlsx")), "Short Term RSI") in reads
     assert captured["short_rsi"] is frames["Short Term RSI"]
     assert captured["config"] == AnalysisConfig(bottom_rebound_rsi_limit=35)
 
@@ -1001,7 +1001,7 @@ def test_run_calculate_writes_target_prices(
         df_low_prices=_price_frame(-1) if high_low else None,
     )
 
-    report = tmp_path / "2026-10-26_calculate_report.xlsx"
+    report = tmp_path / "output" / "2026-10-26_calculate_report.xlsx"
     targets = pd.read_excel(report, sheet_name="Target Prices")
     assert targets.columns.tolist() == ["code", "name", *closes.columns[-5:]]
     assert (targets.iloc[0, 2:] > closes.iloc[0, -5:].to_numpy()).all()
@@ -1026,7 +1026,7 @@ def test_run_calculate_skips_target_prices_without_high_and_low(
         config=AnalysisConfig(target_price_strategy="atr"),
     )
 
-    sheets = pd.ExcelFile(tmp_path / "2026-10-26_calculate_report.xlsx").sheet_names
+    sheets = pd.ExcelFile(tmp_path / "output" / "2026-10-26_calculate_report.xlsx").sheet_names
     assert "Target Prices" not in sheets
     assert "略過ATR 倍數目標價計算" in caplog.text
 
