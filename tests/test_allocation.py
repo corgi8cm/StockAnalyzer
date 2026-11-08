@@ -46,8 +46,8 @@ def test_recent_volatility_needs_21_valid_closes(closes: list[float]) -> None:
 def test_allocation_config_defaults_and_slots() -> None:
     config = AnalysisConfig().allocation
 
-    assert config == AllocationConfig(500_000.0, 25_000.0)
-    assert config.buy_slots == 20
+    assert config == AllocationConfig(100_000.0, 10_000.0)
+    assert config.buy_slots == 10
     assert AllocationConfig(100_000, 30_000).buy_slots == 3
 
 

@@ -47,8 +47,8 @@ class AllocationConfig:
     so ``cash // amount_per_buy`` suggestions are allocated.
     """
 
-    cash: float = 500_000.0
-    amount_per_buy: float = 25_000.0
+    cash: float = 100_000.0
+    amount_per_buy: float = 10_000.0
 
     def __post_init__(self) -> None:
         for value, label in ((self.cash, "可用資金"), (self.amount_per_buy, "每筆買進金額")):
@@ -127,8 +127,8 @@ class AnalysisConfig:
     target_price_bollinger_std: float = 2.0
     backtest_fill: str = FILL_NEXT_OPEN
     backtest_slippage_percent: float = 0.1
-    allocation_cash: float = 500_000.0
-    allocation_amount_per_buy: float = 25_000.0
+    allocation_cash: float = 100_000.0
+    allocation_amount_per_buy: float = 10_000.0
 
     @property
     def backtest(self) -> BacktestConfig:

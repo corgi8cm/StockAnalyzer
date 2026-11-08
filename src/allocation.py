@@ -7,8 +7,10 @@ signal sells only when the position is profitable, otherwise it is held), a
 fixed amount of cash was spent on the day's BUY signals in different orders
 over 2024-08 to 2026-11 for 200 stocks. Buying the most volatile stocks first
 beat random picks in 11 of 12 overlapping one-year windows (by about 10
-percentage points on average, with a 2-3 points deeper drawdown) and the
-least volatile first lost to random in 11 of 12; each stock's own past win
+percentage points on average, with a 2-3 points deeper drawdown) with
+500,000 cash in 25,000 buys, and by about 5 points (7 of 12 windows) with the
+default 100,000 in 10,000 buys; the least volatile first lost to random in
+11 and 12 of 12; each stock's own past win
 rate or return per holding day did no better than random. Volatile stocks
 reach the overbought SELL signal (and a profit) sooner, so the cash comes back
 to buy the next suggestions.
