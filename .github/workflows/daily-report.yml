@@ -35,6 +35,9 @@ jobs:
     # The first run downloads about a year of daily quotes; later runs reuse
     # the cache and only fetch new sessions.
     timeout-minutes: 180
+    # Pushes the suggestion history backup to the data branch.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -52,6 +55,15 @@ jobs:
           path: .stock_close_cache.sqlite3
           key: close-cache-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: close-cache-
+      # The recorded suggestions are also kept on the data branch, since the
+      # Actions cache drops entries unused for a week (see
+      # src/suggestion_history.py). Adds any day the restored cache lacks.
+      - name: Restore suggestion history
+        run: |
+          if git fetch --depth 1 origin data; then
+            git show FETCH_HEAD:suggestion_history.csv > suggestion_history.csv
+            python -m src.suggestion_history import suggestion_history.csv
+          fi
       - name: Analyze and email reports
         env:
           SHIOAJI_API_KEY: ${{ secrets.SHIOAJI_API_KEY }}
@@ -71,6 +83,28 @@ jobs:
             args+=(--catch-up)
           fi
           python -m src.daily_report "${args[@]}"
+      # Commits the CSV straight onto the data branch without touching the
+      # checkout; skipped when nothing changed. The export refuses to drop
+      # days the backup has, so a failed restore cannot shrink it.
+      - name: Back up suggestion history
+        if: always()
+        run: |
+          parent=()
+          if git fetch --depth 1 origin data; then
+            git show FETCH_HEAD:suggestion_history.csv > suggestion_history.csv
+            parent=(-p FETCH_HEAD)
+          fi
+          python -m src.suggestion_history export suggestion_history.csv
+          blob=$(git hash-object -w suggestion_history.csv)
+          tree=$(printf '100644 blob %s\tsuggestion_history.csv\n' "$blob" | git mktree)
+          if [ ${#parent[@]} -gt 0 ] && [ "$(git rev-parse 'FETCH_HEAD^{tree}')" = "$tree" ]; then
+            echo "Suggestion history unchanged"
+            exit 0
+          fi
+          commit=$(git -c user.name="github-actions[bot]" \
+            -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit-tree "$tree" "${parent[@]}" -m "Back up suggestion history")
+          git push origin "$commit:refs/heads/data"
       - name: Save price cache
         if: always()
         uses: actions/cache/save@v4
