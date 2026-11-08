@@ -2,7 +2,7 @@
 
 每個版本都有同名的 git tag（例如 `4.7.0`），指向該版本的 `chore: release` commit。4.3.0 以前的變更請見 git 歷史。
 
-## 未發布
+## 4.16.0 - 2026-11-08
 
 - 每日自動報告會把「過去建議追蹤」記錄的建議備份到 repo 的 `data` 分支（`suggestion_history.csv`），GitHub 刪除快取後會自動補回，累積的追蹤資料不會遺失。新增 `python -m src.suggestion_history export|import` 可在本機手動備份或還原。
 
