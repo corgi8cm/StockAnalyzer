@@ -9,6 +9,7 @@ from typing import cast
 
 import pandas as pd
 
+from src.allocation import allocation_settings_sheet
 from src.analyze_result import (
     TARGET_PRICE_DESCRIPTION,
 )
@@ -18,6 +19,7 @@ from src.backtest import (
 from src.constants import (
     ANALYSIS_REPORT_FILENAME_SUFFIX,
     ANALYZE_RESULT_FILENAME_SUFFIX,
+    SHEET_ALLOCATION_SETTINGS,
     SHEET_ANALYZE_RESULT,
     SHEET_BACKTEST_SETTINGS,
     SHEET_SECTOR_FLOW,
@@ -123,6 +125,7 @@ def validate_analysis_config(config: AnalysisConfig) -> None:
     ):
         raise ValueError("目標價的天數須為正整數，倍數須為正數。")
     config.backtest  # noqa: B018 - building it validates the fill settings
+    config.allocation  # noqa: B018 - and the allocation settings
 
 
 # Inputs that are only provided together, with the error raised when a run
@@ -578,6 +581,9 @@ def run_analyze(
             sheet.to_excel(writer, sheet_name=sheet_name, index=False)
         backtest_settings_sheet(backtest).to_excel(
             writer, sheet_name=SHEET_BACKTEST_SETTINGS, index=False
+        )
+        allocation_settings_sheet(config.allocation).to_excel(
+            writer, sheet_name=SHEET_ALLOCATION_SETTINGS, index=False
         )
         if context.sector_flows:
             sector_flow_sheet(context.sector_flows).to_excel(

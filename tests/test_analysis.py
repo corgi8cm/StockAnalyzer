@@ -539,6 +539,8 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
     frame = pd.DataFrame([["2330", "TSMC", 50]], columns=columns)
     import datetime
 
+    from src.allocation import AllocationPlan
+    from src.models import AllocationConfig
     from src.suggestions import TradeSuggestions
     from src.us_market import UsMarketHistory, UsMarketMove
 
@@ -565,7 +567,13 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
         "target_price_method": None,
         "backtest": AnalysisConfig().backtest,
         "sector_flows": None,
-        "suggestions": TradeSuggestions(buys=[], sells=[]),
+        "suggestions": TradeSuggestions(
+            buys=[],
+            sells=[],
+            allocation=AllocationPlan(
+                AllocationConfig(), datetime.date(2026, 10, 7), [], [], []
+            ),
+        ),
         "suggestion_tracking": None,
     }
 

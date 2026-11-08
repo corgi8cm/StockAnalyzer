@@ -1,0 +1,193 @@
+import datetime
+import math
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from src import allocation, daily_report, signal_report, suggestions
+from src.allocation import AllocationPlan, plan_allocation, recent_volatility
+from src.backtest import BROKER_FEE_RATE
+from src.models import AllocationConfig, AnalysisConfig
+from src.suggestions import BuySuggestion, TradeSuggestions
+
+D = datetime.date
+TODAY = D(2026, 11, 6)
+
+
+def _buy(code: str, close: float, volatility: float | None, day: datetime.date = TODAY) -> BuySuggestion:
+    return BuySuggestion(
+        code, f"Stock{code}", day, close, 1, 90.0, 10, 9, 50.0, "Drawdown Refill",
+        volatility=volatility,
+    )
+
+
+# --- Volatility ---------------------------------------------------------------------
+
+
+def test_recent_volatility_is_the_sample_deviation_of_20_log_returns() -> None:
+    closes = [90.0, *(100.0 * (1.02 if day % 2 else 1.0) for day in range(21))]
+    returns = [math.log(b / a) for a, b in zip(closes[-21:], closes[-20:])]
+    mean = sum(returns) / 20
+    expected = math.sqrt(sum((r - mean) ** 2 for r in returns) / 19) * 100
+
+    assert recent_volatility(closes) == pytest.approx(expected)
+    assert recent_volatility([100.0] * 21) == 0
+
+
+@pytest.mark.parametrize("closes", [[100.0] * 20, [100.0] * 20 + [math.nan], [100.0] * 20 + [0.0]])
+def test_recent_volatility_needs_21_valid_closes(closes: list[float]) -> None:
+    assert recent_volatility(closes) is None
+
+
+# --- Settings -----------------------------------------------------------------------
+
+
+def test_allocation_config_defaults_and_slots() -> None:
+    config = AnalysisConfig().allocation
+
+    assert config == AllocationConfig(500_000.0, 25_000.0)
+    assert config.buy_slots == 20
+    assert AllocationConfig(100_000, 30_000).buy_slots == 3
+
+
+@pytest.mark.parametrize(
+    ("cash", "amount", "message"),
+    [
+        (0, 1, "可用資金須為正數"),
+        (100, -1, "每筆買進金額須為正數"),
+        (math.inf, 1, "可用資金須為正數"),
+        (100, 200, "不可超過可用資金"),
+    ],
+)
+def test_allocation_config_rejects_invalid_values(cash: float, amount: float, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        AllocationConfig(cash, amount)
+
+
+def test_allocation_settings_round_trip_through_the_workbook(tmp_path: Path) -> None:
+    workbook = tmp_path / "result.xlsx"
+    pd.DataFrame({"a": [1]}).to_excel(workbook, sheet_name="Analyze Result", index=False)
+    assert allocation.read_allocation_config(workbook) == AllocationConfig()
+
+    with pd.ExcelWriter(workbook, mode="a") as writer:
+        allocation.allocation_settings_sheet(AllocationConfig(300_000, 30_000)).to_excel(
+            writer, sheet_name="資金配置設定", index=False
+        )
+
+    assert allocation.read_allocation_config(workbook) == AllocationConfig(300_000, 30_000)
+
+
+# --- Plan ---------------------------------------------------------------------------
+
+
+def test_plan_allocation_buys_todays_suggestions_in_order_until_the_cash_runs_out() -> None:
+    ranked = [
+        _buy("1111", 100.0, 4.0),
+        _buy("2222", 40_000.0, 3.5),  # one share costs more than a buy
+        _buy("3333", 33.3, 3.0, day=D(2026, 11, 5)),  # signalled yesterday
+        _buy("4444", 250.0, 2.0),
+        _buy("5555", 10.0, 1.0),
+    ]
+
+    plan = plan_allocation(ranked, TODAY, AllocationConfig(60_000, 25_000))
+
+    assert [(item.suggestion.code, item.shares) for item in plan.buys] == [
+        ("1111", math.floor(25_000 / (100 * (1 + BROKER_FEE_RATE)))),
+        ("4444", math.floor(25_000 / (250 * (1 + BROKER_FEE_RATE)))),
+    ]
+    assert plan.buys[0].estimated_cost == pytest.approx(249 * 100 * (1 + BROKER_FEE_RATE))
+    assert plan.total_cost == pytest.approx(sum(item.estimated_cost for item in plan.buys))
+    assert [s.code for s in plan.waiting] == ["5555"]
+    assert [s.code for s in plan.unaffordable] == ["2222"]
+
+
+def test_plan_allocation_without_a_report_date_buys_nothing() -> None:
+    plan = plan_allocation([_buy("1111", 100.0, 4.0)], None, AllocationConfig())
+
+    assert plan.buys == [] and plan.waiting == []
+
+
+def test_rank_buys_puts_newest_signals_first_then_the_most_volatile() -> None:
+    ranked = suggestions.rank_buys([
+        _buy("1111", 10.0, 1.0),
+        _buy("2222", 10.0, None),
+        _buy("3333", 10.0, 9.0, day=D(2026, 11, 5)),
+        _buy("4444", 10.0, 3.0),
+    ])
+
+    assert [s.code for s in ranked] == ["4444", "1111", "2222", "3333"]
+
+
+def test_build_trade_suggestions_ranks_by_volatility_and_allocates_today(tmp_path: Path) -> None:
+    dates = [d.strftime("%Y%m%d") for d in pd.bdate_range("2026-10-01", periods=25)]
+    calm = [100.0 + (day % 2) * 2 for day in range(25)]
+    wild = [100.0 + (day % 2) * 8 for day in range(25)]
+    signals = ["buy", "sell"] * 12 + ["buy"]
+    rows = []
+    for code, closes in (("1101", calm), ("2330", wild)):
+        rows.append([code, f"Stock{code}", "Evaluation", *signals])
+        rows.append([None, None, "Close", *closes])
+    workbook = tmp_path / "analyze_result.xlsx"
+    with pd.ExcelWriter(workbook) as writer:
+        pd.DataFrame(rows, columns=["Code", "Name", "Description", *dates]).to_excel(
+            writer, sheet_name="Analyze Result", index=False
+        )
+        allocation.allocation_settings_sheet(AllocationConfig(30_000, 25_000)).to_excel(
+            writer, sheet_name="資金配置設定", index=False
+        )
+
+    result = suggestions.build_trade_suggestions(workbook)
+
+    assert [buy.code for buy in result.buys] == ["2330", "1101"]
+    assert result.buys[0].volatility > result.buys[1].volatility
+    assert result.allocation is not None
+    assert result.allocation.report_date == D(2026, 11, 4)
+    assert [item.suggestion.code for item in result.allocation.buys] == ["2330"]
+    assert [s.code for s in result.allocation.waiting] == ["1101"]
+    override = suggestions.build_trade_suggestions(
+        workbook, allocation=AllocationConfig(100_000, 25_000)
+    )
+    assert override.allocation is not None and len(override.allocation.buys) == 2
+
+
+# --- Report and email ---------------------------------------------------------------
+
+
+def _plan() -> AllocationPlan:
+    return plan_allocation(
+        [_buy("1111", 100.0, 4.25), _buy("4444", 250.0, 2.0), _buy("5555", 50_000.0, 1.0)],
+        TODAY,
+        AllocationConfig(30_000, 25_000),
+    )
+
+
+def test_allocation_html_lists_shares_then_the_leftovers() -> None:
+    section = signal_report.suggestion_overview_html(
+        TradeSuggestions([_buy("1111", 100.0, 4.25)], [], _plan())
+    )
+
+    assert "今日資金配置（2026-11-06）：1 檔，約 24,935 元" in section
+    assert "可用資金 30,000 元，每筆買進 25,000 元（可買 1 筆）" in section
+    assert '<td class="num">249</td><td class="num">24,935</td>' in section
+    assert "資金不足、依序候補：4444 Stock4444。" in section
+    assert "一股就超過每筆金額：5555 Stock5555。" in section
+    assert '<td class="num">4.25%</td>' in section
+    assert section.index("今日資金配置") < section.index("買入建議（")
+
+
+def test_allocation_html_without_todays_buys() -> None:
+    plan = plan_allocation([], TODAY, AllocationConfig())
+
+    assert "今天（2026-11-06）沒有出現買入訊號的買入建議。" in signal_report.allocation_html(plan)
+
+
+def test_report_email_starts_with_todays_allocation() -> None:
+    lines = daily_report._suggestion_lines(TradeSuggestions([], [], _plan()))
+
+    assert lines[:4] == [
+        "今日資金配置（可用資金 30,000 元、每筆 25,000 元；今天出現買入訊號的買入建議依波動度由高到低，可買零股）",
+        "  1. 1111 Stock1111｜249 股｜約 24,935 元｜收盤 100",
+        "  合計約 24,935 元",
+        "  資金不足、依序候補：4444 Stock4444",
+    ]

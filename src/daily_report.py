@@ -42,6 +42,7 @@ import pandas as pd
 import yaml
 
 from src import workflow
+from src.allocation import AllocationPlan
 from src.clock import taipei_now, taipei_today
 from src.constants import (
     ANALYSIS_REPORT_FILENAME_SUFFIX,
@@ -279,10 +280,33 @@ def _target_text(
     )
 
 
-def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
+def _allocation_lines(plan: AllocationPlan) -> list[str]:
+    config = plan.config
     lines = [
+        f"今日資金配置（可用資金 {config.cash:,.0f} 元、每筆 {config.amount_per_buy:,.0f} 元；"
+        "今天出現買入訊號的買入建議依波動度由高到低，可買零股）"
+    ]
+    lines += [
+        f"  {rank}. {item.suggestion.code} {item.suggestion.name}｜{item.shares:,} 股"
+        f"｜約 {item.estimated_cost:,.0f} 元｜收盤 {item.suggestion.close_price:,.10g}"
+        for rank, item in enumerate(plan.buys, start=1)
+    ] or ["  （今天沒有出現買入訊號的買入建議）"]
+    if plan.buys:
+        lines.append(f"  合計約 {plan.total_cost:,.0f} 元")
+    if plan.waiting:
+        lines.append(
+            "  資金不足、依序候補："
+            + "、".join(f"{s.code} {s.name}" for s in plan.waiting)
+        )
+    return lines
+
+
+def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
+    lines = _allocation_lines(suggestions.allocation) if suggestions.allocation else []
+    lines += [
         f"買入建議（{len(suggestions.buys)} 檔；最近連續買入、已平倉 ≥ "
-        f"{BUY_MIN_CLOSED_TRADES} 筆且勝率 > {BUY_WIN_RATE_THRESHOLD:.1f}%）"
+        f"{BUY_MIN_CLOSED_TRADES} 筆且勝率 > {BUY_WIN_RATE_THRESHOLD:.1f}%；"
+        "同一天依波動度由高到低）"
     ]
     lines += [
         f"  {s.code} {s.name}｜最近買入 {s.signal_date}（連續 {s.buy_count} 次）"

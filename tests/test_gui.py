@@ -144,6 +144,8 @@ def test_analysis_form_exposes_three_independent_actions() -> None:
         "vip",
         "backtest_fill",
         "backtest_slippage_percent",
+        "allocation_cash",
+        "allocation_amount_per_buy",
         "drawdown_refill_trigger_ratio",
         "bottom_rebound_rsi_limit",
         "bottom_rebound_vip_rsi_limit",
@@ -1197,7 +1199,7 @@ def test_show_suggestions_fills_both_tables() -> None:
 
     assert app.buy_suggestion_table.rows == [(
         ("2330", "TSMC", "2026-10-28", 2, "1,035", "—", "66.7%（2/3）", "-1.23%",
-         "Bottom Rebound"),
+         "—", "—", "Bottom Rebound"),
         ("negative",),
     )]
     assert app.sell_suggestion_table.rows == [(

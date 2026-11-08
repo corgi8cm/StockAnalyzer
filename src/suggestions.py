@@ -11,6 +11,9 @@
 Runs ignore HOLD days, so BUY, --, BUY is one run of two BUYs. A buy
 suggestion's target price is the latest BUY's, and a sell suggestion's is the
 last BUY's of the run before the SELL; both are ``None`` without target prices.
+
+Buys are ranked newest signal first and, on the same date, by recent
+volatility, highest first: the order to buy in (see ``src.allocation``).
 """
 
 from __future__ import annotations
@@ -19,6 +22,13 @@ import datetime
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.allocation import (
+    AllocationPlan,
+    plan_allocation,
+    read_allocation_config,
+    volatility_rank_key,
+)
+from src.models import AllocationConfig
 from src.trade_report import StockAnalysis, load_stock_analyses
 
 BUY_WIN_RATE_THRESHOLD = 60.0
@@ -42,6 +52,7 @@ class BuySuggestion:
     cumulative_net_return: float
     strategies: str
     target_price: float | None = None
+    volatility: float | None = None
 
     @property
     def target_upside_percent(self) -> float | None:
@@ -70,6 +81,7 @@ class SellSuggestion:
 class TradeSuggestions:
     buys: list[BuySuggestion]
     sells: list[SellSuggestion]
+    allocation: AllocationPlan | None = None
 
 
 def buy_suggestion(
@@ -98,6 +110,16 @@ def buy_suggestion(
         cumulative_net_return=stats.cumulative_net_return,
         strategies="、".join(latest.strategies),
         target_price=latest.target_price,
+        volatility=analysis.volatility,
+    )
+
+
+def rank_buys(buys: list[BuySuggestion]) -> list[BuySuggestion]:
+    """Newest signal first; on the same date, the most volatile first."""
+    return sorted(
+        buys,
+        key=lambda s: (s.signal_date, volatility_rank_key(s.volatility)),
+        reverse=True,
     )
 
 
@@ -128,21 +150,26 @@ def sell_suggestion(analysis: StockAnalysis) -> SellSuggestion | None:
 
 
 def build_trade_suggestions(
-    analyze_data_file: str | Path, min_closed_trades: int = BUY_MIN_CLOSED_TRADES
+    analyze_data_file: str | Path,
+    min_closed_trades: int = BUY_MIN_CLOSED_TRADES,
+    allocation: AllocationConfig | None = None,
 ) -> TradeSuggestions:
-    """Buy and sell suggestions, newest signal date first.
+    """Buy and sell suggestions, newest signal date first, with today's
+    allocation of ``allocation`` (by default the settings saved in the
+    workbook).
 
-    Buys on the same date are ordered by win rate then cumulative net return,
-    and sells by gross return, highest first."""
+    Buys are ranked by :func:`rank_buys`; sells on the same date by gross
+    return, highest first."""
     analyses = load_stock_analyses(analyze_data_file)
-    buys = [
+    buys = rank_buys([
         s
         for s in (buy_suggestion(analysis, min_closed_trades) for analysis in analyses)
         if s is not None
-    ]
+    ])
     sells = [s for s in map(sell_suggestion, analyses) if s is not None]
-    buys.sort(
-        key=lambda s: (s.signal_date, s.win_rate, s.cumulative_net_return), reverse=True
-    )
     sells.sort(key=lambda s: (s.sell_date, s.gross_return_percent), reverse=True)
-    return TradeSuggestions(buys, sells)
+    report_date = max((a.as_of for a in analyses if a.as_of is not None), default=None)
+    plan = plan_allocation(
+        buys, report_date, allocation or read_allocation_config(analyze_data_file)
+    )
+    return TradeSuggestions(buys, sells, plan)
