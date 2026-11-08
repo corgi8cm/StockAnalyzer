@@ -199,8 +199,8 @@ def test_build_trade_suggestions_filters_and_sorts_newest_first(tmp_path: Path) 
 
     result = suggestions.build_trade_suggestions(workbook, min_closed_trades=1)
 
-    # Newest signal date first; on the same date, buys by win rate then
-    # cumulative net return and sells by gross return.
+    # Newest signal date first; on the same date, buys by volatility (none
+    # here, so the order is kept) and sells by gross return.
     assert [buy.code for buy in result.buys] == ["1102", "1101", "1104"]
     assert [buy.signal_date for buy in result.buys] == sorted(
         (buy.signal_date for buy in result.buys), reverse=True

@@ -250,7 +250,7 @@ def test_run_analyze_saves_signal_chart_sheets_in_workbook(
     with pd.ExcelFile(workbook) as excel:
         assert excel.sheet_names == [
             "Analyze Result", "訊號明細", "交易績效", "個股績效", "前一交易日美股",
-            "回測設定",
+            "回測設定", "資金配置設定",
         ]
         details = pd.read_excel(excel, sheet_name="訊號明細", dtype={"股票代號": str})
     assert details[["股票代號", "日期", "訊號", "判斷策略"]].values.tolist() == [

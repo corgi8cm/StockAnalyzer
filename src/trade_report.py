@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from src.allocation import recent_volatility
 from src.analyze_result import (
     _report_to_stock_rows,
     _signal_label,
@@ -100,12 +101,18 @@ class StockPerformance:
 
 @dataclass(frozen=True)
 class StockAnalysis:
-    """One stock's date-ordered signals and the long trades paired from them."""
+    """One stock's date-ordered signals and the long trades paired from them.
+
+    ``as_of`` is the date of the latest valid close and ``volatility`` the
+    recent volatility (see :func:`src.allocation.recent_volatility`) up to it.
+    """
 
     code: str
     name: str
     signals: tuple[StockSignal, ...]
     trades: tuple[TradeSummary, ...]
+    as_of: datetime.date | None = None
+    volatility: float | None = None
 
     @property
     def performance(self) -> StockPerformance:
@@ -167,15 +174,23 @@ def _analyze_stock(
             )
         )
 
+    closes = [(event_date, prices[column]) for event_date, column in date_columns if column in prices]
     trades = simulate_long_trades(
         code,
         stock.name,
         [(item.signal_date, item.close_price, item.signal) for item in signals],
-        [(event_date, prices[column]) for event_date, column in date_columns if column in prices],
+        closes,
         weekday_open_prices(stock, date_columns),
         backtest,
     )
-    return StockAnalysis(code, str(stock.name), tuple(signals), tuple(trades))
+    return StockAnalysis(
+        code,
+        str(stock.name),
+        tuple(signals),
+        tuple(trades),
+        as_of=closes[-1][0] if closes else None,
+        volatility=recent_volatility([price for _, price in closes]),
+    )
 
 
 def stock_analyses_from_report(

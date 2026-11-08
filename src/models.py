@@ -1,7 +1,7 @@
 """Data models for stock analysis."""
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 from src.constants import (
     FILL_NEXT_OPEN,
@@ -37,6 +37,35 @@ class BacktestConfig:
     def describe(self) -> str:
         """e.g. ``隔日開盤價成交、滑價每邊 0.1%``."""
         return f"{FILL_PRICE_MODES[self.fill]}成交、滑價每邊 {self.slippage_percent:g}%"
+
+
+@dataclass(frozen=True)
+class AllocationConfig:
+    """Cash for today's buy suggestions, spent ``amount_per_buy`` at a time.
+
+    Each BUY signal (a new stock or an add-on) is one buy of the same amount,
+    so ``cash // amount_per_buy`` suggestions are allocated.
+    """
+
+    cash: float = 100_000.0
+    amount_per_buy: float = 10_000.0
+
+    def __post_init__(self) -> None:
+        for value, label in ((self.cash, "可用資金"), (self.amount_per_buy, "每筆買進金額")):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{label}須為正數。")
+        if self.amount_per_buy > self.cash:
+            raise ValueError("每筆買進金額不可超過可用資金。")
+
+    @property
+    def buy_slots(self) -> int:
+        """How many buys the cash covers."""
+        return int(self.cash // self.amount_per_buy)
 
 
 # Analysis workbooks saved before backtest settings existed were filled at
@@ -98,18 +127,18 @@ class AnalysisConfig:
     target_price_bollinger_std: float = 2.0
     backtest_fill: str = FILL_NEXT_OPEN
     backtest_slippage_percent: float = 0.1
+    allocation_cash: float = 100_000.0
+    allocation_amount_per_buy: float = 10_000.0
 
     @property
     def backtest(self) -> BacktestConfig:
         """The trade-fill settings; raises ``ValueError`` when invalid."""
         return BacktestConfig(self.backtest_fill, self.backtest_slippage_percent)
 
-    def get_max_value(self) -> float:
-        """Get the maximum value among all numeric configuration parameters."""
-        config_dict = asdict(self)
-        return max(
-            v for v in config_dict.values() if isinstance(v, (int, float))
-        )
+    @property
+    def allocation(self) -> AllocationConfig:
+        """Today's capital-allocation settings; raises ``ValueError`` when invalid."""
+        return AllocationConfig(self.allocation_cash, self.allocation_amount_per_buy)
 
 
 @dataclass(frozen=True)

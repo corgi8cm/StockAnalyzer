@@ -242,6 +242,11 @@ BACKTEST_FIELDS = (
     ),
 )
 BACKTEST_PARAMETER_KEYS = tuple(field.key for field in BACKTEST_FIELDS)
+ALLOCATION_FIELDS = (
+    _config_field("allocation_cash", "可用資金（元）", "decimal", minimum=1.0),
+    _config_field("allocation_amount_per_buy", "每筆買進金額（元）", "decimal", minimum=1.0),
+)
+ALLOCATION_PARAMETER_KEYS = tuple(field.key for field in ALLOCATION_FIELDS)
 
 # Strategy parameters consumed while calculating indicators; every other
 # tracker parameter (plus the volume-average period) is used by analysis.
@@ -433,6 +438,7 @@ FORMS = (
                 default=DEFAULT_API_KEY_NAME,
             ),
             *BACKTEST_FIELDS,
+            *ALLOCATION_FIELDS,
         ),
         sections=(
             FormSection(
@@ -462,9 +468,10 @@ FORMS = (
             FormSection(
                 "分析設定",
                 "「分析」使用：VIP 清單可選填。成交價與滑價只影響交易績效、勝率與"
-                "買賣建議，不影響買賣訊號；滑價讓每筆買進多付、賣出少收所填的百分比。",
+                "買賣建議，不影響買賣訊號；滑價讓每筆買進多付、賣出少收所填的百分比。"
+                "可用資金與每筆買進金額決定報告「今日資金配置」買哪幾檔、各幾股。",
                 "analyze",
-                ("vip", *BACKTEST_PARAMETER_KEYS),
+                ("vip", *BACKTEST_PARAMETER_KEYS, *ALLOCATION_PARAMETER_KEYS),
             ),
         ),
         actions=(
@@ -489,7 +496,13 @@ FORMS = (
             (
                 "analyze",
                 "分析",
-                ("date", "vip", *ANALYSIS_PARAMETER_KEYS, *BACKTEST_PARAMETER_KEYS),
+                (
+                    "date",
+                    "vip",
+                    *ANALYSIS_PARAMETER_KEYS,
+                    *BACKTEST_PARAMETER_KEYS,
+                    *ALLOCATION_PARAMETER_KEYS,
+                ),
             ),
         ),
     ),
