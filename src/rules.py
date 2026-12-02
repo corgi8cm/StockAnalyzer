@@ -11,6 +11,16 @@ Each enabled strategy votes BUY on the sessions where ``buy`` is true and
 SELL where ``sell`` is true (HOLD when both or neither are), alongside the
 built-in strategies.
 
+The buy suggestions can be narrowed and ordered on the latest session::
+
+    buy_suggestions:
+      filter: volume > 1000000
+      rank: stdev(log(close / prev(close)), 20)
+      label: 波動度
+
+``filter`` drops the stocks where it does not hold; ``rank`` replaces the
+recent volatility as the order on the same signal date (highest first).
+
 Formulas are parsed with :mod:`ast` and only the names, functions and
 operators listed in :data:`VARIABLES` and :data:`FUNCTIONS` are accepted, so a
 rule cannot run arbitrary code. Every function only looks at the current and
@@ -76,6 +86,8 @@ FUNCTIONS: dict[str, _Function] = {
     "bias": _Function((WINDOW,), NUM, 0, "bias(n)：收盤價相對 n 日均線的乖離率 %"),
     "atr": _Function((WINDOW,), NUM, 0, "atr(n)：n 日平均真實波幅"),
     "abs": _Function((NUM,), NUM, 0, "abs(x)：絕對值"),
+    "log": _Function((NUM,), NUM, 0, "log(x)：自然對數"),
+    "sqrt": _Function((NUM,), NUM, 0, "sqrt(x)：平方根"),
     "max": _Function((NUM, NUM), NUM, 0, "max(a, b)：較大者"),
     "min": _Function((NUM, NUM), NUM, 0, "min(a, b)：較小者"),
     "cross_above": _Function((NUM, NUM), BOOL, 0, "cross_above(a, b)：a 由下往上穿越 b"),
@@ -141,8 +153,9 @@ class MarketData:
 # --- Parsing ---------------------------------------------------------------------
 
 
-def compile_formula(text: str, where: str) -> Formula:
-    """Check ``text`` and return it as a condition formula.
+def compile_formula(text: str, where: str, result: str = BOOL) -> Formula:
+    """Check ``text`` and return it as a formula whose result is ``result``
+    (:data:`BOOL` for a condition, :data:`NUM` for a value).
 
     Raises:
         RuleError: Naming ``where`` and what is wrong.
@@ -151,8 +164,10 @@ def compile_formula(text: str, where: str) -> Formula:
         tree = ast.parse(text.strip(), mode="eval").body
     except SyntaxError as exc:
         raise RuleError(f"{where}：公式語法錯誤（第 {exc.offset or '?'} 個字附近）：{text}") from exc
-    if _kind(tree, where) != BOOL:
-        raise RuleError(f"{where}：公式的結果必須是條件（例如 close > ma(close, 20)），不能只是數值。")
+    if _kind(tree, where) != result:
+        if result == BOOL:
+            raise RuleError(f"{where}：公式的結果必須是條件（例如 close > ma(close, 20)），不能只是數值。")
+        raise RuleError(f"{where}：公式的結果必須是數值（例如 stdev(ret, 20)），不能是條件。")
     return Formula(text.strip(), tree)
 
 
@@ -342,6 +357,8 @@ class _Evaluator:
             return _rolling(true_range, _window(args[0]), "mean")
         if name == "abs":
             return np.abs(self(args[0]))
+        if name in {"log", "sqrt"}:
+            return (np.log if name == "log" else np.sqrt)(self(args[0]))
         if name in {"max", "min"}:
             return (np.fmax if name == "max" else np.fmin)(self(args[0]), self(args[1]))
         a, b = self(args[0]), self(args[1])
@@ -354,6 +371,12 @@ class _Evaluator:
 def evaluate(formula: Formula, data: MarketData) -> np.ndarray:
     """Boolean stocks x sessions array of where ``formula`` holds."""
     return np.asarray(_Evaluator(data)(formula.tree), dtype=bool)
+
+
+def evaluate_values(formula: Formula, data: MarketData) -> np.ndarray:
+    """Float stocks x sessions array of a value formula; NaN where unknown."""
+    result = np.asarray(_Evaluator(data)(formula.tree), dtype=float)
+    return np.where(np.isfinite(result), result, np.nan)
 
 
 def rule_votes(strategies: Sequence[RuleStrategy], data: MarketData) -> dict[str, np.ndarray]:
@@ -378,30 +401,54 @@ def rule_votes(strategies: Sequence[RuleStrategy], data: MarketData) -> dict[str
 # --- Rule file -------------------------------------------------------------------
 
 
-def load_rule_strategies(
-    path: Path, reserved_names: Sequence[str] = ()
-) -> tuple[list[RuleStrategy], list[str]]:
-    """The enabled strategies in ``path`` and an error message for each
-    strategy that cannot be used (it is left out).
+@dataclass(frozen=True)
+class BuySuggestionRules:
+    """How to narrow (``filter``) and order (``rank``, highest first) the buy
+    suggestions; ``label`` names the rank in reports."""
 
-    A missing file means no custom strategies.
+    filter: Formula | None
+    rank: Formula | None
+    label: str
+
+
+@dataclass(frozen=True)
+class RuleSet:
+    strategies: list[RuleStrategy]
+    buy_suggestions: BuySuggestionRules | None
+    errors: list[str]
+
+
+DEFAULT_RANK_LABEL = "自訂排序"
+
+
+def load_rules(path: Path, reserved_names: Sequence[str] = ()) -> RuleSet:
+    """The enabled strategies and buy-suggestion rules in ``path``, with an
+    error message for each part that cannot be used (it is left out).
+
+    A missing file means no custom rules.
 
     Raises:
         RuleError: When the file itself cannot be read.
     """
     if not path.exists():
-        return [], []
+        return RuleSet([], None, [])
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
         raise RuleError(f"{path.name} 不是有效的 YAML：{exc}") from exc
     if not isinstance(document, dict):
-        raise RuleError(f"{path.name} 的最上層必須是 strategies: 清單。")
+        raise RuleError(f"{path.name} 的最上層必須是 strategies: 或 buy_suggestions: 欄位。")
     entries = document.get("strategies") or []
     if not isinstance(entries, list):
         raise RuleError(f"{path.name} 的 strategies 必須是清單。")
     strategies: list[RuleStrategy] = []
     errors: list[str] = []
+    unknown = set(document) - {"strategies", "buy_suggestions"}
+    if unknown:
+        errors.append(
+            f"{path.name} 有不認得的欄位：{'、'.join(sorted(map(str, unknown)))}"
+            "（只能寫 strategies 與 buy_suggestions）。"
+        )
     taken = set(reserved_names)
     for index, entry in enumerate(entries, start=1):
         try:
@@ -412,7 +459,35 @@ def load_rule_strategies(
         if strategy is not None:
             taken.add(strategy.name)
             strategies.append(strategy)
-    return strategies, errors
+    buy_rules = None
+    if document.get("buy_suggestions") is not None:
+        try:
+            buy_rules = _parse_buy_suggestions(document["buy_suggestions"])
+        except RuleError as exc:
+            errors.append(str(exc))
+    return RuleSet(strategies, buy_rules, errors)
+
+
+def _parse_buy_suggestions(entry: object) -> BuySuggestionRules | None:
+    if not isinstance(entry, dict):
+        raise RuleError("buy_suggestions 必須是 filter / rank / label 欄位。")
+    unknown = set(entry) - {"filter", "rank", "label", "enabled"}
+    if unknown:
+        raise RuleError(f"buy_suggestions 有不認得的欄位：{'、'.join(sorted(map(str, unknown)))}。")
+    if entry.get("enabled", True) is False:
+        return None
+    formulas: dict[str, Formula | None] = {}
+    for key, label, kind in (("filter", "篩選條件", BOOL), ("rank", "排序公式", NUM)):
+        text = entry.get(key)
+        formulas[key] = (
+            None
+            if text is None or str(text).strip() == ""
+            else compile_formula(str(text), f"買入建議的{label}", kind)
+        )
+    if formulas["filter"] is None and formulas["rank"] is None:
+        raise RuleError("buy_suggestions 至少要有 filter 或 rank。")
+    label = str(entry.get("label") or "").strip() or DEFAULT_RANK_LABEL
+    return BuySuggestionRules(formulas["filter"], formulas["rank"], label)
 
 
 def _parse_strategy(entry: object, index: int, taken: set[str]) -> RuleStrategy | None:
@@ -492,6 +567,36 @@ def market_data(sheets: Mapping[str, pd.DataFrame]) -> MarketData:
     return MarketData(list(close["code"]), list(close["name"]), dates, values)
 
 
+def _missing_prices(formulas: Sequence[Formula | None], data: MarketData) -> list[str]:
+    return sorted({
+        name
+        for formula in formulas if formula
+        for name in formula.variables
+        if (name if name != "ret" else "close") not in data.values
+    })
+
+
+def buy_rule_values(rules: BuySuggestionRules, data: MarketData, date: object) -> pd.DataFrame:
+    """``code``, ``name``, ``filter`` (True / False; blank without a filter)
+    and ``rank`` (blank without a rank or a value) of every stock on session
+    ``date``.
+
+    Raises:
+        RuleError: When the stock data lacks a price the rules read or
+            ``date``.
+    """
+    missing = _missing_prices([rules.filter, rules.rank], data)
+    if missing:
+        raise RuleError(f"買入建議的篩選或排序用到股票資料沒有的 {'、'.join(missing)}。")
+    if date not in data.dates:
+        raise RuleError(f"股票資料缺少 {date} 的資料。")
+    column = list(data.dates).index(date)
+    frame = pd.DataFrame({"code": data.codes, "name": data.names})
+    frame["filter"] = evaluate(rules.filter, data)[:, column] if rules.filter else None
+    frame["rank"] = evaluate_values(rules.rank, data)[:, column] if rules.rank else np.nan
+    return frame
+
+
 def rule_vote_frames(
     strategies: Sequence[RuleStrategy],
     data: MarketData,
@@ -502,12 +607,7 @@ def rule_vote_frames(
     price the stock data does not have."""
     usable, errors = [], []
     for strategy in strategies:
-        missing = sorted(
-            name
-            for formula in (strategy.buy, strategy.sell) if formula
-            for name in formula.variables
-            if (name if name != "ret" else "close") not in data.values
-        )
+        missing = _missing_prices([strategy.buy, strategy.sell], data)
         if missing:
             errors.append(f"策略「{strategy.name}」用到股票資料沒有的 {'、'.join(missing)}。")
         else:
@@ -524,3 +624,62 @@ def rule_vote_frames(
         frame.insert(0, "code", data.codes)
         frames[name] = frame
     return frames, errors
+
+
+# --- Buy suggestions in the analysis workbook -------------------------------------
+
+SHEET_BUY_RULE_SETTINGS = "自訂買入建議設定"
+SHEET_BUY_RULE_VALUES = "自訂買入建議"
+
+
+@dataclass(frozen=True)
+class BuyRuleResults:
+    """The buy-suggestion rules saved with an analysis and their values on
+    its latest session, by normalized stock code."""
+
+    label: str
+    filter_text: str | None
+    rank_text: str | None
+    passes: Mapping[str, bool]
+    ranks: Mapping[str, float]
+
+
+def buy_rule_sheets(rules: BuySuggestionRules, values: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """The worksheets :func:`read_buy_rule_results` reads."""
+    settings = pd.DataFrame(
+        [
+            {"項目": "篩選條件", "key": "filter", "value": rules.filter.text if rules.filter else ""},
+            {"項目": "排序公式", "key": "rank", "value": rules.rank.text if rules.rank else ""},
+            {"項目": "排序名稱", "key": "label", "value": rules.label},
+        ],
+        columns=["項目", "key", "value"],
+    )
+    return {SHEET_BUY_RULE_SETTINGS: settings, SHEET_BUY_RULE_VALUES: values}
+
+
+def read_buy_rule_results(analyze_data_file: str | Path) -> BuyRuleResults | None:
+    """The saved buy-suggestion rules, or ``None`` when the analysis had
+    none."""
+    try:
+        settings = pd.read_excel(analyze_data_file, sheet_name=SHEET_BUY_RULE_SETTINGS)
+        values = pd.read_excel(analyze_data_file, sheet_name=SHEET_BUY_RULE_VALUES)
+    except ValueError:
+        return None
+    texts = {
+        str(key): ("" if pd.isna(value) else str(value).strip())
+        for key, value in zip(settings["key"], settings["value"])
+    }
+    codes = [normalize_stock_code(code) or "" for code in values["code"]]
+    passes = {
+        code: bool(value) for code, value in zip(codes, values["filter"]) if not pd.isna(value)
+    }
+    ranks = {
+        code: float(value) for code, value in zip(codes, values["rank"]) if not pd.isna(value)
+    }
+    return BuyRuleResults(
+        texts.get("label") or DEFAULT_RANK_LABEL,
+        texts.get("filter") or None,
+        texts.get("rank") or None,
+        passes,
+        ranks,
+    )

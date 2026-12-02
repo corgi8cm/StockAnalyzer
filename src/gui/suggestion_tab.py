@@ -33,7 +33,8 @@ class SuggestionTab(GuiBase):
             text=(
                 f"買入建議：最近一段連續訊號為買入，已平倉交易至少 {BUY_MIN_CLOSED_TRADES} 筆，"
                 f"且已平倉勝率超過 {BUY_WIN_RATE_THRESHOLD:.1f}%（以扣除成本後的淨報酬判斷）；"
-                "同一天依近 20 日波動度由高到低排序，即建議的買進順序。"
+                "同一天依近 20 日波動度（或 rules.yaml 自訂的排序）由高到低排序，"
+                "即建議的買進順序；rules.yaml 的篩選條件不符合的股票不列入。"
                 "「今日配置」是依分析時設定的可用資金與每筆金額，今天要買的股數。\n"
                 f"賣出建議：最近一段連續訊號為賣出，且以前一段連續買入訊號收盤價的平均"
                 f"對比最新一次賣出訊號收盤價計算的毛報酬大於 "
@@ -176,6 +177,8 @@ class SuggestionTab(GuiBase):
             item.suggestion.code: (rank, item) for rank, item in enumerate(plan.buys, start=1)
         }
         waiting = set() if plan is None else {s.code for s in plan.waiting}
+        rank_display = suggestions.rank
+        self.buy_suggestion_table.heading("volatility", text=rank_display.column)
         for buy in suggestions.buys:
             if buy.code in allocated:
                 rank, item = allocated[buy.code]
@@ -196,7 +199,7 @@ class SuggestionTab(GuiBase):
                     else f"{buy.target_price:,.2f}（{buy.target_upside_percent:+.2f}%）",
                     f"{buy.win_rate:.1f}%（{buy.wins}/{buy.closed_trades}）",
                     f"{buy.cumulative_net_return:+.2f}%",
-                    "—" if buy.volatility is None else f"{buy.volatility:.2f}%",
+                    rank_display.value(buy),
                     allocation,
                     buy.strategies or "—",
                 ),

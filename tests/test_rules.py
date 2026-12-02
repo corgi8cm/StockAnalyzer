@@ -11,7 +11,7 @@ from src.rules import (
     RuleError,
     compile_formula,
     evaluate,
-    load_rule_strategies,
+    load_rules,
     rule_votes,
 )
 
@@ -177,7 +177,8 @@ strategies:
         encoding="utf-8",
     )
 
-    strategies, errors = load_rule_strategies(path, reserved_names=["Top Pullback"])
+    rule_set = load_rules(path, reserved_names=["Top Pullback"])
+    strategies, errors = rule_set.strategies, rule_set.errors
 
     assert [s.name for s in strategies] == ["好策略"]
     assert strategies[0].buy is not None and strategies[0].buy.text == "rsi(14) < 30"
@@ -190,7 +191,7 @@ strategies:
 
 
 def test_load_rule_strategies_without_a_file(tmp_path: Path) -> None:
-    assert load_rule_strategies(tmp_path / "rules.yaml") == ([], [])
+    assert load_rules(tmp_path / "rules.yaml") == rules.RuleSet([], None, [])
 
 
 @pytest.mark.parametrize("content", ["strategies: [", "- a", "strategies: 3"])
@@ -199,7 +200,7 @@ def test_load_rule_strategies_rejects_a_broken_file(tmp_path: Path, content: str
     path.write_text(content, encoding="utf-8")
 
     with pytest.raises(RuleError):
-        load_rule_strategies(path)
+        load_rules(path)
 
 
 def test_formulas_cover_many_stocks_at_once() -> None:
@@ -278,7 +279,7 @@ def test_workflow_reads_rules_from_the_working_folder(
     with pd.ExcelWriter(stock_data) as writer:
         _sheet("1101", [10.0, 11.0, 10.0], dates).to_excel(writer, sheet_name="Close Prices", index=False)
         _sheet("1101", [5.0, 6.0, 9.0], dates).to_excel(writer, sheet_name="Volume", index=False)
-    assert workflow._custom_rule_votes(str(stock_data), dates) == {}
+    assert workflow._custom_rules(str(stock_data), dates).votes == {}
 
     (tmp_path / "rules.yaml").write_text(
         "strategies:\n"
@@ -286,12 +287,148 @@ def test_workflow_reads_rules_from_the_working_folder(
         "  - name: 壞\n    buy: high > 1\n",
         encoding="utf-8",
     )
-    votes = workflow._custom_rule_votes(str(stock_data), dates[1:])
+    votes = workflow._custom_rules(str(stock_data), dates[1:]).votes
 
     assert votes["量增"][dates[1:]].to_numpy().tolist() == [[1, 0]]
     assert "用到股票資料沒有的 high" in caplog.text
 
     (tmp_path / "rules.yaml").write_text("strategies: 3", encoding="utf-8")
-    assert workflow._custom_rule_votes(str(stock_data), dates) == {}
+    assert workflow._custom_rules(str(stock_data), dates).votes == {}
     (tmp_path / "rules.yaml").write_text("strategies:\n  - name: a\n    buy: close > 0\n", encoding="utf-8")
-    assert workflow._custom_rule_votes(str(stock_data), ["20261201"]) == {}
+    assert workflow._custom_rules(str(stock_data), ["20261201"]).votes == {}
+
+
+# --- Buy suggestions -------------------------------------------------------------
+
+
+def test_value_formulas_and_their_checks() -> None:
+    data = _data(close=[10.0, 11.0, 0.0])
+
+    values = rules.evaluate_values(
+        compile_formula("log(close / prev(close)) * 100 + sqrt(4)", "t", rules.NUM), data
+    )
+
+    assert np.isnan(values[0, 0]) and np.isnan(values[0, 2])  # no previous, log(0)
+    assert values[0, 1] == pytest.approx(np.log(1.1) * 100 + 2)
+    with pytest.raises(RuleError, match="必須是數值"):
+        compile_formula("close > 1", "t", rules.NUM)
+
+
+def test_load_rules_reads_buy_suggestion_rules(tmp_path: Path) -> None:
+    path = tmp_path / "rules.yaml"
+    path.write_text(
+        "buy_suggestions:\n  filter: volume > 1000\n  rank: stdev(ret, 20)\n  label: 波動\n"
+        "extra: 1\n",
+        encoding="utf-8",
+    )
+
+    rule_set = load_rules(path)
+
+    assert rule_set.buy_suggestions is not None
+    assert rule_set.buy_suggestions.filter is not None
+    assert rule_set.buy_suggestions.filter.text == "volume > 1000"
+    assert rule_set.buy_suggestions.label == "波動"
+    assert rule_set.errors == ["rules.yaml 有不認得的欄位：extra（只能寫 strategies 與 buy_suggestions）。"]
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("buy_suggestions: 3", "filter / rank / label"),
+        ("buy_suggestions:\n  sort: close", "不認得的欄位：sort"),
+        ("buy_suggestions:\n  label: x", "至少要有 filter 或 rank"),
+        ("buy_suggestions:\n  rank: close > 1", "排序公式：公式的結果必須是數值"),
+        ("buy_suggestions:\n  filter: close", "篩選條件：公式的結果必須是條件"),
+    ],
+)
+def test_load_rules_reports_broken_buy_suggestion_rules(
+    tmp_path: Path, content: str, message: str
+) -> None:
+    path = tmp_path / "rules.yaml"
+    path.write_text(content, encoding="utf-8")
+
+    rule_set = load_rules(path)
+
+    assert rule_set.buy_suggestions is None
+    assert message in rule_set.errors[0]
+
+
+def test_disabled_buy_suggestion_rules(tmp_path: Path) -> None:
+    path = tmp_path / "rules.yaml"
+    path.write_text("buy_suggestions:\n  rank: close\n  enabled: false\n", encoding="utf-8")
+
+    assert load_rules(path) == rules.RuleSet([], None, [])
+
+
+def test_buy_rule_values_round_trip_through_the_workbook(tmp_path: Path) -> None:
+    dates = ["20261102", "20261103"]
+    close = pd.concat([_sheet("0050", [10.0, 12.0], dates), _sheet(2330, [10.0, 9.0], dates)])
+    data = rules.market_data({"close": close})
+    buy_rules = rules.BuySuggestionRules(
+        compile_formula("close > prev(close)", "f"),
+        compile_formula("close / prev(close)", "r", rules.NUM),
+        "漲幅",
+    )
+
+    values = rules.buy_rule_values(buy_rules, data, "20261103")
+    workbook = tmp_path / "result.xlsx"
+    with pd.ExcelWriter(workbook) as writer:
+        for name, sheet in rules.buy_rule_sheets(buy_rules, values).items():
+            sheet.to_excel(writer, sheet_name=name, index=False)
+    results = rules.read_buy_rule_results(workbook)
+
+    assert results == rules.BuyRuleResults(
+        "漲幅", "close > prev(close)", "close / prev(close)",
+        {"0050": True, "2330": False}, {"0050": pytest.approx(1.2), "2330": pytest.approx(0.9)},
+    )
+    with pytest.raises(RuleError, match="沒有的 volume"):
+        rules.buy_rule_values(
+            rules.BuySuggestionRules(compile_formula("volume > 1", "f"), None, "x"), data, "20261103"
+        )
+    with pytest.raises(RuleError, match="缺少 20261104"):
+        rules.buy_rule_values(buy_rules, data, "20261104")
+
+
+def test_buy_rule_values_without_a_filter_or_rank(tmp_path: Path) -> None:
+    data = rules.market_data({"close": _sheet("1101", [10.0], ["20261102"])})
+    rank_only = rules.BuySuggestionRules(None, compile_formula("close", "r", rules.NUM), "x")
+    filter_only = rules.BuySuggestionRules(compile_formula("close > 1", "f"), None, "x")
+    workbook = tmp_path / "result.xlsx"
+    with pd.ExcelWriter(workbook) as writer:
+        sheets = rules.buy_rule_sheets(rank_only, rules.buy_rule_values(rank_only, data, "20261102"))
+        for name, sheet in sheets.items():
+            sheet.to_excel(writer, sheet_name=name, index=False)
+
+    results = rules.read_buy_rule_results(workbook)
+
+    assert results is not None
+    assert (results.filter_text, results.passes, results.ranks) == (None, {}, {"1101": 10.0})
+    assert rules.buy_rule_values(filter_only, data, "20261102")["rank"].isna().all()
+    plain = tmp_path / "plain.xlsx"
+    pd.DataFrame({"a": [1]}).to_excel(plain, index=False)
+    assert rules.read_buy_rule_results(plain) is None
+
+
+def test_workflow_saves_buy_suggestion_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from src import workflow
+
+    monkeypatch.setattr(workflow, "data_dir", lambda: tmp_path)
+    caplog.set_level("INFO")
+    dates = ["20261102", "20261103"]
+    stock_data = tmp_path / "stock.xlsx"
+    _sheet("1101", [10.0, 11.0], dates).to_excel(stock_data, sheet_name="Close Prices", index=False)
+    (tmp_path / "rules.yaml").write_text(
+        "buy_suggestions:\n  filter: close > 10\n  rank: ret\n", encoding="utf-8"
+    )
+
+    custom = workflow._custom_rules(str(stock_data), dates)
+
+    assert list(custom.sheets) == [rules.SHEET_BUY_RULE_SETTINGS, rules.SHEET_BUY_RULE_VALUES]
+    assert custom.sheets[rules.SHEET_BUY_RULE_VALUES]["filter"].tolist() == [True]
+    assert "篩選=close > 10；排序=ret" in caplog.text
+
+    (tmp_path / "rules.yaml").write_text("buy_suggestions:\n  filter: volume > 1\n", encoding="utf-8")
+    assert workflow._custom_rules(str(stock_data), dates).sheets == {}
+    assert "沒有的 volume" in caplog.text

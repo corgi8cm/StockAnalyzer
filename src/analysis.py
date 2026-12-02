@@ -501,12 +501,15 @@ def run_analyze(
     enabled_trackers: list[str] | None = None,
     context: ReportContext | None = None,
     rule_votes: Mapping[str, pd.DataFrame] | None = None,
+    extra_sheets: Mapping[str, pd.DataFrame] | None = None,
 ) -> TradeSuggestions:
     """Evaluate selected trackers, write analysis and signal reports, and
     return the trade suggestions shown in the report.
 
     ``rule_votes`` holds each custom strategy's votes, shaped like
-    ``frames.long_rsi`` (see :func:`src.rules.rule_vote_frames`).
+    ``frames.long_rsi`` (see :func:`src.rules.rule_vote_frames`);
+    ``extra_sheets`` are saved in the analysis workbook as they are (the
+    custom buy-suggestion rules, see :func:`src.rules.buy_rule_sheets`).
     """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     config = config or AnalysisConfig()
@@ -620,6 +623,8 @@ def run_analyze(
         allocation_settings_sheet(config.allocation).to_excel(
             writer, sheet_name=SHEET_ALLOCATION_SETTINGS, index=False
         )
+        for sheet_name, sheet in (extra_sheets or {}).items():
+            sheet.to_excel(writer, sheet_name=sheet_name, index=False)
         if context.sector_flows:
             sector_flow_sheet(context.sector_flows).to_excel(
                 writer, sheet_name=SHEET_SECTOR_FLOW, index=False

@@ -1169,9 +1169,13 @@ def test_show_suggestions_fills_both_tables() -> None:
     class FakeTable:
         def __init__(self) -> None:
             self.rows: list[tuple[tuple[object, ...], tuple[str, ...]]] = [(("old",), ())]
+            self.headings: dict[str, str] = {}
 
         def get_children(self) -> tuple[str, ...]:
             return ("old-row",)
+
+        def heading(self, column: str, text: str) -> None:
+            self.headings[column] = text
 
         def delete(self, *items: str) -> None:
             assert items == ("old-row",)
@@ -1197,6 +1201,7 @@ def test_show_suggestions_fills_both_tables() -> None:
         )
     )
 
+    assert app.buy_suggestion_table.headings == {"volatility": "波動度"}
     assert app.buy_suggestion_table.rows == [(
         ("2330", "TSMC", "2026-10-28", 2, "1,035", "—", "66.7%（2/3）", "-1.23%",
          "—", "—", "Bottom Rebound"),

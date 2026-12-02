@@ -112,10 +112,23 @@ strategies:
 
 - `buy`、`sell` 至少寫一個；兩個同一天都成立時那天不投票。名稱不可與內建策略或 Evaluation、Close、Open、Target Price 相同。
 - 價格：`open`、`high`、`low`、`close`、`volume`，`ret` 是當日漲跌幅（%）。
-- 函式：`ma(x, n)`、`ema(x, n)`、`stdev(x, n)`、`highest(x, n)`、`lowest(x, n)`（含當日）、`prev(x, n)`（n 個交易日前，省略 n 為前一天）、`rsi(n)`、`bias(n)`（與計算報表的 RSI、乖離率算法相同）、`atr(n)`、`abs(x)`、`max(a, b)`、`min(a, b)`、`cross_above(a, b)`、`cross_below(a, b)`。天數 `n` 必須是正整數。
+- 函式：`log(x)`、`sqrt(x)`、`ma(x, n)`、`ema(x, n)`、`stdev(x, n)`、`highest(x, n)`、`lowest(x, n)`（含當日）、`prev(x, n)`（n 個交易日前，省略 n 為前一天）、`rsi(n)`、`bias(n)`（與計算報表的 RSI、乖離率算法相同）、`atr(n)`、`abs(x)`、`max(a, b)`、`min(a, b)`、`cross_above(a, b)`、`cross_below(a, b)`。天數 `n` 必須是正整數。
 - 運算：`+ - * /`、`< <= > >= == !=`、`and`、`or`、`not` 與括號。只接受上面這些名稱，不能執行其他程式碼；所有函式只看當天與之前的資料。
 - 公式以下載的全部歷史計算，所以分析期間第一天的 20 日均線就有值；資料不足或停牌的日子條件視為不成立。
 - 寫錯的策略（拼錯名稱、天數不是整數等）會在執行紀錄顯示原因並略過，其他策略照常分析。
+
+**買入建議的篩選與排序**：同一個檔案加上 `buy_suggestions`，以分析的最後一天計算：
+
+```yaml
+buy_suggestions:
+  filter: close < 300 and ma(volume, 20) > 1000000   # 不符合的股票不列入買入建議與今日資金配置
+  rank: stdev(log(close / prev(close)), 20) * 100     # 同一天由高到低排序（取代波動度）
+  label: 公式波動度                                    # 報告中排序欄的名稱，預設「自訂排序」
+```
+
+- `filter` 與 `rank` 可只寫一個；沒有 `rank` 時仍依近 20 日波動度排序。`rank` 要由低到高就加負號（例如 `-rsi(14)`）。
+- 報告、信件與 GUI 的買入建議會顯示排序值與篩選條件，並列出被篩選排除的股票；篩選只作用在買入建議，賣出建議不受影響。
+- 上面的 `rank` 就是內建的波動度：以 11/6 的資料比對，28 檔買入建議的順序與資金配置完全相同。
 
 例如內建的 Top Pullback 可以寫成 `sell: rsi(14) >= 70 and bias(5) < prev(bias(5))`：以 11/6 的資料比對，200 檔 540 天的訊號只有分析期間第一天 1 格不同（內建策略那天沒有前一天的乖離率）。
 

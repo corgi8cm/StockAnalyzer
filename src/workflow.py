@@ -45,7 +45,7 @@ from src.constants import (
     STOCK_DATA_FILENAME_SUFFIX,
     TARGET_PRICE_STRATEGIES,
 )
-from src.data_processor import DateCalculator, normalize_stock_code
+from src.data_processor import DateCalculator, in_date_order, normalize_stock_code
 from src.models import AnalysisConfig, FilteringConfig
 from src.parser import (
     BiasAnalyzer,
@@ -68,7 +68,9 @@ from src.retriever import Retriever, default_price_cache_path
 from src.rules import (
     RULES_FILENAME,
     RuleError,
-    load_rule_strategies,
+    buy_rule_sheets,
+    buy_rule_values,
+    load_rules,
     market_data,
     rule_vote_frames,
 )
@@ -572,7 +574,7 @@ def _analyze(
     # Earlier days' suggestions only; this run's are recorded below.
     suggestion_tracking = load_suggestion_tracking(price_cache, report_date)
 
-    rule_votes = _custom_rule_votes(stock_data, analysis_dates)
+    custom_rules = _custom_rules(stock_data, analysis_dates)
     suggestions = run_analyze(
         date,
         AnalysisFrames(long_rsi=long_rsi, bias=short_bias, close=close_prices, **optional_data),
@@ -586,25 +588,35 @@ def _analyze(
             sector_flows=sector_flows,
             suggestion_tracking=suggestion_tracking,
         ),
-        rule_votes=rule_votes,
+        rule_votes=custom_rules.votes,
+        extra_sheets=custom_rules.sheets,
     )
     record_suggestions(price_cache, report_date, suggestions)
 
 
-def _custom_rule_votes(
-    stock_data: str, analysis_dates: Sequence[object]
-) -> dict[str, pd.DataFrame]:
-    """Votes of the custom strategies in the working folder's rules.yaml;
-    a strategy that cannot be used is logged and left out."""
+@dataclasses.dataclass(frozen=True)
+class _CustomRules:
+    """The working folder's rules.yaml applied to the stock data."""
+
+    votes: dict[str, pd.DataFrame] = dataclasses.field(default_factory=dict)
+    sheets: dict[str, pd.DataFrame] = dataclasses.field(default_factory=dict)
+
+
+def _custom_rules(stock_data: str, analysis_dates: Sequence[object]) -> _CustomRules:
+    """Votes of the custom strategies and the values of the buy-suggestion
+    rules in the working folder's rules.yaml; a part that cannot be used is
+    logged and left out."""
     path = data_dir() / RULES_FILENAME
     try:
-        strategies, errors = load_rule_strategies(path, reserved_strategy_names())
+        rule_set = load_rules(path, reserved_strategy_names())
     except RuleError as exc:
-        logger.error("自訂策略未使用：%s", exc)
-        return {}
+        logger.error("自訂規則未使用：%s", exc)
+        return _CustomRules()
+    errors = list(rule_set.errors)
     votes: dict[str, pd.DataFrame] = {}
-    if strategies:
-        sheets = {"close": pd.read_excel(stock_data, sheet_name=SHEET_CLOSE_PRICES)}
+    sheets: dict[str, pd.DataFrame] = {}
+    if rule_set.strategies or rule_set.buy_suggestions:
+        prices = {"close": pd.read_excel(stock_data, sheet_name=SHEET_CLOSE_PRICES)}
         for field, sheet_name in (
             ("open", SHEET_OPEN_PRICES),
             ("high", SHEET_HIGH_PRICES),
@@ -613,18 +625,35 @@ def _custom_rule_votes(
         ):
             sheet = _read_optional_sheet(stock_data, sheet_name)
             if sheet is not None:
-                sheets[field] = sheet
-        try:
-            votes, missing = rule_vote_frames(strategies, market_data(sheets), analysis_dates)
-        except RuleError as exc:
-            logger.error("自訂策略未使用：%s", exc)
-            return {}
-        errors += missing
+                prices[field] = sheet
+        data = market_data(prices)
+        if rule_set.strategies:
+            try:
+                votes, missing = rule_vote_frames(rule_set.strategies, data, analysis_dates)
+                errors += missing
+            except RuleError as exc:
+                errors.append(str(exc))
+        if rule_set.buy_suggestions and analysis_dates:
+            latest = in_date_order(analysis_dates)[-1]
+            try:
+                sheets = buy_rule_sheets(
+                    rule_set.buy_suggestions,
+                    buy_rule_values(rule_set.buy_suggestions, data, latest),
+                )
+            except RuleError as exc:
+                errors.append(str(exc))
     for error in errors:
-        logger.error("自訂策略未使用：%s", error)
+        logger.error("自訂規則未使用：%s", error)
     if votes:
         logger.info("自訂策略：%s", "、".join(votes))
-    return votes
+    if sheets and rule_set.buy_suggestions:
+        rules = rule_set.buy_suggestions
+        logger.info(
+            "買入建議自訂規則：篩選=%s；排序=%s",
+            rules.filter.text if rules.filter else "無",
+            rules.rank.text if rules.rank else "無（依波動度）",
+        )
+    return _CustomRules(votes, sheets)
 
 
 def us_market(taiwan_date: str | None = None) -> list[UsMarketMove]:
