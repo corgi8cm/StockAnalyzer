@@ -65,6 +65,24 @@ VARIABLES = {
 }
 
 NUM, BOOL, WINDOW = "數值", "條件", "天數"
+_PRICE_NAMES = {name: NUM for name in VARIABLES}
+
+# What an exit rule reads besides ``close`` and ``ret``: the open position on
+# the session (``profit`` is the net return in percent after trading costs if
+# sold at the close, like an open position in the report) and the signal.
+POSITION_VARIABLES = {
+    "profit": "以當天收盤賣出的淨報酬（%，已扣手續費、交易稅與滑價）",
+    "held_days": "持有交易日數（含買進當天）",
+    "buy_count": "目前部位的買進次數（含加碼）",
+    "entry_price": "平均買進價",
+}
+EXIT_VARIABLES = {**POSITION_VARIABLES, "sell_signal": "當天出現賣出訊號（條件）"}
+_EXIT_NAMES = {
+    "close": NUM,
+    "ret": NUM,
+    "sell_signal": BOOL,
+    **{name: NUM for name in POSITION_VARIABLES},
+}
 
 
 @dataclass(frozen=True)
@@ -93,6 +111,9 @@ FUNCTIONS: dict[str, _Function] = {
     "cross_above": _Function((NUM, NUM), BOOL, 0, "cross_above(a, b)：a 由下往上穿越 b"),
     "cross_below": _Function((NUM, NUM), BOOL, 0, "cross_below(a, b)：a 由上往下穿越 b"),
 }
+
+# Functions of the current value only, which may read position values.
+_POINTWISE = frozenset({"abs", "max", "min", "log", "sqrt"})
 
 _COMPARISONS: dict[type[ast.cmpop], Callable[[np.ndarray, np.ndarray], np.ndarray]] = {
     ast.Lt: np.less,
@@ -153,22 +174,30 @@ class MarketData:
 # --- Parsing ---------------------------------------------------------------------
 
 
-def compile_formula(text: str, where: str, result: str = BOOL) -> Formula:
+def compile_formula(
+    text: str, where: str, result: str = BOOL, names: Mapping[str, str] | None = None
+) -> Formula:
     """Check ``text`` and return it as a formula whose result is ``result``
-    (:data:`BOOL` for a condition, :data:`NUM` for a value).
+    (:data:`BOOL` for a condition, :data:`NUM` for a value) that reads
+    ``names`` (name -> NUM or BOOL; by default the prices).
 
     Raises:
         RuleError: Naming ``where`` and what is wrong.
     """
+    names = _PRICE_NAMES if names is None else names
     try:
         tree = ast.parse(text.strip(), mode="eval").body
     except SyntaxError as exc:
         raise RuleError(f"{where}：公式語法錯誤（第 {exc.offset or '?'} 個字附近）：{text}") from exc
-    if _kind(tree, where) != result:
+    if _kind(tree, where, names) != result:
         if result == BOOL:
             raise RuleError(f"{where}：公式的結果必須是條件（例如 close > ma(close, 20)），不能只是數值。")
         raise RuleError(f"{where}：公式的結果必須是數值（例如 stdev(ret, 20)），不能是條件。")
     return Formula(text.strip(), tree)
+
+
+def _names_in(node: ast.AST) -> set[str]:
+    return {item.id for item in ast.walk(node) if isinstance(item, ast.Name)}
 
 
 def _suggest(name: str, choices: Sequence[str]) -> str:
@@ -176,32 +205,32 @@ def _suggest(name: str, choices: Sequence[str]) -> str:
     return f"，是不是要寫 {close[0]}？" if close else "。"
 
 
-def _kind(node: ast.expr, where: str) -> str:
+def _kind(node: ast.expr, where: str, names: Mapping[str, str]) -> str:
     """NUM or BOOL for a valid ``node``; raises :class:`RuleError` otherwise."""
     if isinstance(node, ast.BoolOp):
         for value in node.values:
-            if _kind(value, where) != BOOL:
+            if _kind(value, where, names) != BOOL:
                 raise RuleError(f"{where}：and / or 兩邊都必須是條件。")
         return BOOL
     if isinstance(node, ast.UnaryOp):
         if isinstance(node.op, ast.Not):
-            if _kind(node.operand, where) != BOOL:
+            if _kind(node.operand, where, names) != BOOL:
                 raise RuleError(f"{where}：not 後面必須是條件。")
             return BOOL
-        if isinstance(node.op, ast.USub) and _kind(node.operand, where) == NUM:
+        if isinstance(node.op, ast.USub) and _kind(node.operand, where, names) == NUM:
             return NUM
         raise RuleError(f"{where}：不支援的運算。")
     if isinstance(node, ast.BinOp):
         if type(node.op) not in _ARITHMETIC:
             raise RuleError(f"{where}：只支援 + - * / 四則運算。")
-        if _kind(node.left, where) != NUM or _kind(node.right, where) != NUM:
+        if _kind(node.left, where, names) != NUM or _kind(node.right, where, names) != NUM:
             raise RuleError(f"{where}：四則運算的兩邊都必須是數值。")
         return NUM
     if isinstance(node, ast.Compare):
         if any(type(op) not in _COMPARISONS for op in node.ops):
             raise RuleError(f"{where}：只支援 < <= > >= == != 比較。")
         for operand in (node.left, *node.comparators):
-            if _kind(operand, where) != NUM:
+            if _kind(operand, where, names) != NUM:
                 raise RuleError(f"{where}：比較的兩邊都必須是數值。")
         return BOOL
     if isinstance(node, ast.Constant):
@@ -211,17 +240,21 @@ def _kind(node: ast.expr, where: str) -> str:
             return NUM
         raise RuleError(f"{where}：不支援的常數 {node.value!r}。")
     if isinstance(node, ast.Name):
-        if node.id not in VARIABLES:
+        if node.id not in names:
             if node.id in FUNCTIONS:
                 raise RuleError(f"{where}：{node.id} 是函式，請寫成 {FUNCTIONS[node.id].usage.split('：')[0]}。")
-            raise RuleError(f"{where}：未知的名稱 {node.id}{_suggest(node.id, [*VARIABLES, *FUNCTIONS])}")
-        return NUM
+            if node.id in VARIABLES:
+                raise RuleError(f"{where}：這裡不能用 {node.id}，出場條件只能用收盤價（close、ret）。")
+            if node.id in EXIT_VARIABLES:
+                raise RuleError(f"{where}：這裡不能用 {node.id}，它只能用在出場條件（exit）。")
+            raise RuleError(f"{where}：未知的名稱 {node.id}{_suggest(node.id, [*names, *FUNCTIONS])}")
+        return names[node.id]
     if isinstance(node, ast.Call):
-        return _call_kind(node, where)
+        return _call_kind(node, where, names)
     raise RuleError(f"{where}：不支援的寫法：{ast.unparse(node)}")
 
 
-def _call_kind(node: ast.Call, where: str) -> str:
+def _call_kind(node: ast.Call, where: str, names: Mapping[str, str]) -> str:
     if not isinstance(node.func, ast.Name) or node.keywords:
         raise RuleError(f"{where}：只能呼叫內建函式，參數依序填寫：{ast.unparse(node)}")
     name = node.func.id
@@ -239,8 +272,10 @@ def _call_kind(node: ast.Call, where: str) -> str:
                 and arg.value > 0
             ):
                 raise RuleError(f"{where}：{name} 的天數必須是正整數，用法是 {spec.usage}")
-        elif _kind(arg, where) != NUM:
+        elif _kind(arg, where, names) != NUM:
             raise RuleError(f"{where}：{name} 的參數必須是數值，用法是 {spec.usage}")
+        elif name not in _POINTWISE and _names_in(arg) & set(POSITION_VARIABLES):
+            raise RuleError(f"{where}：持有部位的數值（profit 等）不能放進 {name}，它們沒有過去的值。")
     return spec.result
 
 
@@ -416,6 +451,7 @@ class RuleSet:
     strategies: list[RuleStrategy]
     buy_suggestions: BuySuggestionRules | None
     errors: list[str]
+    exit_rule: Formula | None = None
 
 
 DEFAULT_RANK_LABEL = "自訂排序"
@@ -437,17 +473,17 @@ def load_rules(path: Path, reserved_names: Sequence[str] = ()) -> RuleSet:
     except yaml.YAMLError as exc:
         raise RuleError(f"{path.name} 不是有效的 YAML：{exc}") from exc
     if not isinstance(document, dict):
-        raise RuleError(f"{path.name} 的最上層必須是 strategies: 或 buy_suggestions: 欄位。")
+        raise RuleError(f"{path.name} 的最上層必須是 strategies:、buy_suggestions: 或 exit: 欄位。")
     entries = document.get("strategies") or []
     if not isinstance(entries, list):
         raise RuleError(f"{path.name} 的 strategies 必須是清單。")
     strategies: list[RuleStrategy] = []
     errors: list[str] = []
-    unknown = set(document) - {"strategies", "buy_suggestions"}
+    unknown = set(document) - {"strategies", "buy_suggestions", "exit"}
     if unknown:
         errors.append(
             f"{path.name} 有不認得的欄位：{'、'.join(sorted(map(str, unknown)))}"
-            "（只能寫 strategies 與 buy_suggestions）。"
+            "（只能寫 strategies、buy_suggestions 與 exit）。"
         )
     taken = set(reserved_names)
     for index, entry in enumerate(entries, start=1):
@@ -465,7 +501,14 @@ def load_rules(path: Path, reserved_names: Sequence[str] = ()) -> RuleSet:
             buy_rules = _parse_buy_suggestions(document["buy_suggestions"])
         except RuleError as exc:
             errors.append(str(exc))
-    return RuleSet(strategies, buy_rules, errors)
+    exit_rule = None
+    exit_text = document.get("exit")
+    if exit_text is not None and str(exit_text).strip():
+        try:
+            exit_rule = compile_exit_rule(str(exit_text))
+        except RuleError as exc:
+            errors.append(str(exc))
+    return RuleSet(strategies, buy_rules, errors, exit_rule)
 
 
 def _parse_buy_suggestions(entry: object) -> BuySuggestionRules | None:
@@ -683,3 +726,80 @@ def read_buy_rule_results(analyze_data_file: str | Path) -> BuyRuleResults | Non
         passes,
         ranks,
     )
+
+
+# --- Exit rule ---------------------------------------------------------------------
+
+
+def compile_exit_rule(text: str) -> Formula:
+    """Check an exit rule: a condition on ``close``, ``ret``, ``sell_signal``
+    and :data:`POSITION_VARIABLES`.
+
+    Raises:
+        RuleError: When it cannot be used.
+    """
+    formula = compile_formula(text, "出場條件", BOOL, _EXIT_NAMES)
+    other_prices = formula.variables - {"close", "ret"}
+    if other_prices:
+        raise RuleError(
+            f"出場條件只能用收盤價（close、ret 與以收盤價計算的函式），不能用 {'、'.join(sorted(other_prices))}。"
+        )
+    return formula
+
+
+class ExitRule:
+    """An exit rule for one stock's date-ordered sessions: whether to sell
+    the open position on a session."""
+
+    def __init__(self, formula: Formula, closes: Sequence[float], sell_signals: Sequence[bool]) -> None:
+        self.formula = formula
+        self._market = _Evaluator(
+            MarketData(
+                [""],
+                [""],
+                list(range(len(closes))),
+                {
+                    "close": np.array([closes], dtype=float),
+                    "sell_signal": np.array([sell_signals], dtype=bool),
+                },
+            )
+        )
+
+    def __call__(self, session: int, position: Mapping[str, float]) -> bool:
+        """Whether to exit on session index ``session`` holding ``position``
+        (:data:`POSITION_VARIABLES` values)."""
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return bool(self._scalar(self.formula.tree, session, position))
+
+    def _scalar(self, node: ast.expr, session: int, position: Mapping[str, float]) -> object:
+        if not _names_in(node) & set(POSITION_VARIABLES):
+            return self._market(node)[0, session]
+        if isinstance(node, ast.BoolOp):
+            values = (bool(self._scalar(value, session, position)) for value in node.values)
+            return all(values) if isinstance(node.op, ast.And) else any(values)
+        if isinstance(node, ast.UnaryOp):
+            operand = self._scalar(node.operand, session, position)
+            return not bool(operand) if isinstance(node.op, ast.Not) else -np.float64(operand)  # type: ignore[arg-type]
+        if isinstance(node, ast.BinOp):
+            return _ARITHMETIC[type(node.op)](
+                np.float64(self._scalar(node.left, session, position)),  # type: ignore[arg-type]
+                np.float64(self._scalar(node.right, session, position)),  # type: ignore[arg-type]
+            )
+        if isinstance(node, ast.Compare):
+            left = np.float64(self._scalar(node.left, session, position))  # type: ignore[arg-type]
+            for op, comparator in zip(node.ops, node.comparators):
+                right = np.float64(self._scalar(comparator, session, position))  # type: ignore[arg-type]
+                if not _COMPARISONS[type(op)](left, right):  # type: ignore[arg-type]
+                    return False
+                left = right
+            return True
+        if isinstance(node, ast.Name):
+            return np.float64(position[node.id])
+        assert isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        args = [np.float64(self._scalar(arg, session, position)) for arg in node.args]  # type: ignore[arg-type]
+        name = node.func.id
+        if name == "abs":
+            return np.abs(args[0])
+        if name in {"log", "sqrt"}:
+            return (np.log if name == "log" else np.sqrt)(args[0])
+        return (np.fmax if name == "max" else np.fmin)(args[0], args[1])

@@ -809,7 +809,14 @@ def _fill_method_html(backtest: BacktestConfig) -> str:
         if backtest.slippage_percent
         else "<li>未計滑價。</li>"
     )
-    return f"{fills}<li>持倉中的部位以最新收盤價計算未實現報酬。</li>{slippage}"
+    exit_note = (
+        f"<li><strong>出場條件 <code>{html.escape(backtest.exit_rule)}</code></strong>"
+        "（rules.yaml 的 exit）：持有部位時，每個交易日收盤（買入訊號當天除外）檢查這個條件，"
+        "成立才全數賣出，成交方式與 SELL 相同；不成立時 SELL 訊號也不賣。</li>"
+        if backtest.exit_rule
+        else ""
+    )
+    return f"{fills}{exit_note}<li>持倉中的部位以最新收盤價計算未實現報酬。</li>{slippage}"
 
 
 def summarize_analyze_report(

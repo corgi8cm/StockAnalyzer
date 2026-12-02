@@ -63,7 +63,12 @@ def read_backtest_config(analyze_data_file: str | Path) -> BacktestConfig:
         slippage = float(values.get("slippage_percent", 0.0))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{SHEET_BACKTEST_SETTINGS} 的滑價不是數值。") from exc
-    return BacktestConfig(str(values.get("fill", FILL_SIGNAL_CLOSE)), slippage)
+    exit_rule = values.get("exit_rule", "")
+    return BacktestConfig(
+        str(values.get("fill", FILL_SIGNAL_CLOSE)),
+        slippage,
+        "" if pd.isna(exit_rule) else str(exit_rule).strip(),
+    )
 
 
 def backtest_settings_sheet(backtest: BacktestConfig) -> pd.DataFrame:
@@ -75,6 +80,8 @@ def backtest_settings_sheet(backtest: BacktestConfig) -> pd.DataFrame:
             {"項目": "滑價（每邊 %）", "key": "slippage_percent",
              "value": backtest.slippage_percent,
              "說明": "買進價加價、賣出價減價"},
+            {"項目": "出場條件", "key": "exit_rule", "value": backtest.exit_rule,
+             "說明": "rules.yaml 的 exit；空白表示每個賣出訊號都賣出"},
         ],
         columns=["項目", "key", "value", "說明"],
     )
@@ -90,7 +97,7 @@ def effective_backtest(
         logger.warning(
             "分析結果沒有開盤價，無法以隔日開盤價成交；改以訊號當日收盤價計算績效。"
         )
-        return BacktestConfig(FILL_SIGNAL_CLOSE, backtest.slippage_percent)
+        return BacktestConfig(FILL_SIGNAL_CLOSE, backtest.slippage_percent, backtest.exit_rule)
     return backtest
 
 
@@ -149,10 +156,18 @@ def simulate_long_trades(
     trading dates for holding sessions and the latest close, which marks an
     open position as if sold (so sell slippage applies). ``backtest`` must
     already be effective (see :func:`effective_backtest`).
+
+    With an exit rule the position is sold on the sessions the rule picks
+    (see :func:`_exit_rule_trades`) instead of on every SELL signal.
+
+    Raises:
+        ValueError: When the exit rule cannot be used.
     """
     if not closes:
         return []
     latest_date, latest_close = closes[-1]
+    if backtest.exit_rule:
+        return _exit_rule_trades(code, name, signals, closes, open_prices, backtest)
     return _pair_long_trades(
         code,
         name,
@@ -160,6 +175,78 @@ def simulate_long_trades(
         [event_date for event_date, _ in closes],
         (latest_date, _slipped(latest_close, "SELL", backtest.slippage_percent)),
     )
+
+
+def _exit_rule_trades(
+    code: str,
+    name: object,
+    signals: list[tuple[datetime.date, float, str]],
+    closes: list[tuple[datetime.date, float]],
+    open_prices: Mapping[datetime.date, float] | None,
+    backtest: BacktestConfig,
+) -> list[TradeSummary]:
+    """Long trades where every BUY fills as usual and ``backtest.exit_rule``
+    decides, at each session's close while holding, whether to sell the whole
+    position; that sell fills like a SELL signal on the session. The rule is
+    not checked on BUY-signal sessions, so ``sell_signal`` alone gives the
+    same trades as without a rule.
+    """
+    from src.rules import ExitRule, RuleError, compile_exit_rule
+
+    try:
+        formula = compile_exit_rule(backtest.exit_rule)
+    except RuleError as exc:
+        raise ValueError(str(exc)) from exc
+    trading_dates = [event_date for event_date, _ in closes]
+    buy_dates = {event_date for event_date, _, signal in signals if signal == "BUY"}
+    sell_dates = {event_date for event_date, _, signal in signals if signal == "SELL"}
+    should_exit = ExitRule(
+        formula, [price for _, price in closes], [d in sell_dates for d in trading_dates]
+    )
+    pending = fill_signals(
+        [signal for signal in signals if signal[2] == "BUY"], open_prices, backtest
+    )
+    trades: list[TradeSummary] = []
+    buys: list[tuple[datetime.date, float]] = []
+    for session, (event_date, close) in enumerate(closes):
+        while pending and pending[0].date <= event_date:
+            buys.append((pending[0].date, pending[0].price))
+            pending.pop(0)
+        if not buys or event_date in buy_dates:
+            continue
+        mark = _trade_summary(
+            code, name, trading_dates, buys,
+            (event_date, _slipped(close, "SELL", backtest.slippage_percent)), "持倉中",
+        )
+        position = {
+            "profit": net_return_percent(mark),
+            "held_days": float(mark.holding_sessions),
+            "buy_count": float(len(buys)),
+            "entry_price": mark.entry_price,
+        }
+        if not should_exit(session, position):
+            continue
+        sell = fill_signals([(event_date, close, "SELL")], open_prices, backtest)
+        if not sell:  # the latest session's sell fills at the next open
+            break
+        trades.append(
+            _trade_summary(
+                code, name, trading_dates, buys, (sell[0].date, sell[0].price),
+                "已平倉", event_date.isoformat(),
+            )
+        )
+        buys = []
+    buys += [(fill.date, fill.price) for fill in pending]
+    if buys:
+        latest_date, latest_close = closes[-1]
+        trades.append(
+            _trade_summary(
+                code, name, trading_dates, buys,
+                (latest_date, _slipped(latest_close, "SELL", backtest.slippage_percent)),
+                "持倉中",
+            )
+        )
+    return trades
 
 
 def exit_returns_by_signal_date(trades: list[TradeSummary]) -> dict[str, float]:

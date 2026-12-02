@@ -328,7 +328,7 @@ def test_load_rules_reads_buy_suggestion_rules(tmp_path: Path) -> None:
     assert rule_set.buy_suggestions.filter is not None
     assert rule_set.buy_suggestions.filter.text == "volume > 1000"
     assert rule_set.buy_suggestions.label == "波動"
-    assert rule_set.errors == ["rules.yaml 有不認得的欄位：extra（只能寫 strategies 與 buy_suggestions）。"]
+    assert rule_set.errors == ["rules.yaml 有不認得的欄位：extra（只能寫 strategies、buy_suggestions 與 exit）。"]
 
 
 @pytest.mark.parametrize(

@@ -18,11 +18,14 @@ class BacktestConfig:
     ``fill`` is ``next_open`` (a signal known at the close fills at the next
     session's open) or ``signal_close`` (the ideal fill at the signal's own
     close). ``slippage_percent`` worsens every fill: buys pay that much more
-    and sells receive that much less.
+    and sells receive that much less. ``exit_rule`` (see
+    :func:`src.rules.compile_exit_rule`) decides when an open position is
+    sold instead of every SELL signal; empty means every SELL signal.
     """
 
     fill: str = FILL_NEXT_OPEN
     slippage_percent: float = 0.1
+    exit_rule: str = ""
 
     def __post_init__(self) -> None:
         if self.fill not in FILL_PRICE_MODES:
@@ -36,7 +39,8 @@ class BacktestConfig:
 
     def describe(self) -> str:
         """e.g. ``隔日開盤價成交、滑價每邊 0.1%``."""
-        return f"{FILL_PRICE_MODES[self.fill]}成交、滑價每邊 {self.slippage_percent:g}%"
+        text = f"{FILL_PRICE_MODES[self.fill]}成交、滑價每邊 {self.slippage_percent:g}%"
+        return text + (f"、出場條件 {self.exit_rule}" if self.exit_rule else "")
 
 
 @dataclass(frozen=True)
@@ -129,11 +133,15 @@ class AnalysisConfig:
     backtest_slippage_percent: float = 0.1
     allocation_cash: float = 100_000.0
     allocation_amount_per_buy: float = 10_000.0
+    # From rules.yaml (``exit``), not the GUI; empty sells on every SELL signal.
+    backtest_exit_rule: str = ""
 
     @property
     def backtest(self) -> BacktestConfig:
         """The trade-fill settings; raises ``ValueError`` when invalid."""
-        return BacktestConfig(self.backtest_fill, self.backtest_slippage_percent)
+        return BacktestConfig(
+            self.backtest_fill, self.backtest_slippage_percent, self.backtest_exit_rule
+        )
 
     @property
     def allocation(self) -> AllocationConfig:

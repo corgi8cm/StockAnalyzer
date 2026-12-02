@@ -345,7 +345,7 @@ def test_backtest_settings_sheet_is_readable() -> None:
 
     assert sheet.columns.tolist() == ["項目", "key", "value", "說明"]
     assert sheet[["key", "value"]].values.tolist() == [
-        ["fill", "next_open"], ["slippage_percent", 0.1]
+        ["fill", "next_open"], ["slippage_percent", 0.1], ["exit_rule", ""]
     ]
     assert sheet.loc[0, "說明"] == "隔日開盤價"
 

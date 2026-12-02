@@ -579,7 +579,7 @@ def _analyze(
         date,
         AnalysisFrames(long_rsi=long_rsi, bias=short_bias, close=close_prices, **optional_data),
         vip_data,
-        config=config,
+        config=dataclasses.replace(config, backtest_exit_rule=custom_rules.exit_rule),
         enabled_trackers=enabled_trackers,
         context=ReportContext(
             us_market_moves=us_market_moves,
@@ -600,12 +600,13 @@ class _CustomRules:
 
     votes: dict[str, pd.DataFrame] = dataclasses.field(default_factory=dict)
     sheets: dict[str, pd.DataFrame] = dataclasses.field(default_factory=dict)
+    exit_rule: str = ""
 
 
 def _custom_rules(stock_data: str, analysis_dates: Sequence[object]) -> _CustomRules:
-    """Votes of the custom strategies and the values of the buy-suggestion
-    rules in the working folder's rules.yaml; a part that cannot be used is
-    logged and left out."""
+    """Votes of the custom strategies, the values of the buy-suggestion
+    rules and the exit rule in the working folder's rules.yaml; a part that
+    cannot be used is logged and left out."""
     path = data_dir() / RULES_FILENAME
     try:
         rule_set = load_rules(path, reserved_strategy_names())
@@ -644,6 +645,9 @@ def _custom_rules(stock_data: str, analysis_dates: Sequence[object]) -> _CustomR
                 errors.append(str(exc))
     for error in errors:
         logger.error("自訂規則未使用：%s", error)
+    exit_rule = rule_set.exit_rule.text if rule_set.exit_rule else ""
+    if exit_rule:
+        logger.info("回測出場條件：%s", exit_rule)
     if votes:
         logger.info("自訂策略：%s", "、".join(votes))
     if sheets and rule_set.buy_suggestions:
@@ -653,7 +657,7 @@ def _custom_rules(stock_data: str, analysis_dates: Sequence[object]) -> _CustomR
             rules.filter.text if rules.filter else "無",
             rules.rank.text if rules.rank else "無（依波動度）",
         )
-    return _CustomRules(votes, sheets)
+    return _CustomRules(votes, sheets, exit_rule)
 
 
 def us_market(taiwan_date: str | None = None) -> list[UsMarketMove]:
