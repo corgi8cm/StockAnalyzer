@@ -96,6 +96,29 @@ HTML 分析報告（`{日期}_analysis_report.html`，舊版名稱為 `signal_ch
 
 下單頁預設使用 Shioaji 模擬模式。正式模式需提供 CA 憑證檔、憑證密碼及身分證字號；CA 密碼僅在本次登入期間使用，不會寫入設定檔。登入後須選擇證券帳戶，每筆委託均需確認；整股數量以張為單位，盤中零股以股為單位。委託價若超出商品合約當日漲跌停範圍會被拒絕、不會送出。每筆委託嘗試與結果（rejected／requested／submitted／failed）都會附加記錄到工作資料夾的 `order_audit.jsonl`；若無法寫入稽核紀錄，委託不會送出。請在送出前再次核對模式、帳戶、價格及數量。
 
+### 自訂策略（rules.yaml）
+
+在工作資料夾放一個 `rules.yaml`，就能用公式寫自己的買賣策略。每個啟用的策略在分析時和內建策略一起投票（買入票多於賣出票就是買入，反之賣出），分析結果、報告與回測都會多一列以策略名稱為標題的訊號：
+
+```yaml
+strategies:
+  - name: 超跌量增
+    buy: rsi(14) < 30 and volume > ma(volume, 20) * 1.5 and close > open
+    sell: rsi(14) > 70 and close < prev(close)
+  - name: 均線突破
+    buy: cross_above(close, ma(close, 20))
+    enabled: false        # 暫時停用
+```
+
+- `buy`、`sell` 至少寫一個；兩個同一天都成立時那天不投票。名稱不可與內建策略或 Evaluation、Close、Open、Target Price 相同。
+- 價格：`open`、`high`、`low`、`close`、`volume`，`ret` 是當日漲跌幅（%）。
+- 函式：`ma(x, n)`、`ema(x, n)`、`stdev(x, n)`、`highest(x, n)`、`lowest(x, n)`（含當日）、`prev(x, n)`（n 個交易日前，省略 n 為前一天）、`rsi(n)`、`bias(n)`（與計算報表的 RSI、乖離率算法相同）、`atr(n)`、`abs(x)`、`max(a, b)`、`min(a, b)`、`cross_above(a, b)`、`cross_below(a, b)`。天數 `n` 必須是正整數。
+- 運算：`+ - * /`、`< <= > >= == !=`、`and`、`or`、`not` 與括號。只接受上面這些名稱，不能執行其他程式碼；所有函式只看當天與之前的資料。
+- 公式以下載的全部歷史計算，所以分析期間第一天的 20 日均線就有值；資料不足或停牌的日子條件視為不成立。
+- 寫錯的策略（拼錯名稱、天數不是整數等）會在執行紀錄顯示原因並略過，其他策略照常分析。
+
+例如內建的 Top Pullback 可以寫成 `sell: rsi(14) >= 70 and bias(5) < prev(bias(5))`：以 11/6 的資料比對，200 檔 540 天的訊號只有分析期間第一天 1 格不同（內建策略那天沒有前一天的乖離率）。
+
 ### 開發與測試
 
 安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（95%，包含 `src/gui/` 的 GUI 程式；部分 GUI 測試需要可用的 Tk 顯示環境，沒有時會自動略過）：
@@ -195,6 +218,7 @@ StockAnalyzer/
     ├── parser.py           # RSI、MA、BIAS、MACD、量能、漲勢與目標價（向量化計算）
     ├── report_generator.py # Excel 報表建構
     ├── retriever.py        # 日 K 下載與價格快取
+    ├── rules.py            # 自訂策略公式（rules.yaml）
     ├── sector_flow.py      # 產業資金流向（成交比重變化、漲跌幅）與產業分類快取
     ├── sector_flow_html.py # 產業資金流向泡泡圖
     ├── signal_report.py    # 訊號整理與 HTML 分析報告

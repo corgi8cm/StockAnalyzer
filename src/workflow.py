@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -17,6 +17,7 @@ from src.analysis import (
     AnalysisFrames,
     ReportContext,
     align_market_data_to_analysis_dates,
+    reserved_strategy_names,
     run_analyze,
     validate_analysis_config,
 )
@@ -57,13 +58,20 @@ from src.parser import (
     describe_target_price,
     target_price_settings,
 )
-from src.paths import dated_output
+from src.paths import data_dir, dated_output
 from src.report_generator import (
     CalculationReportBuilder,
     FundamentalsReportBuilder,
     StockDataReportBuilder,
 )
 from src.retriever import Retriever, default_price_cache_path
+from src.rules import (
+    RULES_FILENAME,
+    RuleError,
+    load_rule_strategies,
+    market_data,
+    rule_vote_frames,
+)
 from src.sector_flow import load_sector_flows, update_stock_industries
 from src.signal_report import (
     summarize_analyze_signals,
@@ -564,6 +572,7 @@ def _analyze(
     # Earlier days' suggestions only; this run's are recorded below.
     suggestion_tracking = load_suggestion_tracking(price_cache, report_date)
 
+    rule_votes = _custom_rule_votes(stock_data, analysis_dates)
     suggestions = run_analyze(
         date,
         AnalysisFrames(long_rsi=long_rsi, bias=short_bias, close=close_prices, **optional_data),
@@ -577,8 +586,45 @@ def _analyze(
             sector_flows=sector_flows,
             suggestion_tracking=suggestion_tracking,
         ),
+        rule_votes=rule_votes,
     )
     record_suggestions(price_cache, report_date, suggestions)
+
+
+def _custom_rule_votes(
+    stock_data: str, analysis_dates: Sequence[object]
+) -> dict[str, pd.DataFrame]:
+    """Votes of the custom strategies in the working folder's rules.yaml;
+    a strategy that cannot be used is logged and left out."""
+    path = data_dir() / RULES_FILENAME
+    try:
+        strategies, errors = load_rule_strategies(path, reserved_strategy_names())
+    except RuleError as exc:
+        logger.error("自訂策略未使用：%s", exc)
+        return {}
+    votes: dict[str, pd.DataFrame] = {}
+    if strategies:
+        sheets = {"close": pd.read_excel(stock_data, sheet_name=SHEET_CLOSE_PRICES)}
+        for field, sheet_name in (
+            ("open", SHEET_OPEN_PRICES),
+            ("high", SHEET_HIGH_PRICES),
+            ("low", SHEET_LOW_PRICES),
+            ("volume", SHEET_VOLUME),
+        ):
+            sheet = _read_optional_sheet(stock_data, sheet_name)
+            if sheet is not None:
+                sheets[field] = sheet
+        try:
+            votes, missing = rule_vote_frames(strategies, market_data(sheets), analysis_dates)
+        except RuleError as exc:
+            logger.error("自訂策略未使用：%s", exc)
+            return {}
+        errors += missing
+    for error in errors:
+        logger.error("自訂策略未使用：%s", error)
+    if votes:
+        logger.info("自訂策略：%s", "、".join(votes))
+    return votes
 
 
 def us_market(taiwan_date: str | None = None) -> list[UsMarketMove]:

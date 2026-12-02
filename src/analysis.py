@@ -28,6 +28,7 @@ from src.constants import (
 from src.data_processor import in_date_order, normalize_stock_code
 from src.models import AnalysisConfig
 from src.paths import dated_output
+from src.rules import RuleTracker, vote_of
 from src.sector_flow import SectorFlowReport, sector_flow_sheet
 from src.signal_report import (
     generate_signal_html_report,
@@ -158,6 +159,15 @@ TRACKER_CLASSES: tuple[type[Tracker], ...] = (
 )
 
 
+# Report rows that are not strategies; custom strategies cannot use them.
+_RESERVED_ROW_NAMES = ("Evaluation", "Close", "Open", TARGET_PRICE_DESCRIPTION)
+
+
+def reserved_strategy_names() -> list[str]:
+    """Names a custom strategy cannot take."""
+    return [*_RESERVED_ROW_NAMES, *(tracker.NAME for tracker in TRACKER_CLASSES)]
+
+
 def build_trackers(
     config: AnalysisConfig, is_vip: bool, selected_names: Sequence[str]
 ) -> list[Tracker]:
@@ -211,6 +221,7 @@ def build_stock_analysis_series(
     is_vip: bool = False,
     config: AnalysisConfig | None = None,
     enabled_trackers: list[str] | None = None,
+    rule_votes: Mapping[str, pd.Series] | None = None,
 ) -> list[pd.Series]:
     """Build the analysis rows for one stock.
 
@@ -219,6 +230,9 @@ def build_stock_analysis_series(
     and ``close`` are required. Bottom Rebound uses the day-over-day change
     of ``short_rsi`` and, without it, the long-term RSI change. Without
     ``enabled_trackers``, every strategy whose inputs are present runs.
+    ``rule_votes`` maps each custom strategy (see :mod:`src.rules`) to its
+    votes by date (1 BUY, -1 SELL, otherwise HOLD); they vote after the
+    built-in strategies.
     """
     config = config or AnalysisConfig()
     validate_analysis_config(config)
@@ -260,7 +274,6 @@ def build_stock_analysis_series(
                     tracker.NAME, f"啟用 {tracker.NAME} 策略時缺少必要分析資料。"
                 )
             )
-    evaluation_vote = EvaluationVote().register(active_trackers)
 
     close_row = inputs["close"]
     # Oldest first: the trackers step through the sessions in this order, and
@@ -268,6 +281,13 @@ def build_stock_analysis_series(
     data_cols = in_date_order(
         column for column in close_row.index if column not in ["code", "name"]
     )
+    for rule_name, votes in (rule_votes or {}).items():
+        if rule_name in _RESERVED_ROW_NAMES or rule_name in selected_names:
+            raise ValueError(f"自訂策略名稱不可與內建策略或報表欄位同名：{rule_name}")
+        active_trackers.append(
+            RuleTracker(rule_name, [vote_of(votes.get(column)) for column in data_cols])
+        )
+    evaluation_vote = EvaluationVote().register(active_trackers)
     result_dicts: dict[str, dict[object, object]] = {
         "Evaluation": {},
         "Close": {},
@@ -480,9 +500,14 @@ def run_analyze(
     config: AnalysisConfig | None = None,
     enabled_trackers: list[str] | None = None,
     context: ReportContext | None = None,
+    rule_votes: Mapping[str, pd.DataFrame] | None = None,
 ) -> TradeSuggestions:
     """Evaluate selected trackers, write analysis and signal reports, and
-    return the trade suggestions shown in the report."""
+    return the trade suggestions shown in the report.
+
+    ``rule_votes`` holds each custom strategy's votes, shaped like
+    ``frames.long_rsi`` (see :func:`src.rules.rule_vote_frames`).
+    """
     date_obj = datetime.datetime.strptime(date, "%Y-%m-%d").date()
     config = config or AnalysisConfig()
     context = context or ReportContext()
@@ -505,6 +530,15 @@ def run_analyze(
             "未提供短期 RSI；Bottom Rebound 的 RSI 變化改用長期 RSI 計算。"
         )
     _check_frame_groups(provided, enabled_trackers)
+    rule_rows = {
+        name: _rows_by_stock_code(
+            frame,
+            f"自訂策略「{name}」",
+            expected_codes=set(long_rsi_rows.index),
+            expected_dates=date_columns,
+        )[0]
+        for name, frame in (rule_votes or {}).items()
+    }
     if df_vip is not None:
         if "code" not in df_vip.columns:
             raise ValueError("VIP 股票清單缺少 code 欄位。")
@@ -537,6 +571,7 @@ def run_analyze(
             is_vip=code in vip_codes,
             config=config,
             enabled_trackers=enabled_trackers,
+            rule_votes={name: rows.loc[code] for name, rows in rule_rows.items()},
         )
         # After Evaluation and Close: Open (read by next-open fills), then
         # Target Price, each labelled like the Close row.
