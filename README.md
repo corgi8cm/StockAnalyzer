@@ -183,6 +183,7 @@ python -m PyInstaller StockAnalyzer.spec --noconfirm
 - 沒有主控台視窗，訊息請看工作資料夾的 `main.log`。
 - 執行檔未經數位簽章，第一次執行時 Windows SmartScreen 可能顯示警告，按「其他資訊」→「仍要執行」即可。
 - `build\` 與 `dist\` 是打包產物，不會提交到版本控制。
+- 專案在 OneDrive 資料夾內時，OneDrive 會把 `dist` 裡的檔案換成雲端預留位置，重新打包會出現 `PermissionError: [WinError 5]`。先在 PowerShell 執行 `Remove-Item .\dist -Recurse -Force` 刪掉舊的 `dist` 再打包即可。
 
 ### 每日自動報告（GitHub Actions）
 
