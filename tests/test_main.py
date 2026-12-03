@@ -28,6 +28,29 @@ def test_main_opens_gui_in_the_working_folder(
     assert launched == [working.resolve()]
 
 
+def test_missing_standard_streams_write_to_devnull(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A windowed executable starts with no stdout or stderr.
+    monkeypatch.setattr(main.sys, "stdout", None)
+    monkeypatch.setattr(main.sys, "stderr", None)
+
+    main._ensure_standard_streams()
+
+    for stream in (main.sys.stdout, main.sys.stderr):
+        assert stream is not None
+        stream.write("progress")
+        stream.close()
+
+
+def test_existing_standard_streams_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    stdout, stderr = object(), object()
+    monkeypatch.setattr(main.sys, "stdout", stdout)
+    monkeypatch.setattr(main.sys, "stderr", stderr)
+
+    main._ensure_standard_streams()
+
+    assert (main.sys.stdout, main.sys.stderr) == (stdout, stderr)
+
+
 def test_configure_logging_defaults_to_the_shipped_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

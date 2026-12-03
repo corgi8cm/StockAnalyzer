@@ -2,6 +2,10 @@
 
 每個版本都有同名的 git tag（例如 `4.7.0`），指向該版本的 `chore: release` commit。4.3.0 以前的變更請見 git 歷史。
 
+## 未發布
+
+- 可以打包成 Windows 執行檔：`python -m PyInstaller StockAnalyzer.spec --noconfirm` 會在 `dist\StockAnalyzer\` 產生 `StockAnalyzer.exe`，不需安裝 Python 即可執行（整個資料夾一起複製）；`api_key.yaml` 與 `settings.json` 放在 exe 旁邊。執行檔沒有主控台，程式改為在沒有標準輸出時寫到空裝置，避免下載進度條讓程式出錯。
+
 ## 4.18.0 - 2026-11-08
 
 - 新增「今日資金配置」：報告、信件與 GUI 會依可用資金（預設 10 萬元）與每筆買進金額（預設 1 萬元），從今天出現買入訊號的買入建議依序列出要買的股數（可買零股）與金額，資金不足的列為候補；兩個金額可在「分析設定」調整。
