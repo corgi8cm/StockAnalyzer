@@ -24,3 +24,7 @@ htmlcov/
 !etf_200.xlsx
 *.eml
 output/
+
+# PyInstaller output (StockAnalyzer.spec)
+build/
+dist/
