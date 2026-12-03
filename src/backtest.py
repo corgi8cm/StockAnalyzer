@@ -214,15 +214,16 @@ def _exit_rule_trades(
             pending.pop(0)
         if not buys or event_date in buy_dates:
             continue
-        mark = _trade_summary(
-            code, name, trading_dates, buys,
-            (event_date, _slipped(close, "SELL", backtest.slippage_percent)), "持倉中",
-        )
+        # The values of the position marked at this close, like an open
+        # trade in the report (without building one each session).
+        entry_price = sum(price for _, price in buys) / len(buys)
         position = {
-            "profit": net_return_percent(mark),
-            "held_days": float(mark.holding_sessions),
+            "profit": _net_return(
+                code, entry_price, _slipped(close, "SELL", backtest.slippage_percent)
+            ),
+            "held_days": float(session + 1 - bisect.bisect_left(trading_dates, buys[0][0])),
             "buy_count": float(len(buys)),
-            "entry_price": mark.entry_price,
+            "entry_price": entry_price,
         }
         if not should_exit(session, position):
             continue
@@ -332,10 +333,12 @@ def net_return_percent(trade: TradeSummary) -> float:
     Open positions are valued as if sold at their mark price, so the same
     selling costs apply.
     """
-    cost = trade.entry_price * (1 + BROKER_FEE_RATE)
-    proceeds = trade.end_price * (
-        1 - BROKER_FEE_RATE - transaction_tax_rate(trade.code)
-    )
+    return _net_return(trade.code, trade.entry_price, trade.end_price)
+
+
+def _net_return(code: str, entry_price: float, end_price: float) -> float:
+    cost = entry_price * (1 + BROKER_FEE_RATE)
+    proceeds = end_price * (1 - BROKER_FEE_RATE - transaction_tax_rate(code))
     return (proceeds / cost - 1) * 100
 
 

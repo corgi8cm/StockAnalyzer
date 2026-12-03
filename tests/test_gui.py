@@ -973,7 +973,8 @@ def test_gui_window_builds_with_real_tk_and_workflow_handlers(
     real_gui.root.update_idletasks()
     assert real_gui.root.title().startswith("Stock Analyzer")
     assert set(real_gui.fields) >= {"download_data", "calculate", "analyze"}
-    assert {"place_order", "order_setup", "trade_suggestions"} <= set(real_gui.handlers)
+    assert {"place_order", "order_setup", "trade_suggestions", "rule_trial"} <= set(real_gui.handlers)
+    assert real_gui.notebook.tab(real_gui.trial_table.master.master, "text") == "試算規則"
     checked = {
         name: variable.get()
         for variables in real_gui.strategy_vars.values()

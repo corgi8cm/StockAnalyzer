@@ -46,6 +46,13 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from src.constants import (
+    SHEET_CLOSE_PRICES,
+    SHEET_HIGH_PRICES,
+    SHEET_LOW_PRICES,
+    SHEET_OPEN_PRICES,
+    SHEET_VOLUME,
+)
 from src.data_processor import in_date_order, normalize_stock_code
 from src.parser import _rsi_values, _window_sums
 from src.tracker import DailyBar, Vote
@@ -610,6 +617,23 @@ def market_data(sheets: Mapping[str, pd.DataFrame]) -> MarketData:
     return MarketData(list(close["code"]), list(close["name"]), dates, values)
 
 
+def read_market_data(stock_data: str | Path) -> MarketData:
+    """:func:`market_data` of a stock-data workbook; the open, high, low and
+    volume sheets are used when present."""
+    sheets = {"close": pd.read_excel(stock_data, sheet_name=SHEET_CLOSE_PRICES)}
+    for field, sheet_name in (
+        ("open", SHEET_OPEN_PRICES),
+        ("high", SHEET_HIGH_PRICES),
+        ("low", SHEET_LOW_PRICES),
+        ("volume", SHEET_VOLUME),
+    ):
+        try:
+            sheets[field] = pd.read_excel(stock_data, sheet_name=sheet_name)
+        except ValueError:
+            continue
+    return market_data(sheets)
+
+
 def _missing_prices(formulas: Sequence[Formula | None], data: MarketData) -> list[str]:
     return sorted({
         name
@@ -764,6 +788,13 @@ class ExitRule:
                 },
             )
         )
+        # Checked on every held session: decide once which parts read the
+        # position, and keep each other part's values by node.
+        self._positional = {
+            id(node) for node in ast.walk(formula.tree)
+            if isinstance(node, ast.expr) and _names_in(node) & set(POSITION_VARIABLES)
+        }
+        self._rows: dict[int, np.ndarray] = {}
 
     def __call__(self, session: int, position: Mapping[str, float]) -> bool:
         """Whether to exit on session index ``session`` holding ``position``
@@ -772,8 +803,11 @@ class ExitRule:
             return bool(self._scalar(self.formula.tree, session, position))
 
     def _scalar(self, node: ast.expr, session: int, position: Mapping[str, float]) -> object:
-        if not _names_in(node) & set(POSITION_VARIABLES):
-            return self._market(node)[0, session]
+        if id(node) not in self._positional:
+            row = self._rows.get(id(node))
+            if row is None:
+                row = self._rows[id(node)] = self._market(node)[0]
+            return row[session]
         if isinstance(node, ast.BoolOp):
             values = (bool(self._scalar(value, session, position)) for value in node.values)
             return all(values) if isinstance(node.op, ast.And) else any(values)

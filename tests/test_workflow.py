@@ -392,6 +392,7 @@ def test_build_handlers_exposes_every_gui_action() -> None:
         "logout_order_session",
         "us_market",
         "trade_suggestions",
+        "rule_trial",
     }
 
 

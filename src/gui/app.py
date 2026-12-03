@@ -17,11 +17,18 @@ from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
 from src.gui.history_tab import HistoryPanel, HistoryTab
 from src.gui.order_review import OrderReview
 from src.gui.order_tab import OrderTab
+from src.gui.rule_trial_tab import RuleTrialTab, latest_analysis_result
 from src.gui.suggestion_tab import SuggestionTab
 from src.gui.workflow_tab import WorkflowTab
 from src.gui_forms import FORMS, Field
 from src.models import TradeSignal
-from src.paths import app_dir, data_dir, data_dir_from_environment, set_data_dir
+from src.paths import (
+    OUTPUT_DIRNAME,
+    app_dir,
+    data_dir,
+    data_dir_from_environment,
+    set_data_dir,
+)
 from src.retriever import Retriever
 from src.trading import OrderRecommendation, OrderSession
 from src.us_market import UsMarketMove, format_move, headline
@@ -38,7 +45,7 @@ class _QueueLogHandler(logging.Handler):
         self.messages.put(("log", self.format(record)))
 
 
-class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
+class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab):
     """Desktop interface that runs application workflows off the UI thread."""
 
     us_market_status_var: tk.StringVar
@@ -69,6 +76,10 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
         self.history_file_var = tk.StringVar()
         self.history_signals: list[TradeSignal] | None = None
         self.suggestion_file_var = tk.StringVar()
+        latest = latest_analysis_result(Path(OUTPUT_DIRNAME))
+        self.trial_file_var = tk.StringVar(value=str(latest.resolve()) if latest else "")
+        self.trial_formula_vars = {key: tk.StringVar() for key in ("buy", "sell", "exit")}
+        self.trial_summary_var = tk.StringVar()
         self.closed_history: HistoryPanel
         self.open_history: HistoryPanel
         self.history_button: ttk.Button
@@ -210,6 +221,7 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
             self._add_form(form)
         self._add_history_tab()
         self._add_suggestion_tab()
+        self._add_rule_trial_tab()
         self._add_order_tab()
 
         log_pane = ttk.Frame(panes)

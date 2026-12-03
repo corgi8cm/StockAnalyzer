@@ -65,13 +65,14 @@ from src.report_generator import (
     StockDataReportBuilder,
 )
 from src.retriever import Retriever, default_price_cache_path
+from src.rule_trial import TrialResult, TrialRules, run_rule_trial
 from src.rules import (
     RULES_FILENAME,
     RuleError,
     buy_rule_sheets,
     buy_rule_values,
     load_rules,
-    market_data,
+    read_market_data,
     rule_vote_frames,
 )
 from src.sector_flow import load_sector_flows, update_stock_industries
@@ -617,17 +618,7 @@ def _custom_rules(stock_data: str, analysis_dates: Sequence[object]) -> _CustomR
     votes: dict[str, pd.DataFrame] = {}
     sheets: dict[str, pd.DataFrame] = {}
     if rule_set.strategies or rule_set.buy_suggestions:
-        prices = {"close": pd.read_excel(stock_data, sheet_name=SHEET_CLOSE_PRICES)}
-        for field, sheet_name in (
-            ("open", SHEET_OPEN_PRICES),
-            ("high", SHEET_HIGH_PRICES),
-            ("low", SHEET_LOW_PRICES),
-            ("volume", SHEET_VOLUME),
-        ):
-            sheet = _read_optional_sheet(stock_data, sheet_name)
-            if sheet is not None:
-                prices[field] = sheet
-        data = market_data(prices)
+        data = read_market_data(stock_data)
         if rule_set.strategies:
             try:
                 votes, missing = rule_vote_frames(rule_set.strategies, data, analysis_dates)
@@ -750,6 +741,11 @@ def logout_order_session(session: OrderSession) -> None:
     session.logout()
 
 
+def try_rule(analyze_file: str, buy: str = "", sell: str = "", exit_rule: str = "") -> TrialResult:
+    """Try formulas on an analysis result (see :func:`run_rule_trial`)."""
+    return run_rule_trial(analyze_file, TrialRules(buy, sell, exit_rule), progress=logger.info)
+
+
 def build_handlers() -> dict[str, Callable[..., object]]:
     """Return the GUI action handlers keyed by action name."""
     return {
@@ -760,6 +756,7 @@ def build_handlers() -> dict[str, Callable[..., object]]:
         "analyze": analyze,
         "trade_history": load_trade_history,
         "trade_suggestions": build_trade_suggestions,
+        "rule_trial": try_rule,
         "order_setup": prepare_orders,
         "place_order": place_order,
         "logout_order_session": logout_order_session,
