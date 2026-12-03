@@ -78,7 +78,6 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
         self.suggestion_file_var = tk.StringVar()
         latest = latest_analysis_result(Path(OUTPUT_DIRNAME))
         self.trial_file_var = tk.StringVar(value=str(latest.resolve()) if latest else "")
-        self.trial_formula_vars = {key: tk.StringVar() for key in ("buy", "sell", "exit")}
         self.trial_summary_var = tk.StringVar()
         self.closed_history: HistoryPanel
         self.open_history: HistoryPanel

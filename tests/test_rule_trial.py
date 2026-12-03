@@ -288,40 +288,68 @@ def test_report_rows_are_grouped_by_stock(analysis_file: Path) -> None:
 # --- GUI -------------------------------------------------------------------------
 
 
-def _trial_app(path: str = "", formulas: dict[str, str] | None = None) -> StockAnalyzerGUI:
+def _value(value: object) -> SimpleNamespace:
+    return SimpleNamespace(get=lambda: value)
+
+
+Checked = dict[str, dict[str, dict[str, str]]]
+
+
+def _trial_app(
+    path: str = "", checked: Checked | None = None, how: dict[str, str] | None = None
+) -> StockAnalyzerGUI:
+    """A GUI without Tk whose condition lists have ``checked`` (side ->
+    condition key -> parameter values that differ from the defaults)."""
+    from src.gui.rule_trial_tab import ConditionInput
+    from src.rule_conditions import CONDITIONS
+
+    checked = checked or {}
     app = StockAnalyzerGUI.__new__(StockAnalyzerGUI)
     app.running = False
     app.root = Mock()
     app.messages = queue.Queue()
     app.trial_file_var = SimpleNamespace(get=lambda: path)
-    values = {"buy": "", "sell": "", "exit": "", **(formulas or {})}
-    app.trial_formula_vars = {
-        key: SimpleNamespace(get=lambda value=value: value) for key, value in values.items()
+    app.trial_conditions = {
+        side: [
+            ConditionInput(
+                condition,
+                _value(condition.key in checked.get(side, {})),
+                {
+                    param.key: _value(
+                        checked.get(side, {}).get(condition.key, {}).get(param.key, param.default)
+                    )
+                    for param in condition.params
+                },
+            )
+            for condition in conditions
+        ]
+        for side, conditions in CONDITIONS.items()
     }
+    app.trial_combine_vars = {side: _value((how or {}).get(side, "and")) for side in CONDITIONS}
     app._set_running = Mock()
     return app
 
 
 @pytest.mark.parametrize(
-    ("exists", "formulas", "handlers", "title"),
+    ("exists", "checked", "handlers", "title"),
     [
-        (False, {"buy": "close > 1"}, {"rule_trial": Mock()}, "找不到檔案"),
-        (True, {}, {"rule_trial": Mock()}, "公式有誤"),
-        (True, {"buy": "rsl(14) < 30"}, {"rule_trial": Mock()}, "公式有誤"),
-        (True, {"buy": "close > 1"}, {}, "設定錯誤"),
+        (False, {"buy": {"rsi": {}}}, {"rule_trial": Mock()}, "找不到檔案"),
+        (True, {}, {"rule_trial": Mock()}, "條件有誤"),
+        (True, {"buy": {"rsi": {"n": "14.5"}}}, {"rule_trial": Mock()}, "條件有誤"),
+        (True, {"buy": {"rsi": {}}}, {}, "設定錯誤"),
     ],
-    ids=["missing-file", "no-formula", "typo", "no-handler"],
+    ids=["missing-file", "nothing-checked", "bad-parameter", "no-handler"],
 )
 def test_start_rule_trial_validates_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    exists: bool, formulas: dict[str, str], handlers: dict[str, object], title: str,
+    exists: bool, checked: Checked, handlers: dict[str, object], title: str,
 ) -> None:
     path = tmp_path / "2026-10-12_analyze_result.xlsx"
     if exists:
         path.write_text("x", encoding="utf-8")
     showerror = Mock()
     monkeypatch.setattr(rule_trial_tab_module().messagebox, "showerror", showerror)
-    app = _trial_app(str(path), formulas)
+    app = _trial_app(str(path), checked)
     app.handlers = handlers
 
     app._start_rule_trial()
@@ -342,7 +370,14 @@ def test_start_rule_trial_runs_in_background(tmp_path: Path, monkeypatch: pytest
     path = tmp_path / "2026-10-12_analyze_result.xlsx"
     path.write_text("x", encoding="utf-8")
     handler = Mock()
-    app = _trial_app(str(path), {"buy": "close > 1", "exit": "profit > 0"})
+    app = _trial_app(
+        str(path),
+        {
+            "buy": {"rsi": {"n": "10", "x": "25"}, "ma": {}},
+            "exit": {"sell_signal": {}, "profit": {"x": "-10", "op": "低於"}},
+        },
+        how={"exit": "or"},
+    )
     app.handlers = {"rule_trial": handler}
 
     app._start_rule_trial()
@@ -351,7 +386,29 @@ def test_start_rule_trial_runs_in_background(tmp_path: Path, monkeypatch: pytest
     ((_, work, kind, _failure, _error),) = tasks
     assert kind == "rule_trial_success"
     work()
-    handler.assert_called_once_with(str(path), "close > 1", "", "profit > 0")
+    handler.assert_called_once_with(
+        str(path),
+        "rsi(10) < 25 and close > ma(close, 60)",
+        "",
+        "sell_signal or profit < -10",
+    )
+
+
+def test_formulas_are_shown_as_conditions_are_checked() -> None:
+    app = _trial_app(checked={"sell": {"rsi": {}}, "exit": {"held_days": {"n": "0"}}})
+    app.trial_formula_texts = {side: SimpleNamespace(set=Mock()) for side in app.trial_conditions}
+
+    app._update_trial_formulas()
+
+    shown = {side: text.set.call_args.args[0] for side, text in app.trial_formula_texts.items()}
+    assert shown["buy"] == "（未勾選）"
+    assert shown["sell"] == "公式：rsi(14) > 70"
+    assert shown["exit"].startswith("參數有誤：")
+
+
+def test_formulas_wait_for_the_lists() -> None:
+    app = _trial_app()
+    app._update_trial_formulas()  # before the tab is built: nothing to update
 
 
 def _stats(average: float | None = 5.0) -> PeriodStats:

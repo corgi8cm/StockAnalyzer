@@ -4,13 +4,25 @@ into ``rules.yaml``."""
 from __future__ import annotations
 
 import tkinter as tk
+from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from typing import Protocol
 
 from src.constants import ANALYZE_RESULT_FILENAME_SUFFIX
 from src.gui.base import GuiBase
 from src.paths import OUTPUT_DIRNAME
+from src.rule_conditions import (
+    ALL,
+    CHOICE,
+    COMBINE_LABELS,
+    CONDITIONS,
+    Condition,
+    side_formula,
+    text_parts,
+)
 from src.rule_trial import (
     PeriodStats,
     RandomComparison,
@@ -18,20 +30,16 @@ from src.rule_trial import (
     TrialRules,
     compile_trial_rules,
 )
-from src.rules import EXIT_VARIABLES, FUNCTIONS, VARIABLES, RuleError
+from src.rules import RuleError
 
-_FORMULA_FIELDS = (("buy", "買入條件"), ("sell", "賣出條件"), ("exit", "出場條件"))
+_SIDES = (("buy", "買入條件"), ("sell", "賣出條件"), ("exit", "出場條件"))
 # Tk wraps at spaces first, so the Chinese text avoids them.
 _INTRO = (
-    "寫進rules.yaml之前先用分析結果的期間回測：買入／賣出條件會和現有策略一起投票，也單獨回測；"
-    "出場條件決定何時賣出。前後兩半都比較好、也勝過隨機挑選，才比較可信。寫法見README。"
+    "寫進rules.yaml之前先用分析結果的期間回測：勾選的買入／賣出條件會和現有策略一起投票，"
+    "也單獨回測；出場條件決定何時賣出。前後兩半都比較好、也勝過隨機挑選，才比較可信。"
 )
-_HINT = (
-    "例如　買入 rsi(14) < 30 and close > ma(close, 60)　賣出 rsi(14) >= 70　"
-    "出場 sell_signal and profit > 0（出場另可用 " + "、".join(EXIT_VARIABLES) + "）\n"
-    "數值：" + "、".join(VARIABLES) + "　函式：" + "、".join(FUNCTIONS)
-    + "　運算：+ - * /、比較、and／or／not"
-)
+_INPUT_FONT = ("Segoe UI", 10)
+_EXIT_NOTE = "都不勾：每個賣出訊號都賣出"
 _COLUMNS = (
     ("version", "版本", 160),
     ("period", "期間", 80),
@@ -45,6 +53,31 @@ _COLUMNS = (
     ("random", "隨機挑選", 95),
     ("beaten", "勝過隨機", 90),
 )
+
+
+class _Value(Protocol):
+    def get(self) -> object: ...
+
+
+@dataclass(frozen=True)
+class ConditionInput:
+    """One listed condition: whether it is checked and its parameter inputs."""
+
+    condition: Condition
+    checked: _Value
+    values: Mapping[str, _Value]
+
+
+def side_formula_of(inputs: list[ConditionInput], how: str) -> str:
+    """The formula of one side from its checked conditions."""
+    return side_formula(
+        [
+            (item.condition, {key: str(var.get()) for key, var in item.values.items()})
+            for item in inputs
+            if item.checked.get()
+        ],
+        how,
+    )
 
 
 def latest_analysis_result(folder: Path) -> Path | None:
@@ -93,12 +126,14 @@ def trial_summary(result: TrialResult) -> str:
 
 
 class RuleTrialTab(GuiBase):
-    """Enter buy, sell and exit formulas and compare their backtest with the
+    """Check buy, sell and exit conditions and compare their backtest with the
     analysis's own signals, over both halves of the period and against
     random picks."""
 
     trial_file_var: tk.StringVar
-    trial_formula_vars: dict[str, tk.StringVar]
+    trial_conditions: dict[str, list[ConditionInput]]
+    trial_combine_vars: dict[str, _Value]
+    trial_formula_texts: dict[str, tk.StringVar]
     trial_button: ttk.Button
     trial_table: ttk.Treeview
     trial_summary_var: tk.StringVar
@@ -117,20 +152,23 @@ class RuleTrialTab(GuiBase):
         ttk.Button(inputs, text="瀏覽…", command=self._browse_trial_file).grid(
             row=0, column=2, sticky=tk.EW, padx=(8, 0)
         )
-        for row, (key, label) in enumerate(_FORMULA_FIELDS, start=1):
-            ttk.Label(inputs, text=label).grid(row=row, column=0, sticky=tk.W, padx=(0, 14))
-            ttk.Entry(
-                inputs, textvariable=self.trial_formula_vars[key], font=("Consolas", 12)
-            ).grid(row=row, column=1, sticky=tk.EW, pady=(6, 0))
         self.trial_button = ttk.Button(
             inputs, text="試算", command=self._start_rule_trial, style="Primary.TButton"
         )
-        self.trial_button.grid(row=1, column=2, rowspan=3, sticky=tk.NSEW, padx=(8, 0), pady=(6, 0))
+        self.trial_button.grid(row=0, column=3, sticky=tk.EW, padx=(8, 0))
         self.run_buttons.append(self.trial_button)
-        hint = ttk.Label(
-            tab, text=_HINT, foreground="#64748b", font=("Segoe UI", 10), wraplength=1150
-        )
-        hint.pack(anchor=tk.W, pady=(6, 8))
+
+        sides = ttk.Frame(tab)
+        sides.pack(fill=tk.X, pady=(10, 0))
+        self.trial_conditions = {}
+        self.trial_combine_vars = {}
+        self.trial_formula_texts = {}
+        formula_labels = []
+        for index, (side, title) in enumerate(_SIDES):
+            sides.columnconfigure(index, weight=1, uniform="side")
+            box = ttk.LabelFrame(sides, text=title, padding=(10, 6))
+            box.grid(row=0, column=index, sticky=tk.NSEW, padx=(0 if index == 0 else 8, 0))
+            formula_labels.append(self._add_condition_list(box, side))
         summary = ttk.Label(
             tab,
             textvariable=self.trial_summary_var,
@@ -138,12 +176,17 @@ class RuleTrialTab(GuiBase):
             foreground="#334155",
             font=("Segoe UI", 11),
         )
-        summary.pack(anchor=tk.W, pady=(0, 8))
-        texts = [intro, hint, summary]
+        summary.pack(anchor=tk.W, pady=(8, 8))
+        self._update_trial_formulas()
+        texts = [intro, summary]
         tab.bind(
             "<Configure>",
             lambda event: [
                 label.configure(wraplength=max(400, event.width - 60)) for label in texts
+            ]
+            + [
+                label.configure(wraplength=max(200, (event.width - 120) // 3))
+                for label in formula_labels
             ],
         )
 
@@ -156,7 +199,7 @@ class RuleTrialTab(GuiBase):
             columns=tuple(column for column, _, _ in _COLUMNS),
             show="headings",
             style="History.Treeview",
-            height=12,
+            height=9,
         )
         self.trial_table.tag_configure("shaded", background="#eef2f7")
         self.trial_table.tag_configure("better", foreground="#c62828")
@@ -169,6 +212,74 @@ class RuleTrialTab(GuiBase):
         self.trial_table.grid(row=0, column=0, sticky=tk.NSEW)
         scrollbar.grid(row=0, column=1, sticky=tk.NS)
 
+    def _add_condition_list(self, box: ttk.LabelFrame, side: str) -> ttk.Label:
+        """The checkboxes and parameter inputs of one side, and the label
+        that shows its formula."""
+        combine = tk.StringVar(value=ALL)
+        self.trial_combine_vars[side] = combine
+        header = ttk.Frame(box)
+        header.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(header, text="勾選的條件").pack(side=tk.LEFT)
+        for value, label in COMBINE_LABELS:
+            ttk.Radiobutton(
+                header, text=label, value=value, variable=combine,
+                command=self._update_trial_formulas,
+            ).pack(side=tk.LEFT, padx=(8, 0))
+        inputs: list[ConditionInput] = []
+        for condition in CONDITIONS[side]:
+            row = ttk.Frame(box)
+            row.pack(fill=tk.X)
+            checked = tk.BooleanVar(value=False)
+            ttk.Checkbutton(row, variable=checked, command=self._update_trial_formulas).pack(
+                side=tk.LEFT
+            )
+            values: dict[str, tk.StringVar] = {}
+            for text, param in text_parts(condition):
+                if param is None:
+                    ttk.Label(row, text=text).pack(side=tk.LEFT)
+                    continue
+                variable = tk.StringVar(value=param.default)
+                variable.trace_add("write", lambda *_: self._update_trial_formulas())
+                values[param.key] = variable
+                if param.kind == CHOICE:
+                    labels = [label for label, _ in param.choices]
+                    widget: ttk.Widget = ttk.Combobox(
+                        row, textvariable=variable, values=labels, state="readonly",
+                        width=max(len(label) for label in labels) * 2, font=_INPUT_FONT,
+                    )
+                else:
+                    widget = ttk.Entry(
+                        row, textvariable=variable, width=5, justify=tk.CENTER, font=_INPUT_FONT
+                    )
+                widget.pack(side=tk.LEFT, padx=2)
+            inputs.append(ConditionInput(condition, checked, values))
+        self.trial_conditions[side] = inputs
+        if side == "exit":
+            ttk.Label(box, text=_EXIT_NOTE, foreground="#64748b").pack(anchor=tk.W, pady=(4, 0))
+        formula = tk.StringVar()
+        self.trial_formula_texts[side] = formula
+        formula_label = ttk.Label(
+            box, textvariable=formula, foreground="#475569", font=("Consolas", 10), wraplength=380
+        )
+        formula_label.pack(anchor=tk.W, pady=(6, 0))
+        return formula_label
+
+    def _side_formula(self, side: str) -> str:
+        return side_formula_of(self.trial_conditions[side], str(self.trial_combine_vars[side].get()))
+
+    def _update_trial_formulas(self) -> None:
+        """Show each side's formula (what rules.yaml would hold) as it is
+        edited."""
+        if not hasattr(self, "trial_formula_texts"):
+            return
+        for side, text in self.trial_formula_texts.items():
+            try:
+                formula = self._side_formula(side)
+            except RuleError as error:
+                text.set(f"參數有誤：{error}")
+                continue
+            text.set(f"公式：{formula}" if formula else "（未勾選）")
+
     def _browse_trial_file(self) -> None:
         path = filedialog.askopenfilename(
             title="選擇分析結果檔案",
@@ -179,7 +290,7 @@ class RuleTrialTab(GuiBase):
             self.trial_file_var.set(path)
 
     def _trial_rules(self) -> TrialRules:
-        return TrialRules(**{key: var.get() for key, var in self.trial_formula_vars.items()})
+        return TrialRules(**{side: self._side_formula(side) for side, _ in _SIDES})
 
     def _start_rule_trial(self) -> None:
         if self.running:
@@ -190,11 +301,11 @@ class RuleTrialTab(GuiBase):
                 "找不到檔案", f"請選擇存在的分析結果檔案：\n{path}", parent=self.root
             )
             return
-        rules = self._trial_rules()
         try:
+            rules = self._trial_rules()
             compile_trial_rules(rules)
         except RuleError as error:
-            messagebox.showerror("公式有誤", str(error), parent=self.root)
+            messagebox.showerror("條件有誤", str(error), parent=self.root)
             return
         handler = self.handlers.get("rule_trial")
         if handler is None:
