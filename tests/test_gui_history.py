@@ -60,16 +60,6 @@ def _app(path: str = "") -> StockAnalyzerGUI:
     return app
 
 
-@pytest.mark.parametrize("chosen", ["", "C:/data/result.xlsx"])
-def test_browse_history_file_keeps_the_choice(dialogs: SimpleNamespace, chosen: str) -> None:
-    dialogs.askopenfilename.return_value = chosen
-    app = _app("before.xlsx")
-
-    app._browse_history_file()
-
-    assert app.history_file_var.get() == (chosen or "before.xlsx")
-
-
 def test_load_history_needs_a_file(dialogs: SimpleNamespace, background: Mock) -> None:
     _app()._load_history()
 

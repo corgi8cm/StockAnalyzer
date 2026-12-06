@@ -15,6 +15,7 @@ import shioaji as sj
 
 from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
 from src.gui.history_tab import HistoryPanel, HistoryTab
+from src.gui.home_tab import HomeTab
 from src.gui.order_review import OrderReview
 from src.gui.order_tab import OrderTab
 from src.gui.rule_trial_tab import RuleTrialTab
@@ -44,7 +45,9 @@ class _QueueLogHandler(logging.Handler):
         self.messages.put(("log", self.format(record)))
 
 
-class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab):
+class StockAnalyzerGUI(
+    HomeTab, WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab
+):
     """Desktop interface that runs application workflows off the UI thread."""
 
     us_market_status_var: tk.StringVar
@@ -59,7 +62,7 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
         self.handlers = handlers
         self.app_version = app_version
         self.root = tk.Tk()
-        self.root.title("Stock Analyzer｜台股分析工具")
+        self.root.title(f"Stock Analyzer {app_version}｜台股分析工具")
         # Taller when the screen allows, so the tabs keep room above the log.
         height = min(1200, max(900, self.root.winfo_screenheight() - 120))
         self.root.geometry(f"1280x{height}")
@@ -72,11 +75,15 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
         self.strategy_vars: dict[str, dict[str, tk.BooleanVar]] = {}
         self.run_buttons: list[ttk.Button] = []
         self.running = False
-        self.history_file_var = tk.StringVar()
+        # Every tab works on the one analysis result chosen at the top.
+        self.analysis_file_var = tk.StringVar()
+        self.analysis_choice_var = tk.StringVar()
+        self.history_file_var = self.analysis_file_var
         self.history_signals: list[TradeSignal] | None = None
-        self.suggestion_file_var = tk.StringVar()
-        self.trial_file_var = tk.StringVar()
-        self.trial_file_hint_var = tk.StringVar()
+        self.suggestion_file_var = self.analysis_file_var
+        self.trial_file_var = self.analysis_file_var
+        self.last_log_var = tk.StringVar()
+        self.log_visible = False
         self.trial_summary_var = tk.StringVar()
         self.closed_history: HistoryPanel
         self.open_history: HistoryPanel
@@ -89,7 +96,7 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
         self.order_api_key_var = tk.StringVar(value=str(app_dir() / API_KEY_FILENAME))
         self.data_dir_var = tk.StringVar(value=str(data_dir()))
         self.order_api_key_name_var = tk.StringVar(value=DEFAULT_API_KEY_NAME)
-        self.order_report_var = tk.StringVar()
+        self.order_report_var = self.analysis_file_var
         self.order_simulation_var = tk.BooleanVar(value=True)
         self.order_ca_path_var = tk.StringVar()
         self.order_ca_password_var = tk.StringVar()
@@ -187,81 +194,95 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
             ],
         )
 
-        container = ttk.Frame(self.root, padding=(26, 22))
-        container.pack(fill=tk.BOTH, expand=True)
-        ttk.Label(
-            container,
-            text="Stock Analyzer",
-            font=("Segoe UI", 26, "bold"),
-        ).pack(anchor=tk.W)
-        ttk.Label(
-            container,
-            text=f"Version {self.app_version}",
-            foreground="#334155",
+        style.configure(
+            "Link.TButton",
             font=("Segoe UI", 11),
-        ).pack(anchor=tk.W, pady=(2, 6))
-        ttk.Label(
-            container,
-            text="選擇工作流程、指定檔案後執行。處理期間仍可查看即時紀錄。",
-            foreground="#334155",
-            font=("Segoe UI", 12),
-        ).pack(anchor=tk.W, pady=(2, 6))
-        self._add_data_dir_row(container)
+            foreground="#0057b8",
+            background=style.lookup("TFrame", "background"),
+            borderwidth=0,
+            relief=tk.FLAT,
+            padding=(6, 2),
+        )
+        style.map(
+            "Link.TButton",
+            foreground=[("disabled", "#94a3b8"), ("active", "#003f87")],
+            background=[("active", style.lookup("TFrame", "background"))],
+        )
+        container = ttk.Frame(self.root, padding=(20, 12, 20, 8))
+        container.pack(fill=tk.BOTH, expand=True)
+        header = ttk.Frame(container)
+        header.pack(fill=tk.X)
+        self._add_data_dir_row(header)
+        picker = ttk.Frame(header)
+        picker.pack(side=tk.RIGHT)
+        self._add_analysis_picker(picker)
         self._add_us_market_banner(container)
 
-        # A draggable divider between the tabs and the log; the tabs take
-        # any height the window gains or loses.
-        panes = ttk.PanedWindow(container, orient=tk.VERTICAL)
-        panes.pack(fill=tk.BOTH, expand=True)
-        self.notebook = ttk.Notebook(panes)
-        panes.add(self.notebook, weight=1)
+        # The log sits under a draggable divider while it is shown; the tabs
+        # take any height the window gains or loses.
+        footer = ttk.Frame(container)
+        footer.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 0))
+        self.log_toggle_button = ttk.Button(
+            footer, text="展開執行紀錄 ▴", command=self._toggle_log, style="Link.TButton"
+        )
+        self.log_toggle_button.pack(side=tk.RIGHT)
+        self.progress_bar = ttk.Progressbar(footer, mode="indeterminate", length=140)
+        self.progress_bar.pack(side=tk.RIGHT, padx=(12, 12))
+        ttk.Label(footer, textvariable=self.status_var, font=("Segoe UI", 11, "bold")).pack(
+            side=tk.LEFT
+        )
+        ttk.Label(
+            footer, textvariable=self.last_log_var, foreground="#64748b", font=("Segoe UI", 10)
+        ).pack(side=tk.LEFT, padx=(12, 0))
+
+        self.panes = ttk.PanedWindow(container, orient=tk.VERTICAL)
+        self.panes.pack(fill=tk.BOTH, expand=True)
+        self.notebook = ttk.Notebook(self.panes)
+        self.panes.add(self.notebook, weight=1)
         for form in FORMS:
             self._add_form(form)
         self._add_history_tab()
         self._add_suggestion_tab()
         self._add_rule_trial_tab()
         self._add_order_tab()
+        self._add_home_tab()
 
-        log_pane = ttk.Frame(panes)
-        panes.add(log_pane, weight=0)
-        footer = ttk.Frame(log_pane)
-        footer.pack(fill=tk.X, pady=(16, 7))
-        ttk.Label(footer, text="執行紀錄", font=("Segoe UI", 12, "bold")).pack(
-            side=tk.LEFT
-        )
-        ttk.Label(
-            footer,
-            textvariable=self.status_var,
-            foreground="#334155",
-            font=("Segoe UI", 11),
-        ).pack(side=tk.RIGHT)
-        self.progress_bar = ttk.Progressbar(
-            footer,
-            mode="indeterminate",
-            length=140,
-        )
-        self.progress_bar.pack(side=tk.RIGHT, padx=(12, 0))
+        self.log_pane = ttk.Frame(self.panes)
         self.log_widget = scrolledtext.ScrolledText(
-            log_pane,
+            self.log_pane,
             height=12,
             wrap=tk.WORD,
             state=tk.DISABLED,
             font=("Consolas", 10),
         )
-        self.log_widget.pack(fill=tk.BOTH, expand=True)
+        self.log_widget.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
+
+    def _toggle_log(self) -> None:
+        self._show_log(not self.log_visible)
+
+    def _show_log(self, visible: bool = True) -> None:
+        """Show the log under the tabs, or fold it into the status line."""
+        if not hasattr(self, "panes") or visible == self.log_visible:
+            return
+        self.log_visible = visible
+        if visible:
+            self.panes.add(self.log_pane, weight=0)
+        else:
+            self.panes.forget(self.log_pane)
+        self.log_toggle_button.configure(text="收合執行紀錄 ▾" if visible else "展開執行紀錄 ▴")
 
     def _add_data_dir_row(self, parent: ttk.Frame) -> None:
         """The working folder for data, reports, logs and caches."""
         row = ttk.Frame(parent)
-        row.pack(fill=tk.X, pady=(0, 10))
-        ttk.Label(row, text="工作資料夾：", font=("Segoe UI", 12, "bold")).pack(
-            side=tk.LEFT
-        )
+        row.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        ttk.Label(row, text="工作資料夾：").pack(side=tk.LEFT)
         ttk.Label(
             row, textvariable=self.data_dir_var, foreground="#334155"
         ).pack(side=tk.LEFT)
-        button = ttk.Button(row, text="變更…", command=self._change_data_dir)
-        button.pack(side=tk.RIGHT)
+        button = ttk.Button(
+            row, text="變更…", command=self._change_data_dir, style="Link.TButton"
+        )
+        button.pack(side=tk.LEFT, padx=(6, 0))
         self.run_buttons.append(button)
 
     def _change_data_dir(self) -> None:
@@ -303,7 +324,8 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
         set_data_dir(new)
         os.chdir(new)
         self.data_dir_var.set(str(new))
-        self._refresh_trial_file()
+        self._refresh_analysis_results()
+        self._refresh_home()
         self._append_log(
             f"工作資料夾已變更為 {new}；原資料夾的檔案不會移動，"
             "執行紀錄檔 main.log 會在下次啟動時寫到新資料夾。"
@@ -311,21 +333,18 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
 
     def _add_us_market_banner(self, parent: ttk.Frame) -> None:
         """Row showing how the main US indices moved in the previous session."""
-        banner = ttk.LabelFrame(parent, text="前一交易日美股", padding=(14, 8))
-        banner.pack(fill=tk.X, pady=(0, 14))
-        banner.columnconfigure(0, weight=1)
+        banner = ttk.Frame(parent)
+        banner.pack(fill=tk.X, pady=(4, 8))
         self.us_market_status_var = tk.StringVar(value="載入中…")
         ttk.Label(
-            banner,
-            textvariable=self.us_market_status_var,
-            font=("Segoe UI", 12, "bold"),
-        ).grid(row=0, column=0, sticky=tk.W)
-        self.us_market_refresh_button = ttk.Button(
-            banner, text="重新整理", command=self._load_us_market
-        )
-        self.us_market_refresh_button.grid(row=0, column=1, rowspan=2, sticky=tk.E)
+            banner, textvariable=self.us_market_status_var, font=("Segoe UI", 11, "bold")
+        ).pack(side=tk.LEFT)
         self.us_market_values = ttk.Frame(banner)
-        self.us_market_values.grid(row=1, column=0, sticky=tk.W, pady=(4, 0))
+        self.us_market_values.pack(side=tk.LEFT, padx=(14, 0))
+        self.us_market_refresh_button = ttk.Button(
+            banner, text="重新整理", command=self._load_us_market, style="Link.TButton"
+        )
+        self.us_market_refresh_button.pack(side=tk.RIGHT)
 
     def _load_us_market(self) -> None:
         handler = self.handlers.get("us_market")

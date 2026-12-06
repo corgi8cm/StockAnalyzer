@@ -8,12 +8,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 from typing import Protocol
 
-from src.constants import ANALYZE_RESULT_FILENAME_SUFFIX
-from src.gui.base import GuiBase
-from src.paths import OUTPUT_DIRNAME
+from src.gui.analysis_picker import AnalysisPicker
 from src.rule_conditions import (
     ALL,
     CHOICE,
@@ -37,15 +35,6 @@ _SIDES = (("buy", "買入條件"), ("sell", "賣出條件"), ("exit", "出場條
 _INTRO = (
     "寫進rules.yaml之前先用分析結果的期間回測：勾選的買入／賣出條件會和現有策略一起投票，"
     "也單獨回測；出場條件決定何時賣出。前後兩半都比較好、也勝過隨機挑選，才比較可信。"
-)
-_NO_RESULT_HINT = (
-    "工作資料夾的 output 資料夾還沒有分析結果（{日期}" + ANALYZE_RESULT_FILENAME_SUFFIX
-    + "）。請先在「下載、計算與分析」執行分析，或按「瀏覽…」選擇；"
-    "工作資料夾不對的話，用視窗上方的「變更…」切換。"
-)
-_RESULT_HINT = (
-    "預設為工作資料夾 output 裡最新的分析結果（{日期}" + ANALYZE_RESULT_FILENAME_SUFFIX
-    + "），同一資料夾要有同日期的 stock_data.xlsx。"
 )
 _INPUT_FONT = ("Segoe UI", 10)
 _EXIT_NOTE = "都不勾：每個賣出訊號都賣出"
@@ -89,12 +78,6 @@ def side_formula_of(inputs: list[ConditionInput], how: str) -> str:
     )
 
 
-def latest_analysis_result(folder: Path) -> Path | None:
-    """The newest analysis result in ``folder``, if any."""
-    results = sorted(folder.glob(f"*{ANALYZE_RESULT_FILENAME_SUFFIX}"))
-    return results[-1] if results else None
-
-
 def _percent(value: float | None, digits: int = 2) -> str:
     return "—" if value is None else f"{value:+.{digits}f}%"
 
@@ -134,15 +117,12 @@ def trial_summary(result: TrialResult) -> str:
     ])
 
 
-class RuleTrialTab(GuiBase):
+class RuleTrialTab(AnalysisPicker):
     """Check buy, sell and exit conditions and compare their backtest with the
     analysis's own signals, over both halves of the period and against
     random picks."""
 
     trial_file_var: tk.StringVar
-    trial_file_hint_var: tk.StringVar
-    # The path last filled in automatically, so a file the user chose stays.
-    _trial_auto_file: str | None = None
     trial_conditions: dict[str, list[ConditionInput]]
     trial_combine_vars: dict[str, _Value]
     trial_formula_texts: dict[str, tk.StringVar]
@@ -158,30 +138,12 @@ class RuleTrialTab(GuiBase):
 
         inputs = ttk.Frame(tab)
         inputs.pack(fill=tk.X)
-        inputs.columnconfigure(1, weight=1)
-        ttk.Label(inputs, text="分析結果檔案").grid(row=0, column=0, sticky=tk.W, padx=(0, 14))
-        ttk.Entry(inputs, textvariable=self.trial_file_var).grid(row=0, column=1, sticky=tk.EW)
-        ttk.Button(inputs, text="瀏覽…", command=self._browse_trial_file).grid(
-            row=0, column=2, sticky=tk.EW, padx=(8, 0)
-        )
+        self._add_analysis_note(inputs)
         self.trial_button = ttk.Button(
             inputs, text="試算", command=self._start_rule_trial, style="Primary.TButton"
         )
-        self.trial_button.grid(row=0, column=3, sticky=tk.EW, padx=(8, 0))
+        self.trial_button.pack(side=tk.RIGHT)
         self.run_buttons.append(self.trial_button)
-        hint = ttk.Label(
-            inputs, textvariable=self.trial_file_hint_var, foreground="#64748b",
-            font=("Segoe UI", 10),
-        )
-        hint.grid(row=1, column=1, columnspan=3, sticky=tk.W, pady=(2, 0))
-        self._refresh_trial_file()
-        self.notebook.bind(
-            "<<NotebookTabChanged>>",
-            lambda _event: self._refresh_trial_file()
-            if self.notebook.select() == str(tab)
-            else None,
-            add="+",
-        )
 
         sides = ttk.Frame(tab)
         sides.pack(fill=tk.X, pady=(10, 0))
@@ -203,7 +165,7 @@ class RuleTrialTab(GuiBase):
         )
         summary.pack(anchor=tk.W, pady=(8, 8))
         self._update_trial_formulas()
-        texts = [intro, summary, hint]
+        texts = [intro, summary]
         tab.bind(
             "<Configure>",
             lambda event: [
@@ -304,28 +266,6 @@ class RuleTrialTab(GuiBase):
                 text.set(f"參數有誤：{error}")
                 continue
             text.set(f"公式：{formula}" if formula else "（未勾選）")
-
-    def _refresh_trial_file(self) -> None:
-        """Fill in the newest analysis result of the working folder, unless
-        the user chose another existing file; explain what to choose."""
-        if not hasattr(self, "trial_file_hint_var"):
-            return
-        current = self.trial_file_var.get().strip()
-        if not (current and current != self._trial_auto_file and Path(current).is_file()):
-            latest = latest_analysis_result(Path(OUTPUT_DIRNAME))
-            current = str(latest.resolve()) if latest else ""
-            self.trial_file_var.set(current)
-            self._trial_auto_file = current
-        self.trial_file_hint_var.set(_RESULT_HINT if current else _NO_RESULT_HINT)
-
-    def _browse_trial_file(self) -> None:
-        path = filedialog.askopenfilename(
-            title="選擇分析結果檔案",
-            filetypes=(("分析結果", f"*{ANALYZE_RESULT_FILENAME_SUFFIX}"),),
-            initialdir=Path(OUTPUT_DIRNAME).resolve(),
-        )
-        if path:
-            self.trial_file_var.set(path)
 
     def _trial_rules(self) -> TrialRules:
         return TrialRules(**{side: self._side_formula(side) for side, _ in _SIDES})

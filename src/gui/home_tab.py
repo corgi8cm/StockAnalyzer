@@ -1,0 +1,503 @@
+"""Home tab: today's download, calculation and analysis at a glance, a
+button that runs what is left, and the latest analysis in a few numbers."""
+
+from __future__ import annotations
+
+import datetime
+import logging
+import os
+import tkinter as tk
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+from tkinter import messagebox, ttk
+
+from src.backtest import quiet_unmatched_sells
+from src.constants import (
+    ANALYSIS_REPORT_FILENAME_SUFFIX,
+    ANALYZE_RESULT_FILENAME_SUFFIX,
+    CALCULATION_REPORT_FILENAME_SUFFIX,
+    STOCK_DATA_FILENAME_SUFFIX,
+)
+from src.gui.analysis_picker import AnalysisPicker
+from src.gui.workflow_tab import WorkflowTab
+from src.paths import OUTPUT_DIRNAME, load_settings, save_settings
+from src.suggestions import TradeSuggestions
+
+logger = logging.getLogger(__name__)
+
+WORKFLOW_TAB = "下載、計算與分析"
+SUGGESTION_TAB = "買賣建議"
+# Inputs of the workflow tab remembered for the next start (settings key ->
+# field key).
+REMEMBERED_FIELDS = {"stock_list": "from_list", "vip_list": "vip"}
+
+
+@dataclass(frozen=True)
+class Step:
+    action: str
+    title: str
+    description: str
+    suffix: str
+
+
+STEPS = (
+    Step("download_data", "① 下載", "依股票清單下載日 K 線", STOCK_DATA_FILENAME_SUFFIX),
+    Step("calculate", "② 計算", "算出 RSI、均線等技術指標", CALCULATION_REPORT_FILENAME_SUFFIX),
+    Step("analyze", "③ 分析", "產生買賣訊號、回測與建議", ANALYZE_RESULT_FILENAME_SUFFIX),
+)
+DONE, STALE, PENDING = "done", "stale", "pending"
+
+
+@dataclass(frozen=True)
+class StepState:
+    step: Step
+    state: str  # DONE, STALE (redo: the step before is newer) or PENDING
+    finished_at: datetime.datetime | None = None
+
+    @property
+    def status(self) -> str:
+        if self.state == PENDING:
+            return "尚未執行"
+        when = self.finished_at.strftime("%m/%d %H:%M") if self.finished_at else ""
+        if self.state == STALE:
+            return f"需重新執行（{when} 之後前一步已更新）"
+        return f"已完成 {when}"
+
+
+def step_states(date: str, folder: Path) -> list[StepState]:
+    """Which of today's steps have their file for ``date`` in ``folder``."""
+    states: list[StepState] = []
+    previous: float | None = None
+    previous_done = True
+    for step in STEPS:
+        path = folder / f"{date}{step.suffix}"
+        if not path.is_file():
+            states.append(StepState(step, PENDING))
+            previous_done = False
+            continue
+        modified = path.stat().st_mtime
+        fresh = previous_done and (previous is None or modified >= previous)
+        states.append(
+            StepState(step, DONE if fresh else STALE, datetime.datetime.fromtimestamp(modified))
+        )
+        previous, previous_done = modified, fresh
+    return states
+
+
+def pending_actions(states: Sequence[StepState]) -> list[str]:
+    """The steps to run: from the first one not done to the end."""
+    for index, state in enumerate(states):
+        if state.state != DONE:
+            return [later.step.action for later in states[index:]]
+    return []
+
+
+def run_steps(
+    handlers: Mapping[str, Callable[..., object]], steps: Sequence[tuple[str, dict[str, object]]]
+) -> list[str]:
+    """Run each ``(action, values)`` in order; returns the actions run."""
+    titles = {step.action: step.title for step in STEPS}
+    for action, values in steps:
+        logger.info("一鍵執行：%s", titles.get(action, action))
+        handlers[action](**values)
+    return [action for action, _ in steps]
+
+
+@dataclass(frozen=True)
+class HomeSummary:
+    report_date: datetime.date | None
+    buys: int
+    sells: int
+    allocated: int
+    spent: float
+    cash: float | None
+
+
+def home_summary(suggestions: TradeSuggestions) -> HomeSummary:
+    """Today's (the analysis's last session's) suggestions and allocation."""
+    plan = suggestions.allocation
+    report_date = plan.report_date if plan is not None else None
+    return HomeSummary(
+        report_date,
+        sum(1 for buy in suggestions.buys if buy.signal_date == report_date),
+        sum(1 for sell in suggestions.sells if sell.sell_date == report_date),
+        len(plan.buys) if plan is not None else 0,
+        plan.total_cost if plan is not None else 0.0,
+        plan.config.cash if plan is not None else None,
+    )
+
+
+_CARD_COLORS = {
+    # state: (background, border, title/status text)
+    DONE: ("#eaf3de", "#97c459", "#3b6d11"),
+    STALE: ("#faeeda", "#ef9f27", "#854f0b"),
+    PENDING: ("#ffffff", "#cbd5e1", "#172033"),
+}
+_METRIC_BACKGROUND = "#f1f5f9"
+
+
+@dataclass
+class _Card:
+    frame: tk.Frame
+    labels: list[tk.Label]
+    status: tk.Label
+
+
+@dataclass
+class _Metric:
+    value: tk.StringVar
+    note: tk.StringVar
+
+
+class HomeTab(WorkflowTab, AnalysisPicker):
+    """The first tab: today's steps, a one-click run and a summary."""
+
+    home_run_button: ttk.Button
+    home_cards: dict[str, _Card]
+    home_metrics: dict[str, _Metric]
+    home_summary_title_var: tk.StringVar
+    home_hint_var: tk.StringVar
+    _home_summary_path: str | None = None
+    # The file and modification time last summarised, so the same file is
+    # not read again while unchanged.
+    _home_summary_key: tuple[str, float] | None = None
+
+    # --- building ------------------------------------------------------------
+
+    def _add_home_tab(self) -> None:
+        """Built after the workflow tab (it shares that tab's date and
+        inputs) and moved to the front."""
+        tab = ttk.Frame(self.notebook, padding=(24, 16))
+        self.notebook.insert(0, tab, text="首頁")
+        self.notebook.select(tab)
+        self._restore_inputs()
+
+        header = ttk.Frame(tab)
+        header.pack(fill=tk.X)
+        ttk.Label(header, text="今日流程", font=("Segoe UI", 15, "bold")).pack(side=tk.LEFT)
+        ttk.Label(header, text="資料日期", foreground="#475569").pack(side=tk.LEFT, padx=(16, 6))
+        date_var = self._home_date_var()
+        if date_var is not None:
+            ttk.Entry(header, textvariable=date_var, width=12).pack(side=tk.LEFT)
+            date_var.trace_add("write", lambda *_: self._refresh_home_steps())
+        self.home_run_button = ttk.Button(
+            header, text="一鍵執行", command=self._run_today, style="Primary.TButton"
+        )
+        self.home_run_button.pack(side=tk.RIGHT)
+        self.run_buttons.append(self.home_run_button)
+
+        cards = ttk.Frame(tab)
+        cards.pack(fill=tk.X, pady=(12, 0))
+        self.home_cards = {}
+        for column, step in enumerate(STEPS):
+            cards.columnconfigure(column, weight=1, uniform="step")
+            self.home_cards[step.action] = self._add_step_card(cards, column, step)
+        self.home_hint_var = tk.StringVar()
+        ttk.Label(tab, textvariable=self.home_hint_var, foreground="#64748b").pack(
+            anchor=tk.W, pady=(8, 0)
+        )
+
+        self.home_summary_title_var = tk.StringVar(value="今日重點")
+        ttk.Label(tab, textvariable=self.home_summary_title_var, font=("Segoe UI", 15, "bold")).pack(
+            anchor=tk.W, pady=(22, 0)
+        )
+        metrics = ttk.Frame(tab)
+        metrics.pack(fill=tk.X, pady=(10, 0))
+        self.home_metrics = {}
+        for column, (key, title, color, action) in enumerate((
+            ("buys", "買入建議", "#c62828", "查看清單 →"),
+            ("sells", "賣出建議", "#2e7d32", "查看清單 →"),
+            ("allocation", "今日資金配置", "#172033", ""),
+        )):
+            metrics.columnconfigure(column, weight=1, uniform="metric")
+            self.home_metrics[key] = self._add_metric(metrics, column, title, color, action)
+        links = ttk.Frame(tab)
+        links.pack(fill=tk.X, pady=(12, 0))
+        ttk.Button(links, text="開啟分析報告", command=self._open_report).pack(side=tk.LEFT)
+        ttk.Button(links, text="開啟 output 資料夾", command=self._open_output).pack(
+            side=tk.LEFT, padx=(8, 0)
+        )
+
+        self.analysis_file_var.trace_add("write", lambda *_: self._load_home_summary())
+        self.notebook.bind(
+            "<<NotebookTabChanged>>",
+            lambda _event: self._refresh_home() if self.notebook.select() == str(tab) else None,
+            add="+",
+        )
+        self._refresh_home()
+
+    def _add_step_card(self, parent: ttk.Frame, column: int, step: Step) -> _Card:
+        frame = tk.Frame(parent, highlightthickness=1, padx=14, pady=10)
+        frame.grid(row=0, column=column, sticky=tk.NSEW, padx=(0 if column == 0 else 10, 0))
+        title = tk.Label(frame, text=step.title, font=("Segoe UI", 13, "bold"), anchor=tk.W)
+        title.pack(fill=tk.X)
+        status = tk.Label(frame, anchor=tk.W, font=("Segoe UI", 11))
+        status.pack(fill=tk.X, pady=(4, 0))
+        description = tk.Label(
+            frame, text=step.description, anchor=tk.W, font=("Segoe UI", 10), fg="#475569"
+        )
+        description.pack(fill=tk.X, pady=(2, 6))
+        link = _link(frame, "只執行這一步", partial(self._start, step.action))
+        link.pack(anchor=tk.W)
+        return _Card(frame, [title, status, description, link], status)
+
+    def _add_metric(
+        self, parent: ttk.Frame, column: int, title: str, color: str, action: str
+    ) -> _Metric:
+        frame = tk.Frame(parent, bg=_METRIC_BACKGROUND, padx=14, pady=10)
+        frame.grid(row=0, column=column, sticky=tk.NSEW, padx=(0 if column == 0 else 10, 0))
+        tk.Label(frame, text=title, bg=_METRIC_BACKGROUND, fg="#475569", anchor=tk.W).pack(fill=tk.X)
+        value = tk.StringVar(value="—")
+        tk.Label(
+            frame, textvariable=value, bg=_METRIC_BACKGROUND, fg=color,
+            font=("Segoe UI", 22, "bold"), anchor=tk.W,
+        ).pack(fill=tk.X)
+        note = tk.StringVar()
+        if action:
+            _link(frame, action, self._show_suggestions_tab, _METRIC_BACKGROUND).pack(anchor=tk.W)
+        else:
+            tk.Label(frame, textvariable=note, bg=_METRIC_BACKGROUND, fg="#475569", anchor=tk.W).pack(
+                fill=tk.X
+            )
+        return _Metric(value, note)
+
+    # --- today's steps ------------------------------------------------------
+
+    def _home_date_var(self) -> tk.StringVar | None:
+        date = self.fields.get("download_data", {}).get("date")
+        return None if date is None else date[1]
+
+    def _home_states(self) -> list[StepState] | None:
+        date_var = self._home_date_var()
+        date = date_var.get().strip() if date_var is not None else ""
+        try:
+            datetime.date.fromisoformat(date)
+        except ValueError:
+            return None
+        return step_states(date, Path(OUTPUT_DIRNAME))
+
+    def _refresh_home(self) -> None:
+        if not hasattr(self, "home_cards"):
+            return
+        self._refresh_analysis_results()
+        self._refresh_home_steps()
+        self._load_home_summary()
+
+    def _refresh_home_steps(self) -> None:
+        if not hasattr(self, "home_cards"):
+            return
+        states = self._home_states()
+        for step in STEPS:
+            state = next((s for s in states or () if s.step == step), StepState(step, PENDING))
+            background, border, text = _CARD_COLORS[state.state]
+            card = self.home_cards[step.action]
+            card.frame.configure(bg=background, highlightbackground=border, highlightcolor=border)
+            for label in card.labels:
+                label.configure(bg=background)
+            card.labels[0].configure(fg=text)
+            card.status.configure(text=state.status if states is not None else "—", fg=text)
+        if states is None:
+            self.home_hint_var.set("資料日期格式不正確，請輸入 YYYY-MM-DD，例如 2026-12-05。")
+            self.home_run_button.configure(text="一鍵執行")
+            return
+        left = pending_actions(states)
+        self.home_run_button.configure(
+            text=f"一鍵執行（剩 {len(left)} 步）" if left else "重新執行全部"
+        )
+        self.home_hint_var.set(
+            "一鍵執行會從第一個未完成的步驟跑到分析；股票清單、API 憑證與各項參數在"
+            f"「{WORKFLOW_TAB}」頁設定。"
+            if left
+            else "今天的三個步驟都完成了，可以到「買賣建議」查看結果。"
+        )
+
+    def _run_today(self) -> None:
+        if self.running:
+            return
+        states = self._home_states()
+        if states is None:
+            messagebox.showerror(
+                "資料日期不正確", "請輸入 YYYY-MM-DD 格式的資料日期。", parent=self.root
+            )
+            return
+        actions = pending_actions(states)
+        if not actions:
+            if not messagebox.askyesno(
+                "重新執行",
+                "今天的下載、計算與分析都已完成。\n要全部重新執行嗎？（會重新下載資料）",
+                parent=self.root,
+            ):
+                return
+            actions = [step.action for step in STEPS]
+        missing = [action for action in actions if action not in self.handlers]
+        if missing:
+            messagebox.showerror("設定錯誤", f"未設定「{missing[0]}」工作流程。", parent=self.root)
+            return
+        steps: list[tuple[str, dict[str, object]]] = []
+        for action in actions:
+            values = self._collect_values(action)
+            if values is None:
+                self._select_tab(WORKFLOW_TAB)
+                return
+            steps.append((action, values))
+        self._set_running("一鍵執行中…")
+        self.messages.put(("log", "一鍵執行：" + " → ".join(
+            step.title for step in STEPS if step.action in actions
+        )))
+        self._run_in_background(
+            partial(run_steps, self.handlers, steps), "home_run_success", "One-click run failed"
+        )
+
+    def _on_home_run_success(self, _result: object) -> None:
+        self._append_log("一鍵執行完成。")
+        self._finish("完成")
+        self._after_workflow()
+
+    def _after_workflow(self) -> None:
+        """After a download, calculation or analysis: remember the inputs and
+        show the new files."""
+        self._remember_inputs()
+        self._refresh_home()
+
+    # --- remembered inputs ---------------------------------------------------
+
+    def _workflow_variable(self, key: str) -> tk.StringVar | None:
+        for action_fields in self.fields.values():
+            if key in action_fields:
+                variable: tk.StringVar = action_fields[key][1]
+                return variable
+        return None
+
+    def _restore_inputs(self) -> None:
+        settings = load_settings()
+        for setting, key in REMEMBERED_FIELDS.items():
+            saved, variable = settings.get(setting), self._workflow_variable(key)
+            if isinstance(saved, str) and saved and variable is not None and Path(saved).is_file():
+                if not variable.get().strip():
+                    variable.set(saved)
+
+    def _remember_inputs(self) -> None:
+        if not getattr(self, "fields", None):
+            return
+        settings = load_settings()
+        changed = False
+        for setting, key in REMEMBERED_FIELDS.items():
+            variable = self._workflow_variable(key)
+            value = variable.get().strip() if variable is not None else ""
+            if value and settings.get(setting) != value:
+                settings[setting] = value
+                changed = True
+        if changed:
+            try:
+                save_settings(settings)
+            except OSError as error:
+                logger.warning("無法儲存設定：%s", error)
+
+    # --- summary -------------------------------------------------------------
+
+    def _load_home_summary(self) -> None:
+        if not hasattr(self, "home_metrics"):
+            return
+        path = self.analysis_file_var.get().strip()
+        handler = self.handlers.get("trade_suggestions")
+        if not path or not Path(path).is_file() or handler is None:
+            self._home_summary_path, self._home_summary_key = path, None
+            self._show_home_summary(None)
+            return
+        key = (path, Path(path).stat().st_mtime)
+        if key == self._home_summary_key:
+            return  # already shown or on its way
+        self._home_summary_path, self._home_summary_key = path, key
+        self.home_summary_title_var.set("今日重點（讀取中…）")
+        self._run_in_background(
+            partial(_summary_of, handler, path),
+            "home_summary",
+            f"Failed to summarise {path}",
+            error_kind="home_summary_error",
+        )
+
+    def _on_home_summary(self, message: object) -> None:
+        if not isinstance(message, tuple) or message[0] != self._home_summary_path:
+            return  # an older file's summary arriving late
+        self._show_home_summary(message[1])
+
+    def _on_home_summary_error(self, message: object) -> None:
+        self._show_home_summary(None)
+        self.home_summary_title_var.set("今日重點（無法讀取分析結果）")
+        self._append_log(f"首頁摘要讀取失敗：{message}")
+
+    def _show_home_summary(self, summary: HomeSummary | None) -> None:
+        metrics = self.home_metrics
+        if summary is None:
+            self.home_summary_title_var.set("今日重點（還沒有分析結果，先執行今日流程）")
+            for metric in metrics.values():
+                metric.value.set("—")
+                metric.note.set("")
+            return
+        when = summary.report_date.isoformat() if summary.report_date else "—"
+        self.home_summary_title_var.set(f"今日重點（{when} 的分析結果）")
+        metrics["buys"].value.set(f"{summary.buys} 檔")
+        metrics["sells"].value.set(f"{summary.sells} 檔")
+        metrics["allocation"].value.set(f"{summary.allocated} 檔")
+        metrics["allocation"].note.set(
+            f"用 {summary.spent:,.0f}／{summary.cash:,.0f} 元" if summary.cash else ""
+        )
+
+    # --- links -------------------------------------------------------------
+
+    def _select_tab(self, title: str) -> None:
+        for tab in self.notebook.tabs():
+            if self.notebook.tab(tab, "text") == title:
+                self.notebook.select(tab)
+                return
+
+    def _show_suggestions_tab(self) -> None:
+        self._select_tab(SUGGESTION_TAB)
+        load = getattr(self, "_load_suggestions", None)
+        if load is not None and self.analysis_file_var.get().strip():
+            load()
+
+    def _open_report(self) -> None:
+        path = self.analysis_file_var.get().strip()
+        report = (
+            Path(path[: -len(ANALYZE_RESULT_FILENAME_SUFFIX)] + ANALYSIS_REPORT_FILENAME_SUFFIX)
+            if path.endswith(ANALYZE_RESULT_FILENAME_SUFFIX)
+            else None
+        )
+        if report is None or not report.is_file():
+            messagebox.showinfo(
+                "找不到分析報告", "目前的分析結果旁沒有對應的 HTML 分析報告。", parent=self.root
+            )
+            return
+        _open_path(report)
+
+    def _open_output(self) -> None:
+        folder = Path(OUTPUT_DIRNAME).resolve()
+        folder.mkdir(exist_ok=True)
+        _open_path(folder)
+
+
+def _link(
+    parent: tk.Misc, text: str, command: Callable[[], object], background: str = "#ffffff"
+) -> tk.Label:
+    """Blue text that runs ``command`` when clicked."""
+    label = tk.Label(
+        parent, text=text, fg="#0057b8", bg=background, cursor="hand2", font=("Segoe UI", 11)
+    )
+    label.bind("<Button-1>", lambda _event: command())
+    return label
+
+
+def _summary_of(handler: Callable[..., object], path: str) -> tuple[str, HomeSummary]:
+    with quiet_unmatched_sells():
+        suggestions = handler(path)
+    if not isinstance(suggestions, TradeSuggestions):
+        raise TypeError("買賣建議回傳格式不正確")
+    return path, home_summary(suggestions)
+
+
+def _open_path(path: Path) -> None:
+    """Open a file or folder with its Windows default program."""
+    os.startfile(path)  # Windows only

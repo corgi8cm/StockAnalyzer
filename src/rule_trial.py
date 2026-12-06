@@ -13,17 +13,14 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import functools
-import logging
 import random
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from src import backtest as backtest_module
 from src.analyze_result import (
     _report_to_stock_rows,
     _StockRows,
@@ -33,6 +30,7 @@ from src.analyze_result import (
 from src.backtest import (
     effective_backtest,
     net_return_percent,
+    quiet_unmatched_sells,
     read_backtest_config,
     simulate_long_trades,
 )
@@ -258,19 +256,6 @@ class _Prices:
         )
 
 
-@contextmanager
-def _quiet_backtest() -> Iterator[None]:
-    """Random swaps and a rule's own signals leave many SELLs without a
-    position; do not log each of them."""
-    logger = logging.getLogger(backtest_module.__name__)
-    level = logger.level
-    logger.setLevel(logging.ERROR)
-    try:
-        yield
-    finally:
-        logger.setLevel(level)
-
-
 def _trades(
     prices: Sequence[_Prices],
     evaluations: Sequence[np.ndarray],
@@ -471,7 +456,7 @@ def run_rule_trial(
     for name, description, evaluations, backtest in versions:
         if progress:
             progress(f"回測「{name}」並和 {draws} 次隨機挑選比較…")
-        with _quiet_backtest():
+        with quiet_unmatched_sells():
             trades = _trades(prices, evaluations, backtest)
             stats = {period: period_stats(trades, *span) for period, span in periods.items()}
             random_stats = _random_comparisons(

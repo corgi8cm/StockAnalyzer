@@ -29,6 +29,9 @@ from src.tracker import (
     VolumeChipOscillationTracker,
 )
 
+# Steps whose settings stay in view; the others fold into 進階設定.
+BASIC_STEPS = ("", "download_data")
+
 
 class WorkflowTab(GuiBase):
     """One tab per form in ``FORMS``; each action button runs its handler."""
@@ -93,12 +96,15 @@ class WorkflowTab(GuiBase):
         ).pack(anchor=tk.W, pady=(0, 18))
 
         form_fields: dict[str, tuple[Field, tk.StringVar]] = {}
+        advanced = content
         if form.sections:
             fields_by_key = {field.key: field for field in form.fields}
             for section in form.sections:
+                if section.step not in BASIC_STEPS and advanced is content:
+                    advanced = self._add_advanced_settings(content)
                 form_fields.update(
                     self._add_parameter_group(
-                        content,
+                        advanced if section.step not in BASIC_STEPS else content,
                         section.title,
                         section.description,
                         tuple(fields_by_key[key] for key in section.keys),
@@ -106,7 +112,7 @@ class WorkflowTab(GuiBase):
                     )
                 )
                 if section.step == "calculate":
-                    form_fields.update(self._add_target_price_controls(content))
+                    form_fields.update(self._add_target_price_controls(advanced))
         else:
             fields_frame = ttk.Frame(content)
             fields_frame.pack(fill=tk.X)
@@ -126,7 +132,7 @@ class WorkflowTab(GuiBase):
             fields_frame.columnconfigure(0, weight=1)
             fields_frame.columnconfigure(1, weight=1)
         if action == "full_analysis":
-            form_fields.update(self._add_strategy_controls(content, "analyze"))
+            form_fields.update(self._add_strategy_controls(advanced, "analyze"))
 
         for action_name, _, field_keys in actions:
             self.fields[action_name] = {
@@ -134,8 +140,33 @@ class WorkflowTab(GuiBase):
             }
 
         if action == "full_analysis":
-            self._add_analysis_guide(content)
+            self._add_analysis_guide(advanced)
         self._bind_mousewheel_to_widget_tree(content, content_canvas)
+
+    @staticmethod
+    def _add_advanced_settings(parent: ttk.Frame) -> ttk.Frame:
+        """A folded frame for the settings most runs leave at their defaults."""
+        toggle_row = ttk.Frame(parent)
+        toggle_row.pack(fill=tk.X, pady=(14, 0))
+        advanced = ttk.Frame(parent)
+        note = ttk.Label(
+            toggle_row,
+            text="計算與分析的參數、目標價與分析策略，平常用預設值即可。",
+            foreground="#64748b",
+        )
+
+        def toggle() -> None:
+            if advanced.winfo_ismapped():
+                advanced.pack_forget()
+                button.configure(text="顯示進階設定 ▸")
+            else:
+                advanced.pack(fill=tk.X, after=toggle_row)
+                button.configure(text="隱藏進階設定 ▾")
+
+        button = ttk.Button(toggle_row, text="顯示進階設定 ▸", command=toggle)
+        button.pack(side=tk.LEFT)
+        note.pack(side=tk.LEFT, padx=(10, 0))
+        return advanced
 
     @classmethod
     def _bind_mousewheel_to_widget_tree(
@@ -474,6 +505,23 @@ class WorkflowTab(GuiBase):
     def _start(self, action: str) -> None:
         if self.running:
             return
+        values = self._collect_values(action)
+        if values is None:
+            return
+        if action not in self.handlers:
+            messagebox.showerror("設定錯誤", f"未設定「{action}」工作流程。", parent=self.root)
+            return
+        self._set_running("執行中…")
+        self.messages.put(("log", f"開始執行：{action}"))
+        self._run_in_background(
+            partial(self.handlers[action], **values),
+            "workflow_success",
+            f"GUI workflow failed: {action}",
+        )
+
+    def _collect_values(self, action: str) -> dict[str, object] | None:
+        """The checked inputs of ``action``; on a bad one, it is marked, a
+        dialog explains it and ``None`` is returned."""
         values: dict[str, object] = {}
         error_vars = getattr(self, "field_error_vars", {})
         fields = self.fields[action]
@@ -491,7 +539,7 @@ class WorkflowTab(GuiBase):
                 if error_var is not None:
                     error_var.set(str(error))
                 messagebox.showerror("輸入無效", str(error), parent=self.root)
-                return
+                return None
             error_var = error_vars.get(key)
             if error_var is not None:
                 error_var.set("")
@@ -502,20 +550,11 @@ class WorkflowTab(GuiBase):
                 for name, variable in self.strategy_vars[action].items()
                 if variable.get()
             ]
-
-        if action not in self.handlers:
-            messagebox.showerror("設定錯誤", f"未設定「{action}」工作流程。", parent=self.root)
-            return
-        self._set_running("執行中…")
-        self.messages.put(("log", f"開始執行：{action}"))
-        self._run_in_background(
-            partial(self.handlers[action], **values),
-            "workflow_success",
-            f"GUI workflow failed: {action}",
-        )
+        return values
 
     def _on_workflow_success(self, _result: object) -> None:
         message = "工作流程已執行完畢。"
         self._append_log(message)
         self._finish("完成")
+        self._after_workflow()
         messagebox.showinfo("完成", message, parent=self.root)

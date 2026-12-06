@@ -10,6 +10,7 @@ from typing import Callable
 
 import shioaji as sj
 
+from src.gui.analysis_picker import AnalysisPicker
 from src.gui.order_review import OrderReviewTab
 from src.gui_forms import Field, _parse_field_value
 from src.trading import OrderRecommendation, OrderSetup
@@ -17,7 +18,7 @@ from src.trading import OrderRecommendation, OrderSetup
 logger = logging.getLogger(__name__)
 
 
-class OrderTab(OrderReviewTab):
+class OrderTab(OrderReviewTab, AnalysisPicker):
     """Brokerage login, order recommendations and batch order review."""
 
     order_api_key_var: tk.StringVar
@@ -70,17 +71,9 @@ class OrderTab(OrderReviewTab):
         ttk.Entry(
             credentials, textvariable=self.order_api_key_name_var, width=28
         ).grid(row=1, column=1, sticky=tk.W, pady=4)
-        self._add_order_file_row(
-            credentials,
-            row=2,
-            label="分析結果 XLSX",
-            variable=self.order_report_var,
-            browse_command=lambda: self._browse_order_file(
-                self.order_report_var,
-                "選擇分析結果活頁簿",
-                (("Excel 活頁簿", "*.xlsx"),),
-            ),
-        )
+        report_row = ttk.Frame(credentials)
+        report_row.grid(row=2, column=0, columnspan=3, sticky=tk.W, pady=4)
+        self._add_analysis_note(report_row)
         self.order_simulation_check = ttk.Checkbutton(
             credentials,
             text="模擬模式（預設開啟；關閉後會連線正式帳戶）",

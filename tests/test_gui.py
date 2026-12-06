@@ -1541,16 +1541,21 @@ def test_real_gui_puts_each_top_field_in_its_step_box(
     }
 
     def box_of(key: str) -> ttk.LabelFrame:
-        (entry,) = (
-            widget for widget in all_widgets
-            if isinstance(widget, ttk.Entry)
-            and str(widget.cget("textvariable")) == str(variables[key])
-        )
-        parent = entry.master
-        while not isinstance(parent, ttk.LabelFrame):
-            assert parent is not None
-            parent = parent.master
-        return parent
+        # The home tab also edits the date, outside any box.
+        boxes = []
+        for widget in all_widgets:
+            if not (
+                isinstance(widget, ttk.Entry)
+                and str(widget.cget("textvariable")) == str(variables[key])
+            ):
+                continue
+            parent = widget.master
+            while parent is not None and not isinstance(parent, ttk.LabelFrame):
+                parent = parent.master
+            if parent is not None:
+                boxes.append(parent)
+        (box,) = boxes
+        return box
 
     for section in form.sections:
         for key in section.keys:

@@ -5,10 +5,9 @@ from __future__ import annotations
 import tkinter as tk
 from functools import partial
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
-from src.gui.base import GuiBase
-from src.paths import OUTPUT_DIRNAME
+from src.gui.analysis_picker import AnalysisPicker
 from src.suggestions import (
     BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
@@ -17,7 +16,7 @@ from src.suggestions import (
 )
 
 
-class SuggestionTab(GuiBase):
+class SuggestionTab(AnalysisPicker):
     """Load an analysis result and list the filtered suggestions."""
 
     suggestion_file_var: tk.StringVar
@@ -48,22 +47,14 @@ class SuggestionTab(GuiBase):
 
         file_row = ttk.Frame(tab)
         file_row.pack(fill=tk.X, pady=(0, 12))
-        ttk.Label(file_row, text="分析結果檔案").pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Entry(file_row, textvariable=self.suggestion_file_var).pack(
-            side=tk.LEFT, fill=tk.X, expand=True
-        )
-        ttk.Button(
-            file_row,
-            text="瀏覽…",
-            command=self._browse_suggestion_file,
-        ).pack(side=tk.LEFT, padx=(8, 0))
+        self._add_analysis_note(file_row)
         self.suggestion_button = ttk.Button(
             file_row,
             text="載入建議",
             command=self._load_suggestions,
             style="Primary.TButton",
         )
-        self.suggestion_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.suggestion_button.pack(side=tk.LEFT, padx=(16, 0))
         self.run_buttons.append(self.suggestion_button)
 
         self.buy_suggestion_table = self._create_suggestion_table(
@@ -128,16 +119,6 @@ class SuggestionTab(GuiBase):
         table.grid(row=0, column=0, sticky=tk.NSEW)
         scrollbar.grid(row=0, column=1, sticky=tk.NS)
         return table
-
-    def _browse_suggestion_file(self) -> None:
-        path = filedialog.askopenfilename(
-            title="選擇分析結果檔案",
-            filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
-            # Where the analysis results are written.
-            initialdir=Path(OUTPUT_DIRNAME).resolve(),
-        )
-        if path:
-            self.suggestion_file_var.set(path)
 
     def _load_suggestions(self) -> None:
         if self.running:
