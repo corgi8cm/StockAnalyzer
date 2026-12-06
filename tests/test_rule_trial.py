@@ -488,3 +488,57 @@ def test_latest_analysis_result(tmp_path: Path) -> None:
     for name in ("2026-11-02_analyze_result.xlsx", "2026-11-08_analyze_result.xlsx", "2026-11-09_stock_data.xlsx"):
         (tmp_path / name).write_text("x", encoding="utf-8")
     assert latest_analysis_result(tmp_path) == tmp_path / "2026-11-08_analyze_result.xlsx"
+
+
+class _Var:
+    def __init__(self, value: str = "") -> None:
+        self.value = value
+
+    def get(self) -> str:
+        return self.value
+
+    def set(self, value: str) -> None:
+        self.value = value
+
+
+def test_trial_file_follows_the_newest_result_until_one_is_chosen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.gui import rule_trial_tab
+
+    monkeypatch.chdir(tmp_path)
+    app = _trial_app()
+    app.trial_file_var = _Var()
+    app.trial_file_hint_var = _Var()
+
+    app._refresh_trial_file()  # no output folder yet
+    assert app.trial_file_var.get() == ""
+    assert app.trial_file_hint_var.get() == rule_trial_tab._NO_RESULT_HINT
+
+    output = tmp_path / "output"
+    output.mkdir()
+    older = output / "2026-11-06_analyze_result.xlsx"
+    older.write_text("x", encoding="utf-8")
+    app._refresh_trial_file()
+    assert app.trial_file_var.get() == str(older.resolve())
+    assert app.trial_file_hint_var.get() == rule_trial_tab._RESULT_HINT
+
+    newer = output / "2026-11-08_analyze_result.xlsx"
+    newer.write_text("x", encoding="utf-8")
+    app._refresh_trial_file()  # still the automatic choice: moves to the newest
+    assert app.trial_file_var.get() == str(newer.resolve())
+
+    chosen = tmp_path / "elsewhere_analyze_result.xlsx"
+    chosen.write_text("x", encoding="utf-8")
+    app.trial_file_var.set(str(chosen))
+    app._refresh_trial_file()  # a file the user chose stays
+    assert app.trial_file_var.get() == str(chosen)
+
+    chosen.unlink()
+    app._refresh_trial_file()  # unless it is gone
+    assert app.trial_file_var.get() == str(newer.resolve())
+
+
+def test_trial_file_waits_for_the_tab() -> None:
+    app = _trial_app()
+    app._refresh_trial_file()  # before the tab is built: nothing to fill

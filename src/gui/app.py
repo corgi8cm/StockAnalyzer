@@ -17,13 +17,12 @@ from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
 from src.gui.history_tab import HistoryPanel, HistoryTab
 from src.gui.order_review import OrderReview
 from src.gui.order_tab import OrderTab
-from src.gui.rule_trial_tab import RuleTrialTab, latest_analysis_result
+from src.gui.rule_trial_tab import RuleTrialTab
 from src.gui.suggestion_tab import SuggestionTab
 from src.gui.workflow_tab import WorkflowTab
 from src.gui_forms import FORMS, Field
 from src.models import TradeSignal
 from src.paths import (
-    OUTPUT_DIRNAME,
     app_dir,
     data_dir,
     data_dir_from_environment,
@@ -76,8 +75,8 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
         self.history_file_var = tk.StringVar()
         self.history_signals: list[TradeSignal] | None = None
         self.suggestion_file_var = tk.StringVar()
-        latest = latest_analysis_result(Path(OUTPUT_DIRNAME))
-        self.trial_file_var = tk.StringVar(value=str(latest.resolve()) if latest else "")
+        self.trial_file_var = tk.StringVar()
+        self.trial_file_hint_var = tk.StringVar()
         self.trial_summary_var = tk.StringVar()
         self.closed_history: HistoryPanel
         self.open_history: HistoryPanel
@@ -304,6 +303,7 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, Ord
         set_data_dir(new)
         os.chdir(new)
         self.data_dir_var.set(str(new))
+        self._refresh_trial_file()
         self._append_log(
             f"工作資料夾已變更為 {new}；原資料夾的檔案不會移動，"
             "執行紀錄檔 main.log 會在下次啟動時寫到新資料夾。"
