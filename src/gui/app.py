@@ -13,14 +13,17 @@ from typing import Callable
 
 import shioaji as sj
 
-from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
+from src.constants import DEFAULT_API_KEY_NAME
 from src.gui.appearance import Appearance
+from src.gui.error_dialog import ErrorDialog
 from src.gui.help_tab import HELP_TAB, HelpTab
 from src.gui.history_tab import HistoryPanel, HistoryTab
 from src.gui.home_tab import HomeTab
+from src.gui.notify import notify_finished
 from src.gui.order_review import OrderReview
 from src.gui.order_tab import OrderTab
 from src.gui.rule_trial_tab import RuleTrialTab
+from src.gui.setup_wizard import SetupWizard, needs_setup
 from src.gui.suggestion_tab import SuggestionTab
 from src.gui.theme import FONT, MONO
 from src.gui.tooltip import Tooltip, attach_help
@@ -28,9 +31,10 @@ from src.gui.workflow_tab import WorkflowTab
 from src.gui_forms import FORMS, Field
 from src.models import TradeSignal
 from src.paths import (
-    app_dir,
     data_dir,
     data_dir_from_environment,
+    default_api_key_name,
+    default_api_key_path,
     set_data_dir,
 )
 from src.retriever import Retriever
@@ -62,7 +66,8 @@ class _QueueLogHandler(logging.Handler):
 
 
 class StockAnalyzerGUI(
-    HomeTab, WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab, HelpTab, Appearance
+    HomeTab, WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab, HelpTab, Appearance,
+    SetupWizard,
 ):
     """Desktop interface that runs application workflows off the UI thread."""
 
@@ -109,9 +114,11 @@ class StockAnalyzerGUI(
         self.order_recommendations: list[OrderRecommendation] = []
         self.order_accounts: dict[str, sj.Account] = {}
         self.order_review: OrderReview | None = None
-        self.order_api_key_var = tk.StringVar(value=str(app_dir() / API_KEY_FILENAME))
+        self.order_api_key_var = tk.StringVar(value=str(default_api_key_path()))
         self.data_dir_var = tk.StringVar(value=str(data_dir()))
-        self.order_api_key_name_var = tk.StringVar(value=DEFAULT_API_KEY_NAME)
+        self.order_api_key_name_var = tk.StringVar(
+            value=default_api_key_name() or DEFAULT_API_KEY_NAME
+        )
         self.order_report_var = self.analysis_file_var
         self.order_simulation_var = tk.BooleanVar(value=True)
         self.order_ca_path_var = tk.StringVar()
@@ -153,6 +160,9 @@ class StockAnalyzerGUI(
         picker.pack(side=tk.RIGHT)
         self._add_analysis_picker(picker)
         self._add_theme_picker(picker)
+        ttk.Button(
+            picker, text="設定…", command=self._open_setup, style="Link.TButton"
+        ).pack(side=tk.LEFT, padx=(10, 0))
         self._add_us_market_banner(container)
 
         # The log sits under a draggable divider while it is shown; the tabs
@@ -204,6 +214,16 @@ class StockAnalyzerGUI(
         for index, title in enumerate(title for title in TAB_ORDER if title in tabs):
             self.notebook.insert(index, tabs[title])
 
+    def _notify_finished(self) -> None:
+        if isinstance(self.root, tk.Tk):
+            notify_finished(self.root)
+
+    def _show_error(self, title: str, message: str) -> None:
+        if not isinstance(self.root, tk.Tk):  # a test's stand-in window
+            super()._show_error(title, message)
+            return
+        ErrorDialog(self.root, title, message, self._show_log)
+
     def _toggle_log(self) -> None:
         self._show_log(not self.log_visible)
 
@@ -250,9 +270,12 @@ class StockAnalyzerGUI(
             mustexist=True,
             parent=self.root,
         )
-        if not chosen:
-            return
-        old, new = Path(self.data_dir_var.get()), Path(chosen)
+        if chosen:
+            self._switch_data_dir(Path(chosen))
+
+    def _switch_data_dir(self, new: Path) -> None:
+        """Make ``new`` the working folder now and for later runs."""
+        old = Path(self.data_dir_var.get())
         if old.resolve() == new.resolve():
             return
         old_cache = old / Retriever.CLOSE_CACHE_FILENAME
@@ -357,4 +380,7 @@ def launch_gui(
     handlers: dict[str, Callable[..., object]],
     app_version: str,
 ) -> None:
-    StockAnalyzerGUI(handlers, app_version).run()
+    gui = StockAnalyzerGUI(handlers, app_version)
+    if needs_setup():
+        gui.root.after(300, gui._open_setup)
+    gui.run()

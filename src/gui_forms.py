@@ -11,7 +11,6 @@ import pandas as pd
 
 from src.clock import taipei_today
 from src.constants import (
-    API_KEY_FILENAME,
     DEFAULT_API_KEY_NAME,
     FILL_PRICE_MODES,
     MAX_SLIPPAGE_PERCENT,
@@ -20,7 +19,7 @@ from src.constants import (
     TARGET_PRICE_STRATEGIES,
 )
 from src.models import AnalysisConfig, TradeSignal
-from src.paths import app_dir
+from src.paths import default_api_key_name, default_api_key_path
 from src.tracker import (
     BottomRebound,
     DrawdownRefill,
@@ -427,15 +426,13 @@ FORMS = (
                 "api_key",
                 "API 憑證 YAML",
                 filetypes=(("YAML 檔案", "*.yaml *.yml"),),
-                default=str(
-                    app_dir() / API_KEY_FILENAME
-                ),
+                default=str(default_api_key_path()),
             ),
             Field(
                 "api_key_name",
                 "憑證區段名稱",
                 "text",
-                default=DEFAULT_API_KEY_NAME,
+                default=default_api_key_name() or DEFAULT_API_KEY_NAME,
             ),
             *BACKTEST_FIELDS,
             *ALLOCATION_FIELDS,

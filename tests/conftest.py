@@ -57,6 +57,7 @@ def _isolate_order_audit_log(
     cache) and settings file."""
     monkeypatch.setenv("STOCK_ANALYZER_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("src.paths.settings_path", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr("src.paths.legacy_settings_path", lambda: tmp_path / "legacy_settings.json")
     return tmp_path / "order_audit.jsonl"
 
 

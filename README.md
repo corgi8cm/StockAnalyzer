@@ -47,6 +47,10 @@
 
 本程式透過桌面 GUI 操作。直接執行主程式會開啟 GUI，版本資訊顯示於視窗標題區。
 
+**設定**：所有設定（工作資料夾、API 憑證位置、外觀、記住的股票清單與視窗位置）存在 `%APPDATA%\StockAnalyzer\settings.json`，舊版放在程式資料夾的 `settings.json` 會在第一次啟動時自動複製過去。第一次開啟時會出現設定精靈，依序選擇工作資料夾、API 憑證 YAML 的位置（只記住路徑，不會複製或上傳金鑰；可先留空）與外觀；之後可從視窗右上角的「設定…」重新開啟。
+
+**錯誤與完成通知**：執行失敗時會用白話說明可能原因與處理方式（例如檔案被 Excel 開著、API 憑證錯誤、網路中斷、找不到前一步的檔案），並可「開啟執行紀錄」（`main.log`）或複製錯誤訊息。執行超過 10 秒的工作結束時，如果視窗不在前景，工作列按鈕會閃爍並發出提示音。
+
 **外觀**：使用 Windows 11 風格的 Sun Valley 主題與微軟正黑體，預設跟隨 Windows 的深色／淺色設定，可在視窗右上角「外觀」切換為淺色或深色（記在 `settings.json`）；上漲一律紅色、下跌綠色。視窗大小、位置、是否最大化與最後開啟的分頁會在關閉時記住，下次開啟還原。
 
 **說明與提示**：分頁依每天的操作順序排列（首頁、下載計算與分析、買賣建議、買賣紀錄查詢、下單建議、試算規則，較少用的基本面報表與「說明」在最後）。滑鼠停在欄位名稱、策略或表格標題上約半秒會顯示白話說明（游標變成問號的欄位都有）；「說明」頁整理每天的操作步驟、三個步驟在做什麼、內建策略、回測與勝率怎麼算、買賣建議與資金配置的條件，以及試算規則怎麼看。
@@ -69,7 +73,7 @@ MACD 的快線、慢線與訊號線 EMA 週期，以及 MACD 計算回溯天數�
 python main.py
 ```
 
-**工作資料夾**：下載的資料、計算與分析報表、HTML 圖表、`main.log`、收盤價快取 `.stock_close_cache.sqlite3` 與下單稽核紀錄 `order_audit.jsonl` 都存放在工作資料夾，預設為程式所在資料夾。視窗上方「工作資料夾」右側的「變更…」可改成其他資料夾（例如不在 OneDrive 同步範圍內的本機資料夾），設定會存到程式資料夾的 `settings.json`，下次啟動沿用；變更時可選擇把收盤價快取複製過去，避免重新下載約一年的資料，原資料夾的其他檔案不會移動。也可以用環境變數 `STOCK_ANALYZER_DATA_DIR` 指定，優先於 `settings.json`。
+**工作資料夾**：下載的資料、計算與分析報表、HTML 圖表、`main.log`、收盤價快取 `.stock_close_cache.sqlite3` 與下單稽核紀錄 `order_audit.jsonl` 都存放在工作資料夾，預設為程式所在資料夾。視窗上方「工作資料夾」右側的「變更…」可改成其他資料夾（例如不在 OneDrive 同步範圍內的本機資料夾），設定會存到 `%APPDATA%\StockAnalyzer\settings.json`，下次啟動沿用；變更時可選擇把收盤價快取複製過去，避免重新下載約一年的資料，原資料夾的其他檔案不會移動。也可以用環境變數 `STOCK_ANALYZER_DATA_DIR` 指定，優先於 `settings.json`。
 
 三個按鈕會在工作資料夾的 `output` 資料夾分別產生 `{日期}_stock_data.xlsx`、`{日期}_calculate_report.xlsx` 和 `{日期}_analyze_result.xlsx`；分析另會產生 HTML 分析報告 `{日期}_analysis_report.html`。計算需先完成下載，分析需先完成下載及計算。「K 線回溯天數」預設為 650 個工作日（約兩年半的交易資料），「技術指標回溯天數」預設為 540 日（約兩年；較長的歷史讓每檔股票累積更多筆交易，勝率較可信，也不會只涵蓋單一段多頭或空頭行情）。頁面上方的設定依使用的步驟分成「共用設定」（資料日期）、「下載設定」（股票清單、K 線回溯天數、API 憑證）、「計算設定」（技術指標回溯天數、RSI 與移動平均週期）與「分析設定」（VIP 清單、成交價、滑價）。「分析設定」可選擇交易績效的成交價（隔日開盤價或訊號當日收盤價）與每邊滑價百分比，只影響績效、勝率與買賣建議，不影響買賣訊號本身。
 
@@ -194,7 +198,7 @@ python -m PyInstaller StockAnalyzer.spec --noconfirm
 ```
 完成後在 `dist\StockAnalyzer\` 資料夾（約 130 MB），執行其中的 `StockAnalyzer.exe`。要給別台電腦用，把整個 `dist\StockAnalyzer` 資料夾壓縮後複製過去，不能只複製 exe（程式需要旁邊的 `_internal` 資料夾）。打包成資料夾而不是單一 exe，是為了啟動較快、Shioaji 的原生程式庫也比較穩定。
 
-- 執行檔的程式資料夾就是 exe 所在的資料夾：`api_key.yaml`、`settings.json` 放在 exe 旁邊；工作資料夾預設也是這裡（`rules.yaml`、`output` 等），可用視窗上方的「變更…」改到原本的工作資料夾。
+- 執行檔的程式資料夾就是 exe 所在的資料夾，`api_key.yaml` 預設在 exe 旁邊（也可在「設定…」指定其他位置）；`settings.json` 存在 `%APPDATA%\StockAnalyzer`，重新安裝或更新不會遺失。
 - 沒有主控台視窗，訊息請看工作資料夾的 `main.log`。
 - 執行檔未經數位簽章，第一次執行時 Windows SmartScreen 可能顯示警告，按「其他資訊」→「仍要執行」即可。
 - `build\` 與 `dist\` 是打包產物，不會提交到版本控制。
@@ -279,6 +283,9 @@ StockAnalyzer/
     │   ├── theme.py        # 淺色／深色主題、字型與色彩
     │   ├── appearance.py   # 外觀切換、圖示與視窗位置記憶
     │   ├── assets/         # 程式圖示（app.ico、app.png）
+    │   ├── setup_wizard.py # 第一次使用的設定精靈
+    │   ├── error_dialog.py # 白話錯誤說明視窗
+    │   ├── notify.py       # 長時間工作完成時的工作列提示
     │   ├── workflow_tab.py # 下載／計算／分析與基本面表單
     │   ├── history_tab.py  # 買賣紀錄查詢
     │   ├── suggestion_tab.py # 買賣建議
@@ -287,7 +294,7 @@ StockAnalyzer/
     │   └── order_review.py # 委託批次審核視窗與送出
     ├── gui_forms.py        # GUI 表單欄位定義與輸入驗證
     ├── models.py           # 設定與資料模型
-    ├── paths.py            # 程式資料夾、工作資料夾與 settings.json
+    ├── paths.py            # 程式資料夾、工作資料夾與 %APPDATA% 的 settings.json
     ├── parser.py           # RSI、MA、BIAS、MACD、量能、漲勢與目標價（向量化計算）
     ├── report_generator.py # Excel 報表建構
     ├── retriever.py        # 日 K 下載與價格快取

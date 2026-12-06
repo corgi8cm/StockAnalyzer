@@ -1,7 +1,10 @@
-"""Where Stock Analyzer keeps its own files and the user's working files.
+r"""Where Stock Analyzer keeps its own files and the user's working files.
 
-* :func:`app_dir` - the program folder: ``settings.json`` and the default
-  API key file. For a frozen executable this is the executable's folder.
+* :func:`app_dir` - the program folder and the default API key file. For a
+  frozen executable this is the executable's folder.
+* :func:`settings_dir` - ``%APPDATA%\StockAnalyzer``, where ``settings.json``
+  lives, so reinstalling the program keeps it. Settings an older version kept
+  in the program folder are copied there the first time.
 * :func:`resource_path` - read-only files shipped with the program, such as
   ``logging_config.json``.
 * :func:`data_dir` - the working folder for logs, the close-price cache and
@@ -20,9 +23,14 @@ import re
 import sys
 from pathlib import Path
 
+from src.constants import API_KEY_FILENAME
+
 logger = logging.getLogger(__name__)
 
 DATA_DIR_ENV = "STOCK_ANALYZER_DATA_DIR"
+SETTINGS_DIRNAME = "StockAnalyzer"
+API_KEY_SETTING, API_KEY_NAME_SETTING = "api_key", "api_key_name"
+SETUP_DONE_SETTING = "setup_done"
 SETTINGS_FILENAME = "settings.json"
 OUTPUT_DIRNAME = "output"
 # Dated files that versions before the output folder wrote next to the cache.
@@ -46,13 +54,44 @@ def resource_path(name: str) -> Path:
     return (Path(bundle) if bundle else app_dir()) / name
 
 
+def settings_dir() -> Path:
+    """The per-user folder for settings (see the module docstring)."""
+    appdata = os.environ.get("APPDATA")
+    base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+    return base / SETTINGS_DIRNAME
+
+
 def settings_path() -> Path:
+    return settings_dir() / SETTINGS_FILENAME
+
+
+def legacy_settings_path() -> Path:
+    """Where versions before 4.23 kept the settings."""
     return app_dir() / SETTINGS_FILENAME
+
+
+def settings_exist() -> bool:
+    """Whether settings were ever saved (here or by an older version)."""
+    return settings_path().is_file() or legacy_settings_path().is_file()
+
+
+def _migrate_legacy_settings(path: Path) -> None:
+    legacy = legacy_settings_path()
+    if path.exists() or not legacy.is_file():
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(legacy.read_bytes())
+    except OSError as exc:
+        logger.warning("無法搬移舊設定檔 %s：%s", legacy, exc)
+        return
+    logger.info("已將設定檔從 %s 搬到 %s", legacy, path)
 
 
 def load_settings() -> dict[str, object]:
     """The saved settings; empty when the file is missing or unreadable."""
     path = settings_path()
+    _migrate_legacy_settings(path)
     try:
         settings = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -64,9 +103,37 @@ def load_settings() -> dict[str, object]:
 
 
 def save_settings(settings: dict[str, object]) -> None:
-    settings_path().write_text(
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
         json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+
+
+def update_settings(**values: object) -> None:
+    """Save ``values`` over the saved settings; a read-only folder is logged."""
+    settings = load_settings()
+    if all(settings.get(key) == value for key, value in values.items()):
+        return
+    settings.update(values)
+    try:
+        save_settings(settings)
+    except OSError as exc:
+        logger.warning("無法儲存設定：%s", exc)
+
+
+def default_api_key_path() -> Path:
+    """The API key file chosen in the setup, or ``api_key.yaml`` in the
+    program folder."""
+    saved = load_settings().get(API_KEY_SETTING)
+    if isinstance(saved, str) and saved:
+        return Path(saved)
+    return app_dir() / API_KEY_FILENAME
+
+
+def default_api_key_name() -> str | None:
+    saved = load_settings().get(API_KEY_NAME_SETTING)
+    return saved if isinstance(saved, str) and saved else None
 
 
 def data_dir_from_environment() -> bool:
