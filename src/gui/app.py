@@ -17,11 +17,17 @@ from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
 from src.gui.history_tab import HistoryPanel, HistoryTab
 from src.gui.order_review import OrderReview
 from src.gui.order_tab import OrderTab
+from src.gui.rule_trial_tab import RuleTrialTab
 from src.gui.suggestion_tab import SuggestionTab
 from src.gui.workflow_tab import WorkflowTab
 from src.gui_forms import FORMS, Field
 from src.models import TradeSignal
-from src.paths import app_dir, data_dir, data_dir_from_environment, set_data_dir
+from src.paths import (
+    app_dir,
+    data_dir,
+    data_dir_from_environment,
+    set_data_dir,
+)
 from src.retriever import Retriever
 from src.trading import OrderRecommendation, OrderSession
 from src.us_market import UsMarketMove, format_move, headline
@@ -38,7 +44,7 @@ class _QueueLogHandler(logging.Handler):
         self.messages.put(("log", self.format(record)))
 
 
-class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
+class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab):
     """Desktop interface that runs application workflows off the UI thread."""
 
     us_market_status_var: tk.StringVar
@@ -69,6 +75,9 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
         self.history_file_var = tk.StringVar()
         self.history_signals: list[TradeSignal] | None = None
         self.suggestion_file_var = tk.StringVar()
+        self.trial_file_var = tk.StringVar()
+        self.trial_file_hint_var = tk.StringVar()
+        self.trial_summary_var = tk.StringVar()
         self.closed_history: HistoryPanel
         self.open_history: HistoryPanel
         self.history_button: ttk.Button
@@ -210,6 +219,7 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
             self._add_form(form)
         self._add_history_tab()
         self._add_suggestion_tab()
+        self._add_rule_trial_tab()
         self._add_order_tab()
 
         log_pane = ttk.Frame(panes)
@@ -293,6 +303,7 @@ class StockAnalyzerGUI(WorkflowTab, HistoryTab, SuggestionTab, OrderTab):
         set_data_dir(new)
         os.chdir(new)
         self.data_dir_var.set(str(new))
+        self._refresh_trial_file()
         self._append_log(
             f"工作資料夾已變更為 {new}；原資料夾的檔案不會移動，"
             "執行紀錄檔 main.log 會在下次啟動時寫到新資料夾。"

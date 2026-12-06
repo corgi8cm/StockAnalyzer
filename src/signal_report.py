@@ -11,7 +11,6 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import pandas as pd
 
-from src.allocation import VOLATILITY_SESSIONS
 from src.analyze_result import (
     _NON_STRATEGY_ROWS,
     TARGET_PRICE_DESCRIPTION,
@@ -58,7 +57,7 @@ if TYPE_CHECKING:
     # src.suggestions imports this module through src.trade_report.
     from src.allocation import AllocationPlan
     from src.suggestion_history import SuggestionTracking
-    from src.suggestions import BuySuggestion, TradeSuggestions
+    from src.suggestions import BuySuggestion, RankDisplay, TradeSuggestions
 
 logger = logging.getLogger(__name__)
 
@@ -449,21 +448,26 @@ def _volatility_text(volatility: float | None) -> str:
     return "—" if volatility is None else f"{volatility:.2f}%"
 
 
-def allocation_html(plan: "AllocationPlan") -> str:
-    """Today's buys with shares and amounts, then the suggestions left over."""
+def allocation_html(plan: "AllocationPlan", rank: "RankDisplay | None" = None) -> str:
+    """Today's buys with shares and amounts, then the suggestions left over,
+    in ``rank`` order (by default the recent volatility)."""
+    from src.suggestions import VOLATILITY_RANK
+
+    rank = rank or VOLATILITY_RANK
     config = plan.config
     rows = "".join(
-        f"<tr><td class=\"num\">{rank}</td>{_stock_link(item.suggestion.code, item.suggestion.name)}"
+        f"<tr><td class=\"num\">{order}</td>{_stock_link(item.suggestion.code, item.suggestion.name)}"
         f'<td class="num">{item.suggestion.close_price:,.2f}</td>'
-        f'<td class="num">{_volatility_text(item.suggestion.volatility)}</td>'
+        f'<td class="num">{rank.value(item.suggestion)}</td>'
         f'<td class="num">{item.shares:,}</td>'
         f'<td class="num">{item.estimated_cost:,.0f}</td></tr>'
-        for rank, item in enumerate(plan.buys, start=1)
+        for order, item in enumerate(plan.buys, start=1)
     )
     day = "" if plan.report_date is None else f"（{plan.report_date.isoformat()}）"
     table = (
         '<div class="scroll"><table class="signals"><thead><tr><th class="num">順序</th>'
-        '<th>代號</th><th>名稱</th><th class="num">收盤價</th><th class="num">波動度</th>'
+        '<th>代號</th><th>名稱</th><th class="num">收盤價</th>'
+        f'<th class="num">{html.escape(rank.column)}</th>'
         '<th class="num">股數</th><th class="num">預估金額</th></tr></thead>'
         f"<tbody>{rows}</tbody></table></div>"
         if plan.buys
@@ -483,8 +487,13 @@ def allocation_html(plan: "AllocationPlan") -> str:
         f"{len(plan.buys)} 檔，約 {plan.total_cost:,.0f} 元</summary>"
         f'<p class="summary">可用資金 {config.cash:,.0f} 元，每筆買進 '
         f"{config.amount_per_buy:,.0f} 元（可買 {config.buy_slots} 筆）。只配置今天出現買入"
-        f"訊號的買入建議，依近 {VOLATILITY_SESSIONS} 日波動度由高到低：回測中波動大的股票"
-        "較快漲到賣出訊號並獲利，資金能較快回收。股數以收盤價加手續費估算，可買零股；"
+        f"訊號的買入建議，依{html.escape(rank.description)}由高到低"
+        + (
+            "（rules.yaml 自訂）。"
+            if rank.custom
+            else "：回測中波動大的股票較快漲到賣出訊號並獲利，資金能較快回收。"
+        )
+        + "股數以收盤價加手續費估算，可買零股；"
         "已持有的股票出現買入訊號視為加碼，同樣佔一筆。這是依規則計算的結果，"
         f"不是投資建議。</p>{table}"
         + "".join(f'<p class="summary">{note}</p>' for note in notes)
@@ -506,6 +515,19 @@ def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
         upside = "" if close is None else f"（{_percent_html((price / close - 1) * 100)}）"
         return f'<td class="num">{price:,.2f}{upside}</td>'
 
+    rank = suggestions.rank
+    filter_note = (
+        ""
+        if suggestions.filter_text is None
+        else f"，並符合 rules.yaml 的篩選條件 <code>{html.escape(suggestions.filter_text)}</code>"
+    )
+    excluded = (
+        '<p class="summary">不符合篩選條件而排除：'
+        + "、".join(f"{html.escape(s.code)} {html.escape(s.name)}" for s in suggestions.filtered_out)
+        + "。</p>"
+        if suggestions.filtered_out
+        else ""
+    )
     buy_rows = "".join(
         f"<tr>{_stock_link(item.code, item.name)}"
         f"<td>{item.signal_date.isoformat()}</td>"
@@ -514,7 +536,7 @@ def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
         f"{target(item.target_price, item.close_price)}"
         f'<td class="num">{item.win_rate:.1f}%（{item.wins}/{item.closed_trades}）</td>'
         f'<td class="num">{_percent_html(item.cumulative_net_return)}</td>'
-        f'<td class="num">{_volatility_text(item.volatility)}</td>'
+        f'<td class="num">{rank.value(item)}</td>'
         f"<td>{html.escape(item.strategies or '—')}</td></tr>"
         for item in suggestions.buys
     )
@@ -532,7 +554,7 @@ def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
         '<div class="scroll"><table class="signals"><thead><tr><th>代號</th><th>名稱</th>'
         '<th>最近買入日</th><th class="num">連續買入</th><th class="num">收盤價</th>'
         '<th class="num">目標價</th><th class="num">已平倉勝率</th>'
-        '<th class="num">累計淨報酬</th><th class="num">波動度</th>'
+        f'<th class="num">累計淨報酬</th><th class="num">{html.escape(rank.column)}</th>'
         "<th>判斷策略</th></tr></thead>"
         f"<tbody>{buy_rows}</tbody></table></div>"
         if suggestions.buys
@@ -550,14 +572,14 @@ def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
     return (
         '<section id="suggestions"><h2>買賣建議</h2>'
         '<p class="summary">點選代號可跳到該股票的圖表。</p>'
-        f"{allocation_html(suggestions.allocation) if suggestions.allocation else ''}"
+        f"{allocation_html(suggestions.allocation, rank) if suggestions.allocation else ''}"
         # Open by default, unlike the per-stock details, but each list can be
         # folded away to reach the charts faster.
         f'<details class="group" open><summary>買入建議（{len(suggestions.buys)} 檔）</summary>'
         f'<p class="summary">最近連續買入、已平倉 ≥ {BUY_MIN_CLOSED_TRADES} 筆'
-        f"且勝率 &gt; {BUY_WIN_RATE_THRESHOLD:.1f}%；依最近買入日由近到遠，同一天再依"
-        f"近 {VOLATILITY_SESSIONS} 日波動度由高到低排序，也就是建議的買進順序。</p>"
-        f"{buys}</details>"
+        f"且勝率 &gt; {BUY_WIN_RATE_THRESHOLD:.1f}%{filter_note}；依最近買入日由近到遠，同一天再依"
+        f"{html.escape(rank.description)}由高到低排序，也就是建議的買進順序。</p>"
+        f"{excluded}{buys}</details>"
         f'<details class="group" open><summary>賣出建議（{len(suggestions.sells)} 檔）</summary>'
         f'<p class="summary">最近連續賣出且毛報酬 &gt; '
         f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。</p>{sells}</details></section>"
@@ -787,7 +809,14 @@ def _fill_method_html(backtest: BacktestConfig) -> str:
         if backtest.slippage_percent
         else "<li>未計滑價。</li>"
     )
-    return f"{fills}<li>持倉中的部位以最新收盤價計算未實現報酬。</li>{slippage}"
+    exit_note = (
+        f"<li><strong>出場條件 <code>{html.escape(backtest.exit_rule)}</code></strong>"
+        "（rules.yaml 的 exit）：持有部位時，每個交易日收盤（買入訊號當天除外）檢查這個條件，"
+        "成立才全數賣出，成交方式與 SELL 相同；不成立時 SELL 訊號也不賣。</li>"
+        if backtest.exit_rule
+        else ""
+    )
+    return f"{fills}{exit_note}<li>持倉中的部位以最新收盤價計算未實現報酬。</li>{slippage}"
 
 
 def summarize_analyze_report(

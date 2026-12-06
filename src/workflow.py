@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -17,6 +17,7 @@ from src.analysis import (
     AnalysisFrames,
     ReportContext,
     align_market_data_to_analysis_dates,
+    reserved_strategy_names,
     run_analyze,
     validate_analysis_config,
 )
@@ -44,7 +45,7 @@ from src.constants import (
     STOCK_DATA_FILENAME_SUFFIX,
     TARGET_PRICE_STRATEGIES,
 )
-from src.data_processor import DateCalculator, normalize_stock_code
+from src.data_processor import DateCalculator, in_date_order, normalize_stock_code
 from src.models import AnalysisConfig, FilteringConfig
 from src.parser import (
     BiasAnalyzer,
@@ -57,13 +58,23 @@ from src.parser import (
     describe_target_price,
     target_price_settings,
 )
-from src.paths import dated_output
+from src.paths import data_dir, dated_output
 from src.report_generator import (
     CalculationReportBuilder,
     FundamentalsReportBuilder,
     StockDataReportBuilder,
 )
 from src.retriever import Retriever, default_price_cache_path
+from src.rule_trial import TrialResult, TrialRules, run_rule_trial
+from src.rules import (
+    RULES_FILENAME,
+    RuleError,
+    buy_rule_sheets,
+    buy_rule_values,
+    load_rules,
+    read_market_data,
+    rule_vote_frames,
+)
 from src.sector_flow import load_sector_flows, update_stock_industries
 from src.signal_report import (
     summarize_analyze_signals,
@@ -564,11 +575,12 @@ def _analyze(
     # Earlier days' suggestions only; this run's are recorded below.
     suggestion_tracking = load_suggestion_tracking(price_cache, report_date)
 
+    custom_rules = _custom_rules(stock_data, analysis_dates)
     suggestions = run_analyze(
         date,
         AnalysisFrames(long_rsi=long_rsi, bias=short_bias, close=close_prices, **optional_data),
         vip_data,
-        config=config,
+        config=dataclasses.replace(config, backtest_exit_rule=custom_rules.exit_rule),
         enabled_trackers=enabled_trackers,
         context=ReportContext(
             us_market_moves=us_market_moves,
@@ -577,8 +589,66 @@ def _analyze(
             sector_flows=sector_flows,
             suggestion_tracking=suggestion_tracking,
         ),
+        rule_votes=custom_rules.votes,
+        extra_sheets=custom_rules.sheets,
     )
     record_suggestions(price_cache, report_date, suggestions)
+
+
+@dataclasses.dataclass(frozen=True)
+class _CustomRules:
+    """The working folder's rules.yaml applied to the stock data."""
+
+    votes: dict[str, pd.DataFrame] = dataclasses.field(default_factory=dict)
+    sheets: dict[str, pd.DataFrame] = dataclasses.field(default_factory=dict)
+    exit_rule: str = ""
+
+
+def _custom_rules(stock_data: str, analysis_dates: Sequence[object]) -> _CustomRules:
+    """Votes of the custom strategies, the values of the buy-suggestion
+    rules and the exit rule in the working folder's rules.yaml; a part that
+    cannot be used is logged and left out."""
+    path = data_dir() / RULES_FILENAME
+    try:
+        rule_set = load_rules(path, reserved_strategy_names())
+    except RuleError as exc:
+        logger.error("自訂規則未使用：%s", exc)
+        return _CustomRules()
+    errors = list(rule_set.errors)
+    votes: dict[str, pd.DataFrame] = {}
+    sheets: dict[str, pd.DataFrame] = {}
+    if rule_set.strategies or rule_set.buy_suggestions:
+        data = read_market_data(stock_data)
+        if rule_set.strategies:
+            try:
+                votes, missing = rule_vote_frames(rule_set.strategies, data, analysis_dates)
+                errors += missing
+            except RuleError as exc:
+                errors.append(str(exc))
+        if rule_set.buy_suggestions and analysis_dates:
+            latest = in_date_order(analysis_dates)[-1]
+            try:
+                sheets = buy_rule_sheets(
+                    rule_set.buy_suggestions,
+                    buy_rule_values(rule_set.buy_suggestions, data, latest),
+                )
+            except RuleError as exc:
+                errors.append(str(exc))
+    for error in errors:
+        logger.error("自訂規則未使用：%s", error)
+    exit_rule = rule_set.exit_rule.text if rule_set.exit_rule else ""
+    if exit_rule:
+        logger.info("回測出場條件：%s", exit_rule)
+    if votes:
+        logger.info("自訂策略：%s", "、".join(votes))
+    if sheets and rule_set.buy_suggestions:
+        rules = rule_set.buy_suggestions
+        logger.info(
+            "買入建議自訂規則：篩選=%s；排序=%s",
+            rules.filter.text if rules.filter else "無",
+            rules.rank.text if rules.rank else "無（依波動度）",
+        )
+    return _CustomRules(votes, sheets, exit_rule)
 
 
 def us_market(taiwan_date: str | None = None) -> list[UsMarketMove]:
@@ -671,6 +741,11 @@ def logout_order_session(session: OrderSession) -> None:
     session.logout()
 
 
+def try_rule(analyze_file: str, buy: str = "", sell: str = "", exit_rule: str = "") -> TrialResult:
+    """Try formulas on an analysis result (see :func:`run_rule_trial`)."""
+    return run_rule_trial(analyze_file, TrialRules(buy, sell, exit_rule), progress=logger.info)
+
+
 def build_handlers() -> dict[str, Callable[..., object]]:
     """Return the GUI action handlers keyed by action name."""
     return {
@@ -681,6 +756,7 @@ def build_handlers() -> dict[str, Callable[..., object]]:
         "analyze": analyze,
         "trade_history": load_trade_history,
         "trade_suggestions": build_trade_suggestions,
+        "rule_trial": try_rule,
         "order_setup": prepare_orders,
         "place_order": place_order,
         "logout_order_session": logout_order_session,

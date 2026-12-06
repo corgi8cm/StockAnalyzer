@@ -1,5 +1,6 @@
 import datetime
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -9,6 +10,7 @@ from src import allocation, daily_report, signal_report, suggestions
 from src.allocation import AllocationPlan, plan_allocation, recent_volatility
 from src.backtest import BROKER_FEE_RATE
 from src.models import AllocationConfig, AnalysisConfig
+from src.rules import NUM, BuyRuleResults, BuySuggestionRules, buy_rule_sheets, compile_formula
 from src.suggestions import BuySuggestion, TradeSuggestions
 
 D = datetime.date
@@ -191,3 +193,75 @@ def test_report_email_starts_with_todays_allocation() -> None:
         "  合計約 24,935 元",
         "  資金不足、依序候補：4444 Stock4444",
     ]
+
+
+# --- Custom buy-suggestion rules ----------------------------------------------------
+
+
+def _rules(filter_text: str | None = "close > 1", rank_text: str | None = "ret") -> BuyRuleResults:
+    return BuyRuleResults(
+        "動能", filter_text, rank_text, {"1111": True, "4444": False}, {"1111": 2.5, "5555": 0.01234}
+    )
+
+
+def test_apply_buy_rules_filters_and_sets_rank_values() -> None:
+    buys = [_buy("1111", 10.0, 1.0), _buy("4444", 10.0, 2.0), _buy("5555", 10.0, 3.0)]
+
+    kept, dropped = suggestions.apply_buy_rules(buys, _rules())
+    unfiltered, none_dropped = suggestions.apply_buy_rules(buys, _rules(filter_text=None))
+
+    assert [(s.code, s.rank_value) for s in kept] == [("1111", 2.5)]
+    assert [s.code for s in dropped] == ["4444", "5555"]  # 5555 has no filter value
+    assert [s.rank_value for s in unfiltered] == [2.5, None, 0.01234] and none_dropped == []
+    ranked = suggestions.rank_buys(unfiltered, custom_rank=True)
+    assert [s.code for s in ranked] == ["1111", "5555", "4444"]
+
+
+def test_build_trade_suggestions_applies_the_saved_rules(tmp_path: Path) -> None:
+    dates = [d.strftime("%Y%m%d") for d in pd.bdate_range("2026-10-01", periods=25)]
+    rows = []
+    for code, step in (("1101", 2), ("2330", 8), ("2454", 4)):
+        rows.append([code, f"Stock{code}", "Evaluation", *(["buy", "sell"] * 12 + ["buy"])])
+        rows.append([None, None, "Close", *(100.0 + (day % 2) * step for day in range(25))])
+    values = pd.DataFrame(
+        {"code": [1101, 2330, 2454], "name": ["a", "b", "c"], "filter": [True, True, False],
+         "rank": [9.0, 1.0, 5.0]}
+    )
+    buy_rules = BuySuggestionRules(
+        compile_formula("close > 1", "f"), compile_formula("ret", "r", NUM), "動能"
+    )
+    workbook = tmp_path / "analyze_result.xlsx"
+    with pd.ExcelWriter(workbook) as writer:
+        pd.DataFrame(rows, columns=["Code", "Name", "Description", *dates]).to_excel(
+            writer, sheet_name="Analyze Result", index=False
+        )
+        for name, sheet in buy_rule_sheets(buy_rules, values).items():
+            sheet.to_excel(writer, sheet_name=name, index=False)
+
+    result = suggestions.build_trade_suggestions(workbook)
+
+    assert [buy.code for buy in result.buys] == ["1101", "2330"]  # by rank, not volatility
+    assert [s.code for s in result.filtered_out] == ["2454"]
+    assert result.rank.column == "動能" and result.rank.description == "動能（ret）"
+    assert result.filter_text == "close > 1"
+    assert result.allocation is not None
+    assert [item.suggestion.code for item in result.allocation.buys] == ["1101", "2330"]
+
+
+def test_reports_show_the_custom_rank_and_filter() -> None:
+    buy = replace(_buy("1111", 100.0, 4.25), rank_value=2.5)
+    plan = plan_allocation([buy], TODAY, AllocationConfig(30_000, 25_000))
+    result = TradeSuggestions([buy], [], plan, _rules(), [_buy("4444", 10.0, 1.0)])
+
+    section = signal_report.suggestion_overview_html(result)
+    lines = daily_report._suggestion_lines(result)
+
+    assert '<th class="num">動能</th>' in section and '<td class="num">2.50</td>' in section
+    assert "依動能（ret）由高到低（rules.yaml 自訂）" in section
+    assert "篩選條件 <code>close &gt; 1</code>" in section
+    assert "不符合篩選條件而排除：4444 Stock4444。" in section
+    assert "依動能（ret）由高到低，可買零股" in lines[0]
+    assert any("且符合 close > 1；同一天依動能（ret）由高到低" in line for line in lines)
+    assert "  不符合篩選條件而排除：4444 Stock4444" in lines
+    assert result.rank.value(replace(buy, rank_value=0.01234)) == "0.01234"
+    assert result.rank.value(replace(buy, rank_value=None)) == "—"

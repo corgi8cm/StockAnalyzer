@@ -59,6 +59,8 @@ from src.suggestions import (
     BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
     SELL_GROSS_RETURN_THRESHOLD,
+    VOLATILITY_RANK,
+    RankDisplay,
     TradeSuggestions,
     build_trade_suggestions,
 )
@@ -280,11 +282,12 @@ def _target_text(
     )
 
 
-def _allocation_lines(plan: AllocationPlan) -> list[str]:
+def _allocation_lines(plan: AllocationPlan, rank: RankDisplay = VOLATILITY_RANK) -> list[str]:
     config = plan.config
+    order = "波動度" if not rank.custom else rank.description
     lines = [
         f"今日資金配置（可用資金 {config.cash:,.0f} 元、每筆 {config.amount_per_buy:,.0f} 元；"
-        "今天出現買入訊號的買入建議依波動度由高到低，可買零股）"
+        f"今天出現買入訊號的買入建議依{order}由高到低，可買零股）"
     ]
     lines += [
         f"  {rank}. {item.suggestion.code} {item.suggestion.name}｜{item.shares:,} 股"
@@ -302,11 +305,18 @@ def _allocation_lines(plan: AllocationPlan) -> list[str]:
 
 
 def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
-    lines = _allocation_lines(suggestions.allocation) if suggestions.allocation else []
+    rank = suggestions.rank
+    lines = (
+        _allocation_lines(suggestions.allocation, rank) if suggestions.allocation else []
+    )
+    order = "波動度" if not rank.custom else rank.description
+    condition = (
+        "" if suggestions.filter_text is None else f"且符合 {suggestions.filter_text}"
+    )
     lines += [
         f"買入建議（{len(suggestions.buys)} 檔；最近連續買入、已平倉 ≥ "
-        f"{BUY_MIN_CLOSED_TRADES} 筆且勝率 > {BUY_WIN_RATE_THRESHOLD:.1f}%；"
-        "同一天依波動度由高到低）"
+        f"{BUY_MIN_CLOSED_TRADES} 筆且勝率 > {BUY_WIN_RATE_THRESHOLD:.1f}%{condition}；"
+        f"同一天依{order}由高到低）"
     ]
     lines += [
         f"  {s.code} {s.name}｜最近買入 {s.signal_date}（連續 {s.buy_count} 次）"
@@ -315,6 +325,11 @@ def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
         f"｜累計淨報酬 {s.cumulative_net_return:+.2f}%"
         for s in suggestions.buys[:MAX_LISTED_SUGGESTIONS]
     ] or ["  （無）"]
+    if suggestions.filtered_out:
+        lines.append(
+            "  不符合篩選條件而排除："
+            + "、".join(f"{s.code} {s.name}" for s in suggestions.filtered_out)
+        )
     lines.append(
         f"賣出建議（{len(suggestions.sells)} 檔；最近連續賣出且毛報酬 > "
         f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%）"

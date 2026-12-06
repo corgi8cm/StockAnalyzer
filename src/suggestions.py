@@ -14,21 +14,27 @@ last BUY's of the run before the SELL; both are ``None`` without target prices.
 
 Buys are ranked newest signal first and, on the same date, by recent
 volatility, highest first: the order to buy in (see ``src.allocation``).
+The ``buy_suggestions`` rules of ``rules.yaml`` (see ``src.rules``), saved
+with the analysis, can drop buys (``filter``) and replace the volatility with
+their own value (``rank``).
 """
 
 from __future__ import annotations
 
 import datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from src.allocation import (
+    VOLATILITY_SESSIONS,
     AllocationPlan,
     plan_allocation,
     read_allocation_config,
     volatility_rank_key,
 )
+from src.data_processor import normalize_stock_code
 from src.models import AllocationConfig
+from src.rules import BuyRuleResults, read_buy_rule_results
 from src.trade_report import StockAnalysis, load_stock_analyses
 
 BUY_WIN_RATE_THRESHOLD = 60.0
@@ -53,6 +59,8 @@ class BuySuggestion:
     strategies: str
     target_price: float | None = None
     volatility: float | None = None
+    # The custom rank (``buy_suggestions.rank`` in rules.yaml), when set.
+    rank_value: float | None = None
 
     @property
     def target_upside_percent(self) -> float | None:
@@ -78,10 +86,46 @@ class SellSuggestion:
 
 
 @dataclass(frozen=True)
+class RankDisplay:
+    """How reports name and show the value buys are ranked by."""
+
+    column: str
+    description: str
+    custom: bool
+
+    def value(self, buy: BuySuggestion) -> str:
+        if not self.custom:
+            return "—" if buy.volatility is None else f"{buy.volatility:.2f}%"
+        if buy.rank_value is None:
+            return "—"
+        value = buy.rank_value
+        return f"{value:,.2f}" if abs(value) >= 1 else f"{value:.4g}"
+
+
+VOLATILITY_RANK = RankDisplay("波動度", f"近 {VOLATILITY_SESSIONS} 日波動度", custom=False)
+
+
+@dataclass(frozen=True)
 class TradeSuggestions:
     buys: list[BuySuggestion]
     sells: list[SellSuggestion]
     allocation: AllocationPlan | None = None
+    # The custom buy-suggestion rules and the buys their filter dropped.
+    buy_rules: BuyRuleResults | None = None
+    filtered_out: list[BuySuggestion] = field(default_factory=list)
+
+    @property
+    def rank(self) -> RankDisplay:
+        """The value buys on the same date are ranked by."""
+        rules = self.buy_rules
+        if rules is None or rules.rank_text is None:
+            return VOLATILITY_RANK
+        return RankDisplay(rules.label, f"{rules.label}（{rules.rank_text}）", custom=True)
+
+    @property
+    def filter_text(self) -> str | None:
+        """The custom filter the buys passed, if any."""
+        return None if self.buy_rules is None else self.buy_rules.filter_text
 
 
 def buy_suggestion(
@@ -114,13 +158,33 @@ def buy_suggestion(
     )
 
 
-def rank_buys(buys: list[BuySuggestion]) -> list[BuySuggestion]:
-    """Newest signal first; on the same date, the most volatile first."""
+def rank_buys(buys: list[BuySuggestion], custom_rank: bool = False) -> list[BuySuggestion]:
+    """Newest signal first; on the same date, the most volatile first, or the
+    highest ``rank_value`` first with ``custom_rank`` (unknown values last)."""
     return sorted(
         buys,
-        key=lambda s: (s.signal_date, volatility_rank_key(s.volatility)),
+        key=lambda s: (
+            s.signal_date,
+            volatility_rank_key(s.rank_value if custom_rank else s.volatility),
+        ),
         reverse=True,
     )
+
+
+def apply_buy_rules(
+    buys: list[BuySuggestion], rules: BuyRuleResults
+) -> tuple[list[BuySuggestion], list[BuySuggestion]]:
+    """``buys`` that pass ``rules``' filter, with their rank values, and the
+    buys the filter dropped (a stock without a value does not pass)."""
+    kept: list[BuySuggestion] = []
+    dropped: list[BuySuggestion] = []
+    for buy in buys:
+        code = normalize_stock_code(buy.code) or buy.code
+        if rules.filter_text is not None and not rules.passes.get(code, False):
+            dropped.append(buy)
+        else:
+            kept.append(replace(buy, rank_value=rules.ranks.get(code)))
+    return kept, dropped
 
 
 def sell_suggestion(analysis: StockAnalysis) -> SellSuggestion | None:
@@ -161,15 +225,20 @@ def build_trade_suggestions(
     Buys are ranked by :func:`rank_buys`; sells on the same date by gross
     return, highest first."""
     analyses = load_stock_analyses(analyze_data_file)
-    buys = rank_buys([
+    buys = [
         s
         for s in (buy_suggestion(analysis, min_closed_trades) for analysis in analyses)
         if s is not None
-    ])
+    ]
+    buy_rules = read_buy_rule_results(analyze_data_file)
+    filtered_out: list[BuySuggestion] = []
+    if buy_rules is not None:
+        buys, filtered_out = apply_buy_rules(buys, buy_rules)
+    buys = rank_buys(buys, custom_rank=buy_rules is not None and buy_rules.rank_text is not None)
     sells = [s for s in map(sell_suggestion, analyses) if s is not None]
     sells.sort(key=lambda s: (s.sell_date, s.gross_return_percent), reverse=True)
     report_date = max((a.as_of for a in analyses if a.as_of is not None), default=None)
     plan = plan_allocation(
         buys, report_date, allocation or read_allocation_config(analyze_data_file)
     )
-    return TradeSuggestions(buys, sells, plan)
+    return TradeSuggestions(buys, sells, plan, buy_rules, filtered_out)

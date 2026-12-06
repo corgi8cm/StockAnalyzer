@@ -96,6 +96,67 @@ HTML 分析報告（`{日期}_analysis_report.html`，舊版名稱為 `signal_ch
 
 下單頁預設使用 Shioaji 模擬模式。正式模式需提供 CA 憑證檔、憑證密碼及身分證字號；CA 密碼僅在本次登入期間使用，不會寫入設定檔。登入後須選擇證券帳戶，每筆委託均需確認；整股數量以張為單位，盤中零股以股為單位。委託價若超出商品合約當日漲跌停範圍會被拒絕、不會送出。每筆委託嘗試與結果（rejected／requested／submitted／failed）都會附加記錄到工作資料夾的 `order_audit.jsonl`；若無法寫入稽核紀錄，委託不會送出。請在送出前再次核對模式、帳戶、價格及數量。
 
+### 自訂策略（rules.yaml）
+
+在工作資料夾放一個 `rules.yaml`，就能用公式寫自己的買賣策略。每個啟用的策略在分析時和內建策略一起投票（買入票多於賣出票就是買入，反之賣出），分析結果、報告與回測都會多一列以策略名稱為標題的訊號：
+
+```yaml
+strategies:
+  - name: 超跌量增
+    buy: rsi(14) < 30 and volume > ma(volume, 20) * 1.5 and close > open
+    sell: rsi(14) > 70 and close < prev(close)
+  - name: 均線突破
+    buy: cross_above(close, ma(close, 20))
+    enabled: false        # 暫時停用
+```
+
+- `buy`、`sell` 至少寫一個；兩個同一天都成立時那天不投票。名稱不可與內建策略或 Evaluation、Close、Open、Target Price 相同。
+- 價格：`open`、`high`、`low`、`close`、`volume`，`ret` 是當日漲跌幅（%）。
+- 函式：`log(x)`、`sqrt(x)`、`ma(x, n)`、`ema(x, n)`、`stdev(x, n)`、`highest(x, n)`、`lowest(x, n)`（含當日）、`prev(x, n)`（n 個交易日前，省略 n 為前一天）、`rsi(n)`、`bias(n)`（與計算報表的 RSI、乖離率算法相同）、`atr(n)`、`abs(x)`、`max(a, b)`、`min(a, b)`、`cross_above(a, b)`、`cross_below(a, b)`。天數 `n` 必須是正整數。
+- 運算：`+ - * /`、`< <= > >= == !=`、`and`、`or`、`not` 與括號。只接受上面這些名稱，不能執行其他程式碼；所有函式只看當天與之前的資料。
+- 公式以下載的全部歷史計算，所以分析期間第一天的 20 日均線就有值；資料不足或停牌的日子條件視為不成立。
+- 寫錯的策略（拼錯名稱、天數不是整數等）會在執行紀錄顯示原因並略過，其他策略照常分析。
+
+**買入建議的篩選與排序**：同一個檔案加上 `buy_suggestions`，以分析的最後一天計算：
+
+```yaml
+buy_suggestions:
+  filter: close < 300 and ma(volume, 20) > 1000000   # 不符合的股票不列入買入建議與今日資金配置
+  rank: stdev(log(close / prev(close)), 20) * 100     # 同一天由高到低排序（取代波動度）
+  label: 公式波動度                                    # 報告中排序欄的名稱，預設「自訂排序」
+```
+
+- `filter` 與 `rank` 可只寫一個；沒有 `rank` 時仍依近 20 日波動度排序。`rank` 要由低到高就加負號（例如 `-rsi(14)`）。
+- 報告、信件與 GUI 的買入建議會顯示排序值與篩選條件，並列出被篩選排除的股票；篩選只作用在買入建議，賣出建議不受影響。
+- 上面的 `rank` 就是內建的波動度：以 11/6 的資料比對，28 檔買入建議的順序與資金配置完全相同。
+
+**回測出場條件**：預設每個賣出訊號都全數賣出。在 `rules.yaml` 寫 `exit` 就改成持有部位時，每個交易日收盤檢查這個條件，成立才全數賣出（成交方式與賣出訊號相同，買入訊號當天不檢查）：
+
+```yaml
+exit: sell_signal and profit > 0      # 出現賣出訊號且賺錢才賣，賠錢就繼續持有
+# exit: sell_signal or held_days >= 60 or profit < -15
+```
+
+- 可用：`sell_signal`（當天出現賣出訊號）、`profit`（以當天收盤賣出的淨報酬 %，已扣手續費、交易稅與滑價）、`held_days`（持有交易日數）、`buy_count`（買進次數，含加碼）、`entry_price`（平均買進價），以及 `close`、`ret` 和以收盤價計算的函式（例如 `close < ma(close, 20)`）。`profit` 等部位數值不能放進 `ma` 等看歷史的函式。
+- 出場條件會改變回測的交易、勝率與報酬，買入建議用的已平倉勝率也跟著改變；賣出建議仍依訊號判斷。條件存在分析結果的「回測設定」，報告的整體績效會註明。
+- 以 11/6 的資料比對：`exit: sell_signal` 與不寫完全相同（1,323 筆交易）。`sell_signal and profit > 0` 的已平倉勝率 98.8%、平均淨報酬 +13.4%（現行為 86.7%、+11.4%），持倉中 158 筆平均 -17.3%；勝率不是 100% 是因為在訊號當天收盤判斷是否獲利，隔天開盤才成交。
+
+例如內建的 Top Pullback 可以寫成 `sell: rsi(14) >= 70 and bias(5) < prev(bias(5))`：以 11/6 的資料比對，200 檔 540 天的訊號只有分析期間第一天 1 格不同（內建策略那天沒有前一天的乖離率）。
+
+**試算規則**：寫進 `rules.yaml` 之前，可以在 GUI 的「試算規則」頁先試。選擇分析結果（預設為 `output` 裡最新的 `analyze_result.xlsx`，同一個資料夾要有同日期的 `stock_data.xlsx`），在買入、賣出、出場三欄勾選要用的條件後按「試算」，會用分析結果的期間回測這幾個版本：
+
+- 目前的訊號：分析結果原本的訊號與回測設定。
+- 目前的訊號＋出場條件：有勾選出場條件時，同樣的訊號改用它賣出。
+- 加入投票：這條策略和分析結果的策略一起投票，接近寫進 `rules.yaml` 後重跑分析的結果。Drawdown Refill 以合併後的買入價為下一次的基準，多一票會讓它之後的訊號略有不同，試算沒有重算這部分：以 11/8 的資料比對，108,000 格訊號中 53 格不同，已平倉 1,344 筆（重跑 1,345 筆），平均報酬差不到 0.05 個百分點。
+- 只用這條策略：有買入條件時，買入條件成立就買、賣出條件成立就賣。
+
+條件不用自己寫公式：每一欄列出可用的條件，數字（天數、門檻、倍數）可以改，「高於／低於」「向上／向下穿越」等方向用下拉選單選，勾選的條件依「全部成立」或「任一成立」組合。每欄下方會即時顯示組合出的公式，試算滿意後可以直接複製到 `rules.yaml`。
+
+- 買入、賣出：RSI、收盤價與均線、均線交叉、乖離率、成交量放大、收紅／收黑、當日漲跌幅、創近期新高／新低、長下影線、平均真實波幅（相對收盤價）。買入與賣出的預設方向相反（例如 RSI 買入預設低於 30、賣出預設高於 70）。
+- 出場：出現賣出訊號、以當天收盤賣出的淨報酬、持有天數、收盤價與均線、買進次數；都不勾就是每個賣出訊號都賣出。
+
+每個版本列出全期間與前後兩半（依進場日）的買進次數、已平倉筆數與勝率、平均淨報酬、每持有一日的報酬、持倉中部位，以及「全部平均」（含持倉中部位，以最新收盤價計算）。「隨機挑選」把每檔股票的訊號套到隨機另一檔股票的股價上，重複 50 次：交易的時間和次數不變、只換股票，「勝過隨機」是全部平均高於幾成的隨機結果。前後兩半都比較好、也勝過隨機，才比較可能不是剛好配合這段行情。比較時看「全部平均」，不要只看已平倉：例如 `exit: sell_signal and profit > 0` 的已平倉勝率是 98.8%，但虧損的部位只是還沒賣，以 11/8 的資料試算，全部平均 +9.4%，隨機挑選反而是 +9.8%（只勝過 20% 的隨機結果），前半段更全部輸給隨機。第一次試算要讀取 Excel（約 20 秒），同一個檔案之後的試算約 10～20 秒。
+
 ### 開發與測試
 
 安裝開發依賴後，執行 lint、型別檢查與測試；只想跑測試時 `python -m pytest` 不需要額外套件。加上 `--cov` 會檢查覆蓋率門檻（95%，包含 `src/gui/` 的 GUI 程式；部分 GUI 測試需要可用的 Tk 顯示環境，沒有時會自動略過）：
@@ -113,6 +174,21 @@ git config core.hooksPath .githooks
 ```
 
 **發布新版本**：把 `CHANGELOG.md`「未發布」的內容移到新版本標題下（`## X.Y.Z - YYYY-MM-DD`），更新 `main.py` 的 `APP_VERSION` 與 `pyproject.toml` 的 `version`（測試會檢查三者一致），commit 為 `chore: release X.Y.Z`，再於該 commit 建立同名的 annotated tag（`git tag -a X.Y.Z -m "..."`）。
+
+### 打包成執行檔（.exe）
+
+用 PyInstaller（已列在 `requirements-dev.txt`）把 GUI 打包成不需安裝 Python 的 Windows 程式：
+```bash
+pip install -r requirements-dev.txt
+python -m PyInstaller StockAnalyzer.spec --noconfirm
+```
+完成後在 `dist\StockAnalyzer\` 資料夾（約 130 MB），執行其中的 `StockAnalyzer.exe`。要給別台電腦用，把整個 `dist\StockAnalyzer` 資料夾壓縮後複製過去，不能只複製 exe（程式需要旁邊的 `_internal` 資料夾）。打包成資料夾而不是單一 exe，是為了啟動較快、Shioaji 的原生程式庫也比較穩定。
+
+- 執行檔的程式資料夾就是 exe 所在的資料夾：`api_key.yaml`、`settings.json` 放在 exe 旁邊；工作資料夾預設也是這裡（`rules.yaml`、`output` 等），可用視窗上方的「變更…」改到原本的工作資料夾。
+- 沒有主控台視窗，訊息請看工作資料夾的 `main.log`。
+- 執行檔未經數位簽章，第一次執行時 Windows SmartScreen 可能顯示警告，按「其他資訊」→「仍要執行」即可。
+- `build\` 與 `dist\` 是打包產物，不會提交到版本控制。
+- 專案在 OneDrive 資料夾內時，OneDrive 會把 `dist` 裡的檔案換成雲端預留位置，重新打包會出現 `PermissionError: [WinError 5]`。先在 PowerShell 執行 `Remove-Item .\dist -Recurse -Force` 刪掉舊的 `dist` 再打包即可。
 
 ### 每日自動報告（GitHub Actions）
 
@@ -171,7 +247,8 @@ StockAnalyzer/
 ├── logging_config.json     # 日誌設定
 ├── pyproject.toml          # pytest、coverage、ruff、mypy 設定
 ├── requirements.txt        # 執行依賴（鎖定版本）
-├── requirements-dev.txt    # 開發／測試依賴
+├── requirements-dev.txt    # 開發／測試／打包依賴
+├── StockAnalyzer.spec      # PyInstaller 打包設定（.exe）
 ├── tests/                  # 單元與流程回歸測試
 └── src/
     ├── analysis.py         # 逐股策略評估與分析結果報表
@@ -187,6 +264,7 @@ StockAnalyzer/
     │   ├── workflow_tab.py # 下載／計算／分析與基本面表單
     │   ├── history_tab.py  # 買賣紀錄查詢
     │   ├── suggestion_tab.py # 買賣建議
+    │   ├── rule_trial_tab.py # 試算規則
     │   ├── order_tab.py    # 下單登入、建議委託與登出
     │   └── order_review.py # 委託批次審核視窗與送出
     ├── gui_forms.py        # GUI 表單欄位定義與輸入驗證
@@ -195,6 +273,9 @@ StockAnalyzer/
     ├── parser.py           # RSI、MA、BIAS、MACD、量能、漲勢與目標價（向量化計算）
     ├── report_generator.py # Excel 報表建構
     ├── retriever.py        # 日 K 下載與價格快取
+    ├── rule_conditions.py  # 試算規則可勾選的條件與參數
+    ├── rule_trial.py       # 試算規則：前後兩半與隨機挑選比較
+    ├── rules.py            # 自訂策略公式（rules.yaml）
     ├── sector_flow.py      # 產業資金流向（成交比重變化、漲跌幅）與產業分類快取
     ├── sector_flow_html.py # 產業資金流向泡泡圖
     ├── signal_report.py    # 訊號整理與 HTML 分析報告
