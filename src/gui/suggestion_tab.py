@@ -8,6 +8,7 @@ from pathlib import Path
 from tkinter import messagebox, ttk
 
 from src.gui.analysis_picker import AnalysisPicker
+from src.gui.theme import color_tags
 from src.suggestions import (
     BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
@@ -42,7 +43,7 @@ class SuggestionTab(AnalysisPicker):
                 "最後一次買入訊號當日的目標價（依計算步驟選擇的目標價策略）。"
             ),
             wraplength=900,
-            foreground="#334155",
+            style="Body.TLabel",
         ).pack(anchor=tk.W, pady=(0, 14))
 
         file_row = ttk.Frame(tab)
@@ -109,8 +110,8 @@ class SuggestionTab(AnalysisPicker):
             style="History.Treeview",
             height=6,
         )
-        table.tag_configure("positive", foreground="#c62828")
-        table.tag_configure("negative", foreground="#2e7d32")
+        color_tags(table, positive="rise")
+        color_tags(table, negative="fall")
         for column_name, heading, width in columns:
             table.heading(column_name, text=heading)
             table.column(column_name, width=width, minwidth=70, anchor=tk.CENTER, stretch=True)

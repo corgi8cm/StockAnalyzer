@@ -21,6 +21,7 @@ from src.constants import (
     STOCK_DATA_FILENAME_SUFFIX,
 )
 from src.gui.analysis_picker import AnalysisPicker
+from src.gui.theme import FONT, Palette, on_theme_change, palette
 from src.gui.workflow_tab import WorkflowTab
 from src.paths import OUTPUT_DIRNAME, load_settings, save_settings
 from src.suggestions import TradeSuggestions
@@ -129,13 +130,13 @@ def home_summary(suggestions: TradeSuggestions) -> HomeSummary:
     )
 
 
-_CARD_COLORS = {
-    # state: (background, border, title/status text)
-    DONE: ("#eaf3de", "#97c459", "#3b6d11"),
-    STALE: ("#faeeda", "#ef9f27", "#854f0b"),
-    PENDING: ("#ffffff", "#cbd5e1", "#172033"),
-}
-_METRIC_BACKGROUND = "#f1f5f9"
+def card_colors(state: str, colors: Palette) -> tuple[str, str, str]:
+    """A step card's background, border and title/status text."""
+    if state == DONE:
+        return colors.done
+    if state == STALE:
+        return colors.stale
+    return colors.surface, colors.border, colors.text
 
 
 @dataclass
@@ -176,8 +177,8 @@ class HomeTab(WorkflowTab, AnalysisPicker):
 
         header = ttk.Frame(tab)
         header.pack(fill=tk.X)
-        ttk.Label(header, text="今日流程", font=("Segoe UI", 15, "bold")).pack(side=tk.LEFT)
-        ttk.Label(header, text="資料日期", foreground="#475569").pack(side=tk.LEFT, padx=(16, 6))
+        ttk.Label(header, text="今日流程", font=(FONT, 15, "bold")).pack(side=tk.LEFT)
+        ttk.Label(header, text="資料日期", style="Muted.TLabel").pack(side=tk.LEFT, padx=(16, 6))
         date_var = self._home_date_var()
         if date_var is not None:
             ttk.Entry(header, textvariable=date_var, width=12).pack(side=tk.LEFT)
@@ -195,21 +196,21 @@ class HomeTab(WorkflowTab, AnalysisPicker):
             cards.columnconfigure(column, weight=1, uniform="step")
             self.home_cards[step.action] = self._add_step_card(cards, column, step)
         self.home_hint_var = tk.StringVar()
-        ttk.Label(tab, textvariable=self.home_hint_var, foreground="#64748b").pack(
+        ttk.Label(tab, textvariable=self.home_hint_var, style="Muted.TLabel").pack(
             anchor=tk.W, pady=(8, 0)
         )
 
         self.home_summary_title_var = tk.StringVar(value="今日重點")
-        ttk.Label(tab, textvariable=self.home_summary_title_var, font=("Segoe UI", 15, "bold")).pack(
+        ttk.Label(tab, textvariable=self.home_summary_title_var, font=(FONT, 15, "bold")).pack(
             anchor=tk.W, pady=(22, 0)
         )
         metrics = ttk.Frame(tab)
         metrics.pack(fill=tk.X, pady=(10, 0))
         self.home_metrics = {}
         for column, (key, title, color, action) in enumerate((
-            ("buys", "買入建議", "#c62828", "查看清單 →"),
-            ("sells", "賣出建議", "#2e7d32", "查看清單 →"),
-            ("allocation", "今日資金配置", "#172033", ""),
+            ("buys", "買入建議", "rise", "查看清單 →"),
+            ("sells", "賣出建議", "fall", "查看清單 →"),
+            ("allocation", "今日資金配置", "text", ""),
         )):
             metrics.columnconfigure(column, weight=1, uniform="metric")
             self.home_metrics[key] = self._add_metric(metrics, column, title, color, action)
@@ -227,17 +228,16 @@ class HomeTab(WorkflowTab, AnalysisPicker):
             add="+",
         )
         self._refresh_home()
+        on_theme_change(lambda _colors: self._refresh_home_steps())
 
     def _add_step_card(self, parent: ttk.Frame, column: int, step: Step) -> _Card:
         frame = tk.Frame(parent, highlightthickness=1, padx=14, pady=10)
         frame.grid(row=0, column=column, sticky=tk.NSEW, padx=(0 if column == 0 else 10, 0))
-        title = tk.Label(frame, text=step.title, font=("Segoe UI", 13, "bold"), anchor=tk.W)
+        title = tk.Label(frame, text=step.title, font=(FONT, 13, "bold"), anchor=tk.W)
         title.pack(fill=tk.X)
-        status = tk.Label(frame, anchor=tk.W, font=("Segoe UI", 11))
+        status = tk.Label(frame, anchor=tk.W, font=(FONT, 11))
         status.pack(fill=tk.X, pady=(4, 0))
-        description = tk.Label(
-            frame, text=step.description, anchor=tk.W, font=("Segoe UI", 10), fg="#475569"
-        )
+        description = tk.Label(frame, text=step.description, anchor=tk.W, font=(FONT, 10))
         description.pack(fill=tk.X, pady=(2, 6))
         link = _link(frame, "只執行這一步", partial(self._start, step.action))
         link.pack(anchor=tk.W)
@@ -246,21 +246,30 @@ class HomeTab(WorkflowTab, AnalysisPicker):
     def _add_metric(
         self, parent: ttk.Frame, column: int, title: str, color: str, action: str
     ) -> _Metric:
-        frame = tk.Frame(parent, bg=_METRIC_BACKGROUND, padx=14, pady=10)
+        frame = tk.Frame(parent, padx=14, pady=10)
         frame.grid(row=0, column=column, sticky=tk.NSEW, padx=(0 if column == 0 else 10, 0))
-        tk.Label(frame, text=title, bg=_METRIC_BACKGROUND, fg="#475569", anchor=tk.W).pack(fill=tk.X)
+        heading = tk.Label(frame, text=title, anchor=tk.W)
+        heading.pack(fill=tk.X)
         value = tk.StringVar(value="—")
-        tk.Label(
-            frame, textvariable=value, bg=_METRIC_BACKGROUND, fg=color,
-            font=("Segoe UI", 22, "bold"), anchor=tk.W,
-        ).pack(fill=tk.X)
+        number = tk.Label(frame, textvariable=value, font=(FONT, 22, "bold"), anchor=tk.W)
+        number.pack(fill=tk.X)
         note = tk.StringVar()
         if action:
-            _link(frame, action, self._show_suggestions_tab, _METRIC_BACKGROUND).pack(anchor=tk.W)
+            last = _link(frame, action, self._show_suggestions_tab)
+            last.pack(anchor=tk.W)
         else:
-            tk.Label(frame, textvariable=note, bg=_METRIC_BACKGROUND, fg="#475569", anchor=tk.W).pack(
-                fill=tk.X
-            )
+            last = tk.Label(frame, textvariable=note, anchor=tk.W)
+            last.pack(fill=tk.X)
+
+        def recolor(colors: Palette) -> None:
+            for widget in (frame, heading, number, last):
+                widget.configure(bg=colors.surface_alt)
+            heading.configure(fg=colors.muted)
+            number.configure(fg=getattr(colors, color))
+            if not action:
+                last.configure(fg=colors.muted)
+
+        on_theme_change(recolor)
         return _Metric(value, note)
 
     # --- today's steps ------------------------------------------------------
@@ -291,12 +300,15 @@ class HomeTab(WorkflowTab, AnalysisPicker):
         states = self._home_states()
         for step in STEPS:
             state = next((s for s in states or () if s.step == step), StepState(step, PENDING))
-            background, border, text = _CARD_COLORS[state.state]
+            colors = palette()
+            background, border, text = card_colors(state.state, colors)
             card = self.home_cards[step.action]
             card.frame.configure(bg=background, highlightbackground=border, highlightcolor=border)
             for label in card.labels:
                 label.configure(bg=background)
             card.labels[0].configure(fg=text)
+            card.labels[2].configure(fg=colors.muted)
+            card.labels[3].configure(fg=colors.accent)
             card.status.configure(text=state.status if states is not None else "—", fg=text)
         if states is None:
             self.home_hint_var.set("資料日期格式不正確，請輸入 YYYY-MM-DD，例如 2026-12-05。")
@@ -479,13 +491,15 @@ class HomeTab(WorkflowTab, AnalysisPicker):
         _open_path(folder)
 
 
-def _link(
-    parent: tk.Misc, text: str, command: Callable[[], object], background: str = "#ffffff"
-) -> tk.Label:
-    """Blue text that runs ``command`` when clicked."""
-    label = tk.Label(
-        parent, text=text, fg="#0057b8", bg=background, cursor="hand2", font=("Segoe UI", 11)
-    )
+def _link(parent: tk.Misc, text: str, command: Callable[[], object]) -> tk.Label:
+    """Accent-colored text that runs ``command`` when clicked; its parent
+    sets the background."""
+    label = tk.Label(parent, text=text, cursor="hand2", font=(FONT, 11))
+
+    def recolor(colors: Palette) -> None:
+        label.configure(fg=colors.accent)
+
+    on_theme_change(recolor)
     label.bind("<Button-1>", lambda _event: command())
     return label
 

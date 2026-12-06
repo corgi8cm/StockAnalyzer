@@ -7,14 +7,9 @@ from collections.abc import Callable, Iterator
 from tkinter import ttk
 
 from src.gui.help_texts import COLUMN_HELP, help_for
+from src.gui.theme import FONT, palette
 
 DELAY_MS = 450
-_TIP_COLORS = {"background": "#fffbe6", "foreground": "#1f2937", "border": "#d6c98a"}
-
-
-def set_tip_colors(background: str, foreground: str, border: str) -> None:
-    """Colors of tooltips opened from now on (the theme changes them)."""
-    _TIP_COLORS.update(background=background, foreground=foreground, border=border)
 
 
 class Tooltip:
@@ -48,18 +43,19 @@ class Tooltip:
         window = tk.Toplevel(self.widget)
         window.wm_overrideredirect(True)
         window.wm_attributes("-topmost", True)
+        background, foreground, border = palette().tooltip
         tk.Label(
             window,
             text=self.text,
             justify=tk.LEFT,
             wraplength=420,
-            background=_TIP_COLORS["background"],
-            foreground=_TIP_COLORS["foreground"],
+            background=background,
+            foreground=foreground,
             highlightthickness=1,
-            highlightbackground=_TIP_COLORS["border"],
+            highlightbackground=border,
             padx=10,
             pady=7,
-            font=("Microsoft JhengHei UI", 10),
+            font=(FONT, 10),
         ).pack()
         window.update_idletasks()
         # Keep the tip on screen near the right and bottom edges.

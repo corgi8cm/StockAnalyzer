@@ -8,6 +8,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from src.gui.base import GuiBase
+from src.gui.theme import FONT, follow_window
 from src.gui_forms import (
     DEFAULT_ENABLED_TRACKERS,
     TARGET_PRICE_FIELDS,
@@ -60,6 +61,7 @@ class WorkflowTab(GuiBase):
             self.run_buttons.append(button)
 
         content_canvas = tk.Canvas(tab, highlightthickness=0)
+        follow_window(content_canvas)
         scrollbar = ttk.Scrollbar(
             tab, orient=tk.VERTICAL, command=content_canvas.yview
         )
@@ -92,7 +94,7 @@ class WorkflowTab(GuiBase):
             content,
             text=form.description,
             wraplength=850,
-            foreground="#334155",
+            style="Body.TLabel",
         ).pack(anchor=tk.W, pady=(0, 18))
 
         form_fields: dict[str, tuple[Field, tk.StringVar]] = {}
@@ -152,7 +154,7 @@ class WorkflowTab(GuiBase):
         note = ttk.Label(
             toggle_row,
             text="計算與分析的參數、目標價與分析策略，平常用預設值即可。",
-            foreground="#64748b",
+            style="Muted.TLabel",
         )
 
         def toggle() -> None:
@@ -197,7 +199,7 @@ class WorkflowTab(GuiBase):
                 "ATR 倍數＝收盤價＋倍數×ATR；近期高點＝回溯期間最高價；"
                 "布林通道上緣＝均價＋倍數×標準差。下方只顯示所選策略的參數。"
             ),
-            foreground="#334155",
+            style="Body.TLabel",
             wraplength=850,
         ).grid(row=0, column=0, columnspan=3, sticky=tk.W)
         fields: dict[str, tuple[Field, tk.StringVar]] = {}
@@ -243,7 +245,7 @@ class WorkflowTab(GuiBase):
         frame = ttk.LabelFrame(parent, text=title, padding=(10, 8))
         frame.pack(fill=tk.X, pady=(10, 0))
         ttk.Label(
-            frame, text=description, foreground="#334155", wraplength=850
+            frame, text=description, style="Body.TLabel", wraplength=850
         ).grid(row=0, column=0, columnspan=columns, sticky=tk.W)
         fields: dict[str, tuple[Field, tk.StringVar]] = {}
         for index, field in enumerate(group_fields):
@@ -337,7 +339,7 @@ class WorkflowTab(GuiBase):
                 ttk.Label(
                     strategy_frame,
                     text=description,
-                    foreground="#334155",
+                    style="Body.TLabel",
                 ).grid(
                     row=1,
                     column=2,
@@ -352,7 +354,7 @@ class WorkflowTab(GuiBase):
                         "僅產生買進訊號：收盤創近期低點、成交量高於均量倍數，"
                         "且收紅或出現下影線。"
                     ),
-                    foreground="#334155",
+                    style="Body.TLabel",
                     wraplength=520,
                 ).grid(
                     row=len(TRACKER_PARAMETER_FIELDS[tracker.NAME]) + 1,
@@ -399,8 +401,8 @@ class WorkflowTab(GuiBase):
         ttk.Label(
             parent,
             textvariable=error_var,
-            foreground="#b91c1c",
-            font=("Segoe UI", 11, "bold"),
+            style="Error.TLabel",
+            font=(FONT, 11, "bold"),
             wraplength=420,
             justify=tk.LEFT,
         ).pack(anchor=tk.W)
@@ -482,8 +484,7 @@ class WorkflowTab(GuiBase):
             text=guide,
             justify=tk.LEFT,
             wraplength=1000,
-            foreground="#172033",
-            font=("Segoe UI", 12),
+            font=(FONT, 12),
         ).pack(anchor=tk.W, fill=tk.X)
 
     def _browse(self, field: Field, variable: tk.StringVar) -> None:

@@ -10,6 +10,7 @@ from tkinter import filedialog, ttk
 
 from src.constants import ANALYZE_RESULT_FILENAME_SUFFIX
 from src.gui.base import GuiBase
+from src.gui.theme import FONT
 from src.paths import OUTPUT_DIRNAME
 
 NO_RESULT = "（尚無分析結果）"
@@ -49,7 +50,7 @@ class AnalysisPicker(GuiBase):
         ttk.Label(parent, text="目前分析結果：").pack(side=tk.LEFT)
         self.analysis_combo = ttk.Combobox(
             parent, textvariable=self.analysis_choice_var, state="readonly", width=14,
-            font=("Segoe UI", 11),
+            font=(FONT, 11),
         )
         self.analysis_combo.pack(side=tk.LEFT)
         self.analysis_combo.bind("<<ComboboxSelected>>", lambda _event: self._choose_analysis())
@@ -61,10 +62,10 @@ class AnalysisPicker(GuiBase):
     def _add_analysis_note(self, parent: ttk.Frame) -> None:
         """A line telling which analysis result this tab works on."""
         ttk.Label(parent, text="分析結果：").pack(side=tk.LEFT)
-        ttk.Label(parent, textvariable=self.analysis_choice_var, font=("Segoe UI", 12, "bold")).pack(
+        ttk.Label(parent, textvariable=self.analysis_choice_var, font=(FONT, 12, "bold")).pack(
             side=tk.LEFT
         )
-        ttk.Label(parent, text="（在視窗上方「目前分析結果」切換）", foreground="#64748b").pack(
+        ttk.Label(parent, text="（在視窗上方「目前分析結果」切換）", style="Muted.TLabel").pack(
             side=tk.LEFT, padx=(6, 0)
         )
 

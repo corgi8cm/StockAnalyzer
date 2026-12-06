@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Mapping
 
 from src.gui.analysis_picker import AnalysisPicker
+from src.gui.theme import color_tags, follow_window
 from src.gui.tooltip import explain_headings
 from src.gui_forms import _write_trade_history_report
 from src.models import TradeSignal
@@ -50,7 +51,7 @@ class HistoryTab(AnalysisPicker):
                 "買入或賣出訊號：買入列於左側，賣出列於右側；每支股票各自使用一個表格。"
             ),
             wraplength=850,
-            foreground="#334155",
+            style="Body.TLabel",
         ).pack(anchor=tk.W, pady=(0, 14))
 
         file_row = ttk.Frame(tab)
@@ -299,6 +300,7 @@ class HistoryTab(AnalysisPicker):
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
         canvas = tk.Canvas(table, highlightthickness=0)
+        follow_window(canvas)
         scrollbar = ttk.Scrollbar(
             table, orient=tk.VERTICAL, command=canvas.yview
         )
@@ -350,8 +352,8 @@ class HistoryTab(AnalysisPicker):
             show="headings",
             style="History.Treeview",
         )
-        history.tag_configure("positive", foreground="#c62828")
-        history.tag_configure("negative", foreground="#2e7d32")
+        color_tags(history, positive="rise")
+        color_tags(history, negative="fall")
         for column_name, heading, width in columns:
             history.heading(column_name, text=heading)
             history.column(

@@ -12,6 +12,7 @@ from tkinter import messagebox, ttk
 from typing import Protocol
 
 from src.gui.analysis_picker import AnalysisPicker
+from src.gui.theme import FONT, MONO, color_tags
 from src.rule_conditions import (
     ALL,
     CHOICE,
@@ -36,7 +37,7 @@ _INTRO = (
     "寫進rules.yaml之前先用分析結果的期間回測：勾選的買入／賣出條件會和現有策略一起投票，"
     "也單獨回測；出場條件決定何時賣出。前後兩半都比較好、也勝過隨機挑選，才比較可信。"
 )
-_INPUT_FONT = ("Segoe UI", 10)
+_INPUT_FONT = (FONT, 10)
 _EXIT_NOTE = "都不勾：每個賣出訊號都賣出"
 _COLUMNS = (
     ("version", "版本", 160),
@@ -133,7 +134,7 @@ class RuleTrialTab(AnalysisPicker):
     def _add_rule_trial_tab(self) -> None:
         tab = ttk.Frame(self.notebook, padding=(26, 18))
         self.notebook.add(tab, text="試算規則")
-        intro = ttk.Label(tab, text=_INTRO, wraplength=1150, foreground="#334155")
+        intro = ttk.Label(tab, text=_INTRO, wraplength=1150, style="Body.TLabel")
         intro.pack(anchor=tk.W, pady=(0, 10))
 
         inputs = ttk.Frame(tab)
@@ -160,8 +161,8 @@ class RuleTrialTab(AnalysisPicker):
             tab,
             textvariable=self.trial_summary_var,
             wraplength=1150,
-            foreground="#334155",
-            font=("Segoe UI", 11),
+            style="Body.TLabel",
+            font=(FONT, 11),
         )
         summary.pack(anchor=tk.W, pady=(8, 8))
         self._update_trial_formulas()
@@ -188,9 +189,9 @@ class RuleTrialTab(AnalysisPicker):
             style="History.Treeview",
             height=9,
         )
-        self.trial_table.tag_configure("shaded", background="#eef2f7")
-        self.trial_table.tag_configure("better", foreground="#c62828")
-        self.trial_table.tag_configure("worse", foreground="#2e7d32")
+        color_tags(self.trial_table, shaded="background:shaded")
+        color_tags(self.trial_table, better="rise")
+        color_tags(self.trial_table, worse="fall")
         for column, heading, width in _COLUMNS:
             self.trial_table.heading(column, text=heading)
             self.trial_table.column(column, width=width, minwidth=60, anchor=tk.CENTER, stretch=True)
@@ -242,11 +243,11 @@ class RuleTrialTab(AnalysisPicker):
             inputs.append(ConditionInput(condition, checked, values))
         self.trial_conditions[side] = inputs
         if side == "exit":
-            ttk.Label(box, text=_EXIT_NOTE, foreground="#64748b").pack(anchor=tk.W, pady=(4, 0))
+            ttk.Label(box, text=_EXIT_NOTE, style="Muted.TLabel").pack(anchor=tk.W, pady=(4, 0))
         formula = tk.StringVar()
         self.trial_formula_texts[side] = formula
         formula_label = ttk.Label(
-            box, textvariable=formula, foreground="#475569", font=("Consolas", 10), wraplength=380
+            box, textvariable=formula, style="Muted.TLabel", font=(MONO, 10), wraplength=380
         )
         formula_label.pack(anchor=tk.W, pady=(6, 0))
         return formula_label

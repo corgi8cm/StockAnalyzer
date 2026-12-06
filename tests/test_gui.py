@@ -1070,7 +1070,7 @@ def test_show_us_market_colors_rises_red_and_falls_green(
 
     old_label.destroy.assert_called_once_with()
     app.us_market_status_var.set.assert_called_once_with("美股 2026-10-28：S&P 500 上漲 3.00%")
-    assert [label["foreground"] for label in labels] == ["#c0392b", "#16803c", "#334155"]
+    assert [label["style"] for label in labels] == ["Rise.TLabel", "Fall.TLabel", "Body.TLabel"]
     assert labels[0]["text"] == "S&P 500 103.00 ▲ +3.00 (+3.00%)"
     app.us_market_refresh_button.configure.assert_called_once_with(state=tk.NORMAL)
 

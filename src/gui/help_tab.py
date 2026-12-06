@@ -7,6 +7,7 @@ from tkinter import ttk
 
 from src.gui.base import GuiBase
 from src.gui.help_texts import GUIDE
+from src.gui.theme import FONT, Palette, on_theme_change
 
 HELP_TAB = "說明"
 
@@ -29,15 +30,21 @@ class HelpTab(GuiBase):
         self.notebook.add(tab, text=HELP_TAB)
         text = tk.Text(
             tab, wrap=tk.WORD, relief=tk.FLAT, borderwidth=0, padx=12, pady=8,
-            font=("Microsoft JhengHei UI", 12), spacing1=3, spacing3=3, cursor="arrow",
+            font=(FONT, 12), spacing1=3, spacing3=3, cursor="arrow",
         )
         scrollbar = ttk.Scrollbar(tab, orient=tk.VERTICAL, command=text.yview)
         text.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         text.pack(fill=tk.BOTH, expand=True)
-        text.tag_configure("title", font=("Microsoft JhengHei UI", 15, "bold"), spacing1=12, spacing3=6)
+        text.tag_configure("title", font=(FONT, 15, "bold"), spacing1=12, spacing3=6)
         text.tag_configure("body", lmargin1=8, lmargin2=8)
         for piece, tag in guide_text():
             text.insert(tk.END, piece, tag)
         text.configure(state=tk.DISABLED)
         self.help_text = text
+
+        def recolor(colors: Palette) -> None:
+            text.configure(background=colors.window, foreground=colors.text)
+            text.tag_configure("title", foreground=colors.accent)
+
+        on_theme_change(recolor)

@@ -14,6 +14,7 @@ from typing import Callable
 import shioaji as sj
 
 from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
+from src.gui.appearance import Appearance
 from src.gui.help_tab import HELP_TAB, HelpTab
 from src.gui.history_tab import HistoryPanel, HistoryTab
 from src.gui.home_tab import HomeTab
@@ -21,6 +22,7 @@ from src.gui.order_review import OrderReview
 from src.gui.order_tab import OrderTab
 from src.gui.rule_trial_tab import RuleTrialTab
 from src.gui.suggestion_tab import SuggestionTab
+from src.gui.theme import FONT, MONO
 from src.gui.tooltip import Tooltip, attach_help
 from src.gui.workflow_tab import WorkflowTab
 from src.gui_forms import FORMS, Field
@@ -60,7 +62,7 @@ class _QueueLogHandler(logging.Handler):
 
 
 class StockAnalyzerGUI(
-    HomeTab, WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab, HelpTab
+    HomeTab, WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab, HelpTab, Appearance
 ):
     """Desktop interface that runs application workflows off the UI thread."""
 
@@ -127,6 +129,7 @@ class StockAnalyzerGUI(
         self.progress_bar: ttk.Progressbar
         self.status_var = tk.StringVar(value="就緒")
         self._build()
+        self._restore_window()
 
         self.log_handler = _QueueLogHandler(self.messages)
         self.log_handler.setFormatter(
@@ -140,88 +143,7 @@ class StockAnalyzerGUI(
         self.root.mainloop()
 
     def _build(self) -> None:
-        style = ttk.Style(self.root)
-        if "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure("TLabel", font=("Segoe UI", 12), foreground="#172033")
-        style.configure(
-            "TButton",
-            font=("Segoe UI", 11, "bold"),
-            padding=(12, 8),
-        )
-        style.configure(
-            "TEntry",
-            font=("Segoe UI", 12),
-            padding=(8, 6),
-        )
-        style.configure(
-            "TCheckbutton",
-            font=("Segoe UI", 12),
-            padding=(4, 4),
-        )
-        style.configure(
-            "TRadiobutton",
-            font=("Segoe UI", 12),
-            padding=(4, 4),
-        )
-        style.configure(
-            "History.Treeview",
-            font=("Segoe UI", 13),
-            rowheight=38,
-        )
-        style.configure(
-            "History.Treeview.Heading",
-            font=("Segoe UI", 13, "bold"),
-            padding=(12, 10),
-        )
-        style.configure(
-            "History.TLabelframe.Label",
-            font=("Segoe UI", 14, "bold"),
-        )
-        style.configure(
-            "TNotebook.Tab",
-            font=("Segoe UI", 12, "bold"),
-            padding=(18, 12),
-        )
-        style.configure(
-            "TLabelframe.Label",
-            font=("Segoe UI", 12, "bold"),
-        )
-        style.configure(
-            "Primary.TButton",
-            background="#0057b8",
-            foreground="#ffffff",
-            borderwidth=0,
-            padding=(18, 12),
-            font=("Segoe UI", 13, "bold"),
-        )
-        style.map(
-            "Primary.TButton",
-            background=[
-                ("disabled", "#64748b"),
-                ("pressed", "#003f87"),
-                ("active", "#004a9f"),
-            ],
-            foreground=[
-                ("disabled", "#ffffff"),
-                ("!disabled", "#ffffff"),
-            ],
-        )
-
-        style.configure(
-            "Link.TButton",
-            font=("Segoe UI", 11),
-            foreground="#0057b8",
-            background=style.lookup("TFrame", "background"),
-            borderwidth=0,
-            relief=tk.FLAT,
-            padding=(6, 2),
-        )
-        style.map(
-            "Link.TButton",
-            foreground=[("disabled", "#94a3b8"), ("active", "#003f87")],
-            background=[("active", style.lookup("TFrame", "background"))],
-        )
+        self._apply_saved_theme()
         container = ttk.Frame(self.root, padding=(20, 12, 20, 8))
         container.pack(fill=tk.BOTH, expand=True)
         header = ttk.Frame(container)
@@ -230,6 +152,7 @@ class StockAnalyzerGUI(
         picker = ttk.Frame(header)
         picker.pack(side=tk.RIGHT)
         self._add_analysis_picker(picker)
+        self._add_theme_picker(picker)
         self._add_us_market_banner(container)
 
         # The log sits under a draggable divider while it is shown; the tabs
@@ -242,11 +165,11 @@ class StockAnalyzerGUI(
         self.log_toggle_button.pack(side=tk.RIGHT)
         self.progress_bar = ttk.Progressbar(footer, mode="indeterminate", length=140)
         self.progress_bar.pack(side=tk.RIGHT, padx=(12, 12))
-        ttk.Label(footer, textvariable=self.status_var, font=("Segoe UI", 11, "bold")).pack(
+        ttk.Label(footer, textvariable=self.status_var, font=(FONT, 11, "bold")).pack(
             side=tk.LEFT
         )
         ttk.Label(
-            footer, textvariable=self.last_log_var, foreground="#64748b", font=("Segoe UI", 10)
+            footer, textvariable=self.last_log_var, style="Muted.TLabel", font=(FONT, 10)
         ).pack(side=tk.LEFT, padx=(12, 0))
 
         self.panes = ttk.PanedWindow(container, orient=tk.VERTICAL)
@@ -269,9 +192,10 @@ class StockAnalyzerGUI(
             height=12,
             wrap=tk.WORD,
             state=tk.DISABLED,
-            font=("Consolas", 10),
+            font=(MONO, 10),
         )
         self.log_widget.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
+        self._color_log(self.log_widget)
         self.tooltips: list[Tooltip] = attach_help(self.root)
 
     def _order_tabs(self) -> None:
@@ -300,7 +224,7 @@ class StockAnalyzerGUI(
         row.pack(side=tk.LEFT, fill=tk.X, expand=True)
         ttk.Label(row, text="工作資料夾：").pack(side=tk.LEFT)
         ttk.Label(
-            row, textvariable=self.data_dir_var, foreground="#334155"
+            row, textvariable=self.data_dir_var, style="Body.TLabel"
         ).pack(side=tk.LEFT)
         button = ttk.Button(
             row, text="變更…", command=self._change_data_dir, style="Link.TButton"
@@ -360,7 +284,7 @@ class StockAnalyzerGUI(
         banner.pack(fill=tk.X, pady=(4, 8))
         self.us_market_status_var = tk.StringVar(value="載入中…")
         ttk.Label(
-            banner, textvariable=self.us_market_status_var, font=("Segoe UI", 11, "bold")
+            banner, textvariable=self.us_market_status_var, font=(FONT, 11, "bold")
         ).pack(side=tk.LEFT)
         self.us_market_values = ttk.Frame(banner)
         self.us_market_values.pack(side=tk.LEFT, padx=(14, 0))
@@ -396,12 +320,12 @@ class StockAnalyzerGUI(
         self.us_market_status_var.set(headline(moves))
         for move in moves:
             # Taiwan convention: rises in red, falls in green.
-            color = "#c0392b" if move.change > 0 else "#16803c" if move.change < 0 else "#334155"
+            style = "Rise.TLabel" if move.change > 0 else "Fall.TLabel" if move.change < 0 else "Body.TLabel"
             ttk.Label(
                 self.us_market_values,
                 text=format_move(move),
-                foreground=color,
-                font=("Segoe UI", 11),
+                style=style,
+                font=(FONT, 11),
             ).pack(side=tk.LEFT, padx=(0, 18))
         self.us_market_refresh_button.configure(state=tk.NORMAL)
 
@@ -424,6 +348,7 @@ class StockAnalyzerGUI(
                     parent=self.root,
                 ):
                     return
+        self._save_window()
         logging.getLogger().removeHandler(self.log_handler)
         self.root.destroy()
 

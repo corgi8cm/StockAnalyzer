@@ -47,7 +47,7 @@ class OrderTab(OrderReviewTab, AnalysisPicker):
                 "賣出取最高值。每筆委託均需逐筆確認；預設使用模擬模式。"
             ),
             wraplength=950,
-            foreground="#334155",
+            style="Body.TLabel",
         ).pack(anchor=tk.W, pady=(0, 12))
 
         credentials = ttk.LabelFrame(
@@ -168,7 +168,7 @@ class OrderTab(OrderReviewTab, AnalysisPicker):
             tab,
             text="委託固定採限價 ROD；整股數量以張輸入，盤中零股以股輸入。"
             "正式模式另需 CA 憑證，密碼只供本次連線使用。",
-            foreground="#334155",
+            style="Body.TLabel",
         ).pack(anchor=tk.W, pady=(8, 0))
 
     @staticmethod
