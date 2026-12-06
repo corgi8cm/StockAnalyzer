@@ -22,7 +22,7 @@ def test_main_opens_gui_in_the_working_folder(
         main, "configure_logging", lambda *_: configured.append(True)
     )
 
-    main.main()
+    main.main([])
 
     assert configured == [True]
     assert launched == [working.resolve()]
@@ -89,3 +89,27 @@ def test_version_matches_pyproject_and_changelog() -> None:
 
     assert main.APP_VERSION == project_version
     assert released[0] == main.APP_VERSION
+
+
+def test_smoke_test_flag_opens_and_closes_the_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STOCK_ANALYZER_DATA_DIR", str(tmp_path / "work"))
+    monkeypatch.setattr(main, "configure_logging", lambda *_: None)
+    monkeypatch.setattr(main, "_launch_gui", lambda: pytest.fail("the GUI should not stay open"))
+    ran: list[float] = []
+    monkeypatch.setattr(main, "smoke_test", lambda: ran.append(1.0) or 0)
+
+    assert main.main([main.SMOKE_TEST_FLAG]) == 0
+    assert ran == [1.0]
+
+
+def test_smoke_test_builds_and_closes_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    gui = Mock()
+    monkeypatch.setattr("src.gui.StockAnalyzerGUI", Mock(return_value=gui))
+    assert main.smoke_test(0.5) == 0
+    gui.root.after.assert_called_once_with(500, gui.root.destroy)
+    gui.run.assert_called_once_with()

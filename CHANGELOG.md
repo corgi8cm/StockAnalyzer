@@ -17,6 +17,8 @@
 - 新增設定精靈：第一次開啟時引導選擇工作資料夾、API 憑證 YAML 的位置（只記住路徑，不複製金鑰）與外觀，之後可從右上角「設定…」再開啟；指定的憑證位置會成為下載與下單的預設值。
 - 執行失敗改用白話錯誤視窗：說明可能原因與處理方式（檔案被 Excel 開著、API 憑證錯誤、網路中斷、找不到前一步的檔案、檔案內容不符等），可開啟執行紀錄或複製錯誤訊息。
 - 執行超過 10 秒的工作結束時，若視窗不在前景，工作列按鈕會閃爍並發出提示音。
+- 新增 Windows 安裝程式（Inno Setup）：裝在目前使用者的 `%LOCALAPPDATA%\Programs\StockAnalyzer`，不需系統管理員權限，建立開始功能表與可選的桌面捷徑，可解除安裝；更新時直接執行新版安裝檔，設定與工作資料夾不受影響。
+- 新增 `scripts\build_installer.ps1`：打包 exe（輸出到 OneDrive 以外）、用 `StockAnalyzer.exe --smoke-test` 確認程式能啟動，再產生 `StockAnalyzer-X.Y.Z-setup.exe`。推送版本 tag 時 GitHub Actions 會自動打包並把安裝檔附加到 GitHub Release。
 
 ## 4.19.0 - 2026-12-06
 

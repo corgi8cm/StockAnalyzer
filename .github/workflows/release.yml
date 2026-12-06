@@ -1,0 +1,51 @@
+name: Release
+
+# A version tag (git tag -a 4.24.0) builds the installer and attaches it to a
+# GitHub Release of that tag. Run by hand to build without releasing: the
+# installer is then only kept as a workflow artifact.
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+      - name: Test
+        run: python -m pytest -q
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build exe and installer
+        shell: pwsh
+        run: .\scripts\build_installer.ps1 -OutputDir "$env:RUNNER_TEMP\build"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: ${{ runner.temp }}/build/StockAnalyzer-*-setup.exe
+          if-no-files-found: error
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $setup = Get-ChildItem "$env:RUNNER_TEMP\build\StockAnalyzer-*-setup.exe"
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $setup.FullName --clobber
+          } else {
+            gh release create $tag $setup.FullName --title "Stock Analyzer $tag" --notes "安裝檔：$($setup.Name)"
+          }

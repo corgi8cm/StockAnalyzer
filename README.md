@@ -202,7 +202,20 @@ python -m PyInstaller StockAnalyzer.spec --noconfirm
 - 沒有主控台視窗，訊息請看工作資料夾的 `main.log`。
 - 執行檔未經數位簽章，第一次執行時 Windows SmartScreen 可能顯示警告，按「其他資訊」→「仍要執行」即可。
 - `build\` 與 `dist\` 是打包產物，不會提交到版本控制。
-- 專案在 OneDrive 資料夾內時，OneDrive 會把 `dist` 裡的檔案換成雲端預留位置，重新打包會出現 `PermissionError: [WinError 5]`。先在 PowerShell 執行 `Remove-Item .\dist -Recurse -Force` 刪掉舊的 `dist` 再打包即可。
+- 專案在 OneDrive 資料夾內時，OneDrive 會把 `dist` 裡的檔案換成雲端預留位置，重新打包會出現 `PermissionError: [WinError 5]`。先在 PowerShell 執行 `Remove-Item .\dist -Recurse -Force` 刪掉舊的 `dist` 再打包即可（下面的打包腳本預設輸出到 OneDrive 以外，沒有這個問題）。
+- `StockAnalyzer.exe --smoke-test` 會開啟主視窗約 2 秒後自動關閉並回傳 0，用來確認打包後的程式能正常啟動。
+
+### 安裝程式
+
+`scripts\build_installer.ps1` 一次完成打包 exe、啟動測試（`--smoke-test`，用空的暫存工作資料夾）與產生安裝檔：
+```powershell
+.\scripts\build_installer.ps1 -Python ..\venv\Scripts\python.exe
+```
+產物放在 `%LOCALAPPDATA%\StockAnalyzerBuild`（可用 `-OutputDir` 改位置）：`dist\StockAnalyzer\` 是程式資料夾，`StockAnalyzer-X.Y.Z-setup.exe` 是安裝檔。產生安裝檔需要 [Inno Setup 6](https://jrsoftware.org/isinfo.php)（`winget install JRSoftware.InnoSetup`）；沒安裝時腳本只打包 exe 並提示。
+
+- 安裝程式（`installer\StockAnalyzer.iss`）裝在目前使用者的 `%LOCALAPPDATA%\Programs\StockAnalyzer`，不需要系統管理員權限；會建立開始功能表捷徑，可選擇建立桌面捷徑，並可從「設定 → 應用程式」解除安裝。
+- 安裝新版直接執行新的安裝檔即可覆蓋（程式開著時會提示關閉）；設定在 `%APPDATA%\StockAnalyzer`、資料在自己選的工作資料夾，更新或解除安裝都不會動到。
+- 推送版本 tag（例如 `4.24.0`）時，GitHub Actions（`.github/workflows/release.yml`）會在 Windows 上跑測試、打包並把安裝檔附加到同名的 GitHub Release；在 Actions 頁面手動執行則只打包，安裝檔放在該次執行的 artifact。
 
 ### 每日自動報告（GitHub Actions）
 
@@ -263,6 +276,8 @@ StockAnalyzer/
 ├── requirements.txt        # 執行依賴（鎖定版本）
 ├── requirements-dev.txt    # 開發／測試／打包依賴
 ├── StockAnalyzer.spec      # PyInstaller 打包設定（.exe）
+├── installer/              # Inno Setup 安裝程式設定
+├── scripts/                # build_installer.ps1：打包 exe 並產生安裝檔
 ├── tests/                  # 單元與流程回歸測試
 └── src/
     ├── analysis.py         # 逐股策略評估與分析結果報表
