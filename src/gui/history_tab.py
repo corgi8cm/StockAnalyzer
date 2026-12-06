@@ -10,6 +10,7 @@ from tkinter import filedialog, messagebox, ttk
 from typing import Mapping
 
 from src.gui.analysis_picker import AnalysisPicker
+from src.gui.tooltip import explain_headings
 from src.gui_forms import _write_trade_history_report
 from src.models import TradeSignal
 from src.trade_report import StockPerformance, TradeHistory
@@ -253,6 +254,8 @@ class HistoryTab(AnalysisPicker):
                 history = cls._create_stock_history_table(
                     panel.content, signal, performance.get(signal.code)
                 )
+                if isinstance(history, ttk.Treeview):
+                    explain_headings(history)
                 panel.tables[stock_key] = history
             history.insert(
                 "",

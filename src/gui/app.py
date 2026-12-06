@@ -14,12 +14,14 @@ from typing import Callable
 import shioaji as sj
 
 from src.constants import API_KEY_FILENAME, DEFAULT_API_KEY_NAME
+from src.gui.help_tab import HELP_TAB, HelpTab
 from src.gui.history_tab import HistoryPanel, HistoryTab
 from src.gui.home_tab import HomeTab
 from src.gui.order_review import OrderReview
 from src.gui.order_tab import OrderTab
 from src.gui.rule_trial_tab import RuleTrialTab
 from src.gui.suggestion_tab import SuggestionTab
+from src.gui.tooltip import Tooltip, attach_help
 from src.gui.workflow_tab import WorkflowTab
 from src.gui_forms import FORMS, Field
 from src.models import TradeSignal
@@ -35,6 +37,18 @@ from src.us_market import UsMarketMove, format_move, headline
 
 logger = logging.getLogger(__name__)
 
+# Tabs in the order of a day's work; the rarely used ones last.
+TAB_ORDER = (
+    "首頁",
+    "下載、計算與分析",
+    "買賣建議",
+    "買賣紀錄查詢",
+    "下單建議",
+    "試算規則",
+    "基本面報表與股票清單",
+    HELP_TAB,
+)
+
 
 class _QueueLogHandler(logging.Handler):
     def __init__(self, messages: queue.Queue[tuple[str, object]]) -> None:
@@ -46,7 +60,7 @@ class _QueueLogHandler(logging.Handler):
 
 
 class StockAnalyzerGUI(
-    HomeTab, WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab
+    HomeTab, WorkflowTab, HistoryTab, SuggestionTab, RuleTrialTab, OrderTab, HelpTab
 ):
     """Desktop interface that runs application workflows off the UI thread."""
 
@@ -245,7 +259,9 @@ class StockAnalyzerGUI(
         self._add_suggestion_tab()
         self._add_rule_trial_tab()
         self._add_order_tab()
+        self._add_help_tab()
         self._add_home_tab()
+        self._order_tabs()
 
         self.log_pane = ttk.Frame(self.panes)
         self.log_widget = scrolledtext.ScrolledText(
@@ -256,6 +272,13 @@ class StockAnalyzerGUI(
             font=("Consolas", 10),
         )
         self.log_widget.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
+        self.tooltips: list[Tooltip] = attach_help(self.root)
+
+    def _order_tabs(self) -> None:
+        """Put the tabs in ``TAB_ORDER``; any other tab stays after them."""
+        tabs = {str(self.notebook.tab(tab, "text")): tab for tab in self.notebook.tabs()}
+        for index, title in enumerate(title for title in TAB_ORDER if title in tabs):
+            self.notebook.insert(index, tabs[title])
 
     def _toggle_log(self) -> None:
         self._show_log(not self.log_visible)
