@@ -374,9 +374,11 @@ FORMS = (
         title="基本面報表與股票清單",
         action="fundamentals",
         description=(
-            "選取三份財報 CSV，一次產生完整基本面報表及依條件篩選後的股票清單。"
+            "按「下載最新財報並篩選」會從公開資訊觀測站下載上市與上櫃公司最新一季的"
+            "損益表、資產負債表與現金流量表（約半分鐘），產生完整基本面報表，"
+            "以及依條件篩選後的股票清單。金融業的報表格式不同，不列入。"
         ),
-        button="產生報表並篩選",
+        button="下載最新財報並篩選",
         fields=(
             Field("income", "損益表 CSV"),
             Field("balance", "資產負債表 CSV"),
@@ -393,6 +395,32 @@ FORMS = (
                 "篩選清單輸出",
                 "save",
                 default="filtered_fundamentals.xlsx",
+            ),
+        ),
+        sections=(
+            FormSection(
+                "篩選與輸出",
+                "保留營業利益超過 1 億元，且營業現金流、EPS、ROE、ROIC 都不為負的公司，再依 ROIC、ROE 排序。",
+                "",
+                ("num", "fundamentals_output", "stock_list_output"),
+            ),
+            FormSection(
+                "使用自己的 CSV（選用）",
+                "無法自動下載，或想看其他季度時使用：選好三份同一季的 CSV，再按「使用 CSV 篩選」。",
+                "",
+                ("income", "balance", "cash"),
+            ),
+        ),
+        actions=(
+            (
+                "fundamentals",
+                "使用 CSV 篩選",
+                ("income", "balance", "cash", "num", "fundamentals_output", "stock_list_output"),
+            ),
+            (
+                "download_fundamentals",
+                "下載最新財報並篩選",
+                ("num", "fundamentals_output", "stock_list_output"),
             ),
         ),
     ),

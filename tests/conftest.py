@@ -80,6 +80,8 @@ def _block_network(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("src.us_market._http_get", offline)
     monkeypatch.setattr("src.price_adjustment._http_get", offline)
     monkeypatch.setattr("src.price_adjustment.REQUEST_PAUSE_SECONDS", 0)
+    monkeypatch.setattr("src.statement_source._http_post", offline)
+    monkeypatch.setattr("src.statement_source.REQUEST_PAUSE_SECONDS", 0)
 
 
 def fake_contracts(stocks: dict[str, object]) -> object:
