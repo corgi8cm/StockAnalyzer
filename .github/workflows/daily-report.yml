@@ -6,7 +6,9 @@ on:
     # GitHub delays or drops scheduled runs when many start at :00.
     - cron: "17 9 * * 1-5"
     # Catch-ups at 19:17 and 21:17 for when GitHub skips the run above; they
-    # exit at once if that day's email was already sent.
+    # exit at once if that day's email was already sent. GitHub often starts
+    # these hours late, even the next day; src/daily_report.py works out which
+    # weekday a late run belongs to.
     - cron: "17 11 * * 1-5"
     - cron: "17 13 * * 1-5"
   workflow_dispatch:

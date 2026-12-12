@@ -15,7 +15,9 @@ sent instead of the reports. Any failure sends an error email and exits 1.
 GitHub sometimes delays or drops scheduled runs, so the workflow also runs
 later as a catch-up. Every emailed report (or holiday notice) is recorded in
 the price cache, and ``--skip-if-sent`` makes those catch-up runs exit quietly
-once the day's email went out.
+once the day's email went out. A run that starts soon after the close may find
+the day's quotes not published yet; it leaves the day to a later run instead
+of taking it for a holiday.
 """
 
 from __future__ import annotations
@@ -77,6 +79,9 @@ CATCH_UP_NOTE = "（主要排程沒有準時執行，這封由稍晚的補跑排
 # The day's closes are final only after this; an email sent earlier for that
 # day had no real data.
 SESSION_FINAL_TIME = Retriever.SESSION_FINAL_TIME
+# Quotes can be published a while after that; only from this time does a day
+# without quotes count as a holiday.
+QUOTES_PUBLISHED_TIME = datetime.time(17, 0)
 
 
 @dataclass(frozen=True)
@@ -188,17 +193,23 @@ def scheduled_report_date(now: datetime.datetime | None = None) -> datetime.date
     """The day an automatic run reports on.
 
     GitHub has started the evening schedule hours late, past midnight. A run
-    that starts before today's session is final belongs to the previous
-    weekday, not to a today that has no data yet.
+    that starts before today's session is final, or on a weekend, belongs to
+    the previous weekday, not to a today that has no data.
     """
     current = taipei_now(now)
     day = current.date()
-    if current.time() >= SESSION_FINAL_TIME:
-        return day
-    day -= datetime.timedelta(days=1)
+    if current.time() < SESSION_FINAL_TIME:
+        day -= datetime.timedelta(days=1)
     while day.weekday() >= 5:
         day -= datetime.timedelta(days=1)
     return day
+
+
+def quotes_may_be_late(
+    report_date: datetime.date, now: datetime.datetime | None = None
+) -> bool:
+    """Whether missing quotes for ``report_date`` may just not be out yet."""
+    return taipei_now(now) < datetime.datetime.combine(report_date, QUOTES_PUBLISHED_TIME)
 
 
 def record_report_sent(
@@ -239,7 +250,7 @@ def run_daily_analysis(
             api_key_name=api_key_name,
         )
     if not has_session(dated_output(date_text, STOCK_DATA_FILENAME_SUFFIX), report_date):
-        logger.warning("%s 沒有交易資料，視為休市日", date_text)
+        logger.warning("%s 沒有交易資料", date_text)
         return DailyResult(report_date, traded=False)
     workflow.calculate(
         date=date_text,
@@ -488,6 +499,11 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             result = run_daily_analysis(
                 report_date, args.stock_list, api_key, api_key_name, args.skip_download
             )
+        # Not proof of a holiday, so a later run must still try this day.
+        undecided = not result.traded and quotes_may_be_late(report_date)
+        if undecided and args.skip_if_sent:
+            logger.warning("%s 的行情可能還沒公布，這次不寄信，留給之後的排程", report_date)
+            return 0
         _deliver(
             build_report_email(
                 result,
@@ -497,7 +513,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             settings,
             report_date,
         )
-        if settings is not None:
+        if settings is not None and not undecided:
             record_report_sent(cache_path, report_date, taipei_now())
     except Exception as error:
         logger.exception("Daily report failed for %s", report_date)
