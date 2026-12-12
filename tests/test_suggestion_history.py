@@ -269,3 +269,23 @@ def test_cli_backs_up_and_restores_the_default_cache(
     cache.unlink()
     record_suggestions(cache, D(2026, 11, 4), TradeSuggestions([_buy("2330")], []))
     assert suggestion_history.main(["export", str(backup)]) == 1
+
+
+def test_a_split_after_the_suggestion_is_not_a_fall(tmp_path: Path) -> None:
+    # 10-for-1 split on 11-05; the price then rises 10% and its high hits 108.
+    path = _cache(tmp_path / "c.sqlite3", {
+        "5904": [(100, 100), (100, 100), (100, 100), (10.9, 10), (10, 10), (11, 11), (0, 0)],
+    })
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE price_adjustments (source TEXT, code TEXT, ex_date TEXT, factor REAL)"
+        )
+        connection.execute(
+            "INSERT INTO price_adjustments VALUES ('tpex_par_value', '5904', '2026-11-05', 0.1)"
+        )
+    record_suggestions(path, D(2026, 11, 2), TradeSuggestions([_buy("5904", 108.0)], []))
+
+    stats = _stats(load_suggestion_tracking(path, D(2026, 11, 10), horizons=(5,)), BUY, 5)
+
+    assert stats.average_return == pytest.approx(10)
+    assert (stats.target_hits, stats.target_samples) == (1, 1)

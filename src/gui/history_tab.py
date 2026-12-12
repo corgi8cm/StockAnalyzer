@@ -9,10 +9,11 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Mapping
 
-from src.gui.base import GuiBase
+from src.gui.analysis_picker import AnalysisPicker
+from src.gui.theme import color_tags, follow_window
+from src.gui.tooltip import explain_headings
 from src.gui_forms import _write_trade_history_report
 from src.models import TradeSignal
-from src.paths import OUTPUT_DIRNAME
 from src.trade_report import StockPerformance, TradeHistory
 
 
@@ -29,7 +30,7 @@ def export_trade_history(path: Path, signals: list[TradeSignal]) -> str:
     return str(path)
 
 
-class HistoryTab(GuiBase):
+class HistoryTab(AnalysisPicker):
     """Load an analysis result and list each stock's latest signal run."""
 
     history_file_var: tk.StringVar
@@ -50,27 +51,19 @@ class HistoryTab(GuiBase):
                 "買入或賣出訊號：買入列於左側，賣出列於右側；每支股票各自使用一個表格。"
             ),
             wraplength=850,
-            foreground="#334155",
+            style="Body.TLabel",
         ).pack(anchor=tk.W, pady=(0, 14))
 
         file_row = ttk.Frame(tab)
         file_row.pack(fill=tk.X, pady=(0, 12))
-        ttk.Label(file_row, text="分析結果檔案").pack(side=tk.LEFT, padx=(0, 14))
-        ttk.Entry(file_row, textvariable=self.history_file_var).pack(
-            side=tk.LEFT, fill=tk.X, expand=True
-        )
-        ttk.Button(
-            file_row,
-            text="瀏覽…",
-            command=self._browse_history_file,
-        ).pack(side=tk.LEFT, padx=(8, 0))
+        self._add_analysis_note(file_row)
         self.history_button = ttk.Button(
             file_row,
             text="載入並整理",
             command=self._load_history,
             style="Primary.TButton",
         )
-        self.history_button.pack(side=tk.LEFT, padx=(8, 0))
+        self.history_button.pack(side=tk.LEFT, padx=(16, 0))
         self.run_buttons.append(self.history_button)
         self.export_history_button = ttk.Button(
             file_row,
@@ -137,16 +130,6 @@ class HistoryTab(GuiBase):
                     else "TButton"
                 )
             )
-
-    def _browse_history_file(self) -> None:
-        path = filedialog.askopenfilename(
-            title="選擇分析結果檔案",
-            filetypes=(("Excel 活頁簿", "*.xlsx *.xls"),),
-            # Where the analysis results are written.
-            initialdir=Path(OUTPUT_DIRNAME).resolve(),
-        )
-        if path:
-            self.history_file_var.set(path)
 
     def _load_history(self) -> None:
         if self.running:
@@ -272,6 +255,8 @@ class HistoryTab(GuiBase):
                 history = cls._create_stock_history_table(
                     panel.content, signal, performance.get(signal.code)
                 )
+                if isinstance(history, ttk.Treeview):
+                    explain_headings(history)
                 panel.tables[stock_key] = history
             history.insert(
                 "",
@@ -315,6 +300,7 @@ class HistoryTab(GuiBase):
         table.rowconfigure(0, weight=1)
         table.columnconfigure(0, weight=1)
         canvas = tk.Canvas(table, highlightthickness=0)
+        follow_window(canvas)
         scrollbar = ttk.Scrollbar(
             table, orient=tk.VERTICAL, command=canvas.yview
         )
@@ -366,8 +352,8 @@ class HistoryTab(GuiBase):
             show="headings",
             style="History.Treeview",
         )
-        history.tag_configure("positive", foreground="#c62828")
-        history.tag_configure("negative", foreground="#2e7d32")
+        color_tags(history, positive="rise")
+        color_tags(history, negative="fall")
         for column_name, heading, width in columns:
             history.heading(column_name, text=heading)
             history.column(

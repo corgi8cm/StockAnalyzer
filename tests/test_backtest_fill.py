@@ -243,15 +243,16 @@ def test_buy_on_the_latest_session_opens_no_trade() -> None:
 def test_sell_while_flat_is_ignored_after_next_open_fill(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.WARNING, logger="src.backtest")
+    caplog.set_level(logging.DEBUG, logger="src.backtest")
 
     trades = backtest_module.simulate_long_trades(
         "2330", "TSMC", [_signal(0, "SELL")], _closes(), _opens(), NEXT_OPEN
     )
 
     assert trades == []
-    # The warning names the signal date, not the fill date.
+    # The log, kept out of main.log by its level, names the signal date, not the fill date.
     assert "2026-10-05" in caplog.text
+    assert {record.levelname for record in caplog.records} == {"DEBUG"}
 
 
 def test_simulation_without_closes_has_no_trades() -> None:

@@ -22,7 +22,7 @@ def test_main_opens_gui_in_the_working_folder(
         main, "configure_logging", lambda *_: configured.append(True)
     )
 
-    main.main()
+    main.main([])
 
     assert configured == [True]
     assert launched == [working.resolve()]
@@ -63,6 +63,21 @@ def test_configure_logging_defaults_to_the_shipped_config(
     assert config["handlers"]["file"]["filename"] == "main.log"
 
 
+def test_the_log_survives_a_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "main.log").write_text("earlier run\n", encoding="utf-8")
+    settings = json.loads(main.resource_path("logging_config.json").read_text(encoding="utf-8"))
+    configurator = main.logging.config.DictConfigurator(settings)
+
+    handler = configurator.configure_handler(
+        {**configurator.config["handlers"]["file"], "formatter": None}
+    )
+    handler.emit(main.logging.LogRecord("x", 20, "", 0, "this run", None, None))
+    handler.close()
+
+    assert (tmp_path / "main.log").read_text(encoding="utf-8") == "earlier run\nthis run\n"
+
+
 def test_configure_logging_loads_dict_config_from_json(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -89,3 +104,27 @@ def test_version_matches_pyproject_and_changelog() -> None:
 
     assert main.APP_VERSION == project_version
     assert released[0] == main.APP_VERSION
+
+
+def test_smoke_test_flag_opens_and_closes_the_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("STOCK_ANALYZER_DATA_DIR", str(tmp_path / "work"))
+    monkeypatch.setattr(main, "configure_logging", lambda *_: None)
+    monkeypatch.setattr(main, "_launch_gui", lambda: pytest.fail("the GUI should not stay open"))
+    ran: list[float] = []
+    monkeypatch.setattr(main, "smoke_test", lambda: ran.append(1.0) or 0)
+
+    assert main.main([main.SMOKE_TEST_FLAG]) == 0
+    assert ran == [1.0]
+
+
+def test_smoke_test_builds_and_closes_the_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    gui = Mock()
+    monkeypatch.setattr("src.gui.StockAnalyzerGUI", Mock(return_value=gui))
+    assert main.smoke_test(0.5) == 0
+    gui.root.after.assert_called_once_with(500, gui.root.destroy)
+    gui.run.assert_called_once_with()

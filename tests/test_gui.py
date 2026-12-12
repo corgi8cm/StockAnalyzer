@@ -1070,7 +1070,7 @@ def test_show_us_market_colors_rises_red_and_falls_green(
 
     old_label.destroy.assert_called_once_with()
     app.us_market_status_var.set.assert_called_once_with("美股 2026-10-28：S&P 500 上漲 3.00%")
-    assert [label["foreground"] for label in labels] == ["#c0392b", "#16803c", "#334155"]
+    assert [label["style"] for label in labels] == ["Rise.TLabel", "Fall.TLabel", "Body.TLabel"]
     assert labels[0]["text"] == "S&P 500 103.00 ▲ +3.00 (+3.00%)"
     app.us_market_refresh_button.configure.assert_called_once_with(state=tk.NORMAL)
 
@@ -1541,16 +1541,21 @@ def test_real_gui_puts_each_top_field_in_its_step_box(
     }
 
     def box_of(key: str) -> ttk.LabelFrame:
-        (entry,) = (
-            widget for widget in all_widgets
-            if isinstance(widget, ttk.Entry)
-            and str(widget.cget("textvariable")) == str(variables[key])
-        )
-        parent = entry.master
-        while not isinstance(parent, ttk.LabelFrame):
-            assert parent is not None
-            parent = parent.master
-        return parent
+        # The home tab also edits the date, outside any box.
+        boxes = []
+        for widget in all_widgets:
+            if not (
+                isinstance(widget, ttk.Entry)
+                and str(widget.cget("textvariable")) == str(variables[key])
+            ):
+                continue
+            parent = widget.master
+            while parent is not None and not isinstance(parent, ttk.LabelFrame):
+                parent = parent.master
+            if parent is not None:
+                boxes.append(parent)
+        (box,) = boxes
+        return box
 
     for section in form.sections:
         for key in section.keys:

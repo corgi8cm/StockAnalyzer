@@ -7,7 +7,8 @@ from __future__ import annotations
 import bisect
 import datetime
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -22,6 +23,18 @@ from src.constants import (
 from src.models import LEGACY_BACKTEST, BacktestConfig, TradeSummary
 
 logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def quiet_unmatched_sells() -> Iterator[None]:
+    """Do not log each SELL without a position: a rule trial's random swaps
+    and a whole workbook's replay produce many of them."""
+    level = logger.level
+    logger.setLevel(logging.ERROR)
+    try:
+        yield
+    finally:
+        logger.setLevel(level)
 
 
 def _closed_trade_stats(trades: list[TradeSummary]) -> tuple[int, int]:
@@ -285,7 +298,9 @@ def _pair_long_trades(
             buys.append((fill.date, fill.price))
             continue
         if not buys:
-            logger.warning(
+            # A strategy often sells while flat, so this is not worth a warning:
+            # it used to be nearly every line of main.log.
+            logger.debug(
                 "Ignoring unmatched SELL signal for stock %s on %s",
                 code,
                 fill.signal_date or fill.date,

@@ -57,6 +57,7 @@ def _isolate_order_audit_log(
     cache) and settings file."""
     monkeypatch.setenv("STOCK_ANALYZER_DATA_DIR", str(tmp_path))
     monkeypatch.setattr("src.paths.settings_path", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr("src.paths.legacy_settings_path", lambda: tmp_path / "legacy_settings.json")
     return tmp_path / "order_audit.jsonl"
 
 
@@ -70,13 +71,15 @@ def recorded_suggestions(monkeypatch: pytest.MonkeyPatch) -> list[tuple[object, 
 
 
 @pytest.fixture(autouse=True)
-def _block_us_market_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail US-market requests fast; tests that need data inject a fake getter."""
+def _block_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail US-market and exchange requests fast; tests that need data inject a fake getter."""
 
     def offline(*_args: object, **_kwargs: object) -> object:
         raise requests.ConnectionError("network disabled in tests")
 
     monkeypatch.setattr("src.us_market._http_get", offline)
+    monkeypatch.setattr("src.price_adjustment._http_get", offline)
+    monkeypatch.setattr("src.price_adjustment.REQUEST_PAUSE_SECONDS", 0)
 
 
 def fake_contracts(stocks: dict[str, object]) -> object:

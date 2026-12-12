@@ -44,6 +44,11 @@ def dialogs(monkeypatch: pytest.MonkeyPatch) -> Dialogs:
     patched = Dialogs(Mock(), Mock(), Mock(), Mock(return_value=True))
     for name in ("showinfo", "showerror", "showwarning", "askyesno"):
         monkeypatch.setattr(messagebox, name, getattr(patched, name))
+    # The main window's error dialog reports through showerror here too.
+    monkeypatch.setattr(
+        "src.gui.app.ErrorDialog",
+        lambda _root, title, message, _show_log: patched.showerror(title, message),
+    )
     return patched
 
 

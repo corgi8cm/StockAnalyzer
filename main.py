@@ -33,6 +33,20 @@ def _launch_gui() -> None:
     launch_gui(workflow.build_handlers(), APP_VERSION)
 
 
+SMOKE_TEST_FLAG = "--smoke-test"
+
+
+def smoke_test(seconds: float = 2.0) -> int:
+    """Build the main window, keep it up for ``seconds`` and close it: the
+    build script runs the packed exe this way to catch missing files."""
+    from src.gui import StockAnalyzerGUI
+
+    gui = StockAnalyzerGUI(workflow.build_handlers(), APP_VERSION)
+    gui.root.after(int(seconds * 1000), gui.root.destroy)
+    gui.run()
+    return 0
+
+
 def _ensure_standard_streams() -> None:
     """Give a windowed executable, which has no console and so no stdout or
     stderr, somewhere to write: progress bars and libraries print to them."""
@@ -41,13 +55,18 @@ def _ensure_standard_streams() -> None:
             setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
 
 
-def main() -> None:
-    """Open the desktop GUI in the working folder (see ``src.paths``)."""
+def main(argv: list[str] | None = None) -> int:
+    """Open the desktop GUI in the working folder (see ``src.paths``); with
+    ``--smoke-test`` open it briefly and exit."""
+    args = sys.argv[1:] if argv is None else argv
     _ensure_standard_streams()
     enter_data_dir()
     configure_logging()
+    if SMOKE_TEST_FLAG in args:
+        return smoke_test()
     _launch_gui()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

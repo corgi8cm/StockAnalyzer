@@ -29,6 +29,7 @@ from typing import Any
 import pandas as pd
 
 from src.api import stock_contract
+from src.price_adjustment import Adjustments, load_price_adjustments, price_factor
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,7 @@ def sector_flow_report(
     sessions: Sequence[datetime.date],
     period: int,
     baseline_sessions: int = BASELINE_SESSIONS,
+    adjustments: Adjustments | None = None,
 ) -> SectorFlowReport | None:
     """Industry flows over the latest ``period`` of ``sessions``.
 
@@ -133,7 +135,8 @@ def sector_flow_report(
     and ``volume`` columns; ``industries`` maps a code to its
     ``(category, name)``; ``sessions`` lists trading dates newest first. The
     session before the period gives the starting close and the sessions
-    before that the baseline. Returns ``None`` without a starting session, a
+    before that the baseline. ``adjustments`` keep dividends and splits out
+    of the price change. Returns ``None`` without a starting session, a
     baseline session or any included turnover.
     """
     if len(sessions) < period + 2:
@@ -156,6 +159,11 @@ def sector_flow_report(
 
     latest_close = known[known["trade_date"] == sessions[0]].set_index("code")["close"]
     start_close = known[known["trade_date"] == start_session].set_index("code")["close"]
+    if adjustments:
+        start_close = start_close * [
+            price_factor(adjustments, str(code), start_session, sessions[0])
+            for code in start_close.index
+        ]
     stock_change = (latest_close / start_close.reindex(latest_close.index) - 1) * 100
     stock_amount = in_period.groupby("code")["amount"].sum()
     baseline_by_category = in_baseline.groupby("category")["amount"].sum()
@@ -288,11 +296,14 @@ def load_sector_flows(
                 "SELECT code, category, name FROM stock_industries"
             )
         }
+        adjustments = load_price_adjustments(connection)
     quotes["trade_date"] = pd.to_datetime(quotes["trade_date"]).dt.date
     reports = [
         report
         for period in periods
-        if (report := sector_flow_report(quotes, industries, sessions, period, baseline_sessions))
+        if (report := sector_flow_report(
+            quotes, industries, sessions, period, baseline_sessions, adjustments
+        ))
         is not None
     ]
     if not reports:

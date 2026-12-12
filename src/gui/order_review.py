@@ -13,6 +13,7 @@ from typing import Callable
 import shioaji as sj
 
 from src.gui.base import GuiBase
+from src.gui.theme import FONT, follow_window
 from src.trading import OrderRecommendation, OrderSession
 
 logger = logging.getLogger(__name__)
@@ -120,17 +121,18 @@ class OrderReviewTab(GuiBase):
         ttk.Label(
             body,
             text=f"{mode}模式｜帳戶：{self.order_account_var.get()}",
-            font=("Segoe UI", 12, "bold"),
+            font=(FONT, 12, "bold"),
         ).pack(anchor=tk.W, pady=(0, 4))
         ttk.Label(
             body,
             text="勾選要送出的項目，逐列調整數量與單位；送出前會再次確認完整清單。",
-            foreground="#334155",
+            style="Body.TLabel",
         ).pack(anchor=tk.W, pady=(0, 10))
 
         table = ttk.Frame(body)
         table.pack(fill=tk.BOTH, expand=True)
         canvas = tk.Canvas(table, highlightthickness=0)
+        follow_window(canvas)
         scrollbar = ttk.Scrollbar(table, orient=tk.VERTICAL, command=canvas.yview)
         canvas.configure(yscrollcommand=scrollbar.set)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
@@ -168,7 +170,7 @@ class OrderReviewTab(GuiBase):
         )
         for label, column in headers:
             ttk.Label(
-                rows_frame, text=label, font=("Segoe UI", 11, "bold")
+                rows_frame, text=label, font=(FONT, 11, "bold")
             ).grid(row=0, column=column, sticky=tk.W, padx=4, pady=5)
         rows_frame.columnconfigure(3, weight=1)
 
@@ -247,7 +249,7 @@ class OrderReviewTab(GuiBase):
         ttk.Label(
             selection_controls,
             textvariable=selected_count_var,
-            foreground="#334155",
+            style="Body.TLabel",
         ).pack(side=tk.LEFT)
 
         buttons = ttk.Frame(body)

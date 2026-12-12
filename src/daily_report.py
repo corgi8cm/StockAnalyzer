@@ -32,6 +32,7 @@ import smtplib
 import sqlite3
 import sys
 import tempfile
+import time
 import traceback
 import zipfile
 from collections.abc import Mapping, Sequence
@@ -82,6 +83,8 @@ SESSION_FINAL_TIME = Retriever.SESSION_FINAL_TIME
 # Quotes can be published a while after that; only from this time does a day
 # without quotes count as a holiday.
 QUOTES_PUBLISHED_TIME = datetime.time(17, 0)
+# Seconds to wait before each further attempt to send an email.
+MAIL_RETRY_DELAYS = (10, 60, 180)
 
 
 @dataclass(frozen=True)
@@ -436,7 +439,31 @@ def build_failure_email(
     return message
 
 
+def _is_temporary_mail_error(error: OSError) -> bool:
+    """Whether sending again may work: not for a rejected login, sender or
+    recipient, nor for any other permanent (5xx) reply."""
+    if isinstance(error, smtplib.SMTPRecipientsRefused):
+        return all(code < 500 for code, _ in error.recipients.values())
+    if isinstance(error, smtplib.SMTPResponseException):
+        return error.smtp_code < 500
+    return not isinstance(error, smtplib.SMTPNotSupportedError)
+
+
 def send_email(message: EmailMessage, settings: MailSettings) -> None:
+    """Send ``message``, trying again after a temporary failure so that a
+    network hiccup does not throw away the finished analysis."""
+    for attempt, delay in enumerate((*MAIL_RETRY_DELAYS, None), start=1):
+        try:
+            _send_once(message, settings)
+            return
+        except OSError as error:  # includes every smtplib exception
+            if delay is None or not _is_temporary_mail_error(error):
+                raise
+            logger.warning("寄信失敗（第 %s 次），%s 秒後重試：%s", attempt, delay, error)
+            time.sleep(delay)
+
+
+def _send_once(message: EmailMessage, settings: MailSettings) -> None:
     with smtplib.SMTP_SSL(settings.host, settings.port, timeout=60) as smtp:
         smtp.login(settings.username, settings.password)
         smtp.send_message(message)

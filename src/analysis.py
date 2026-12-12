@@ -467,7 +467,8 @@ class ReportContext:
     every signal (see :func:`generate_signal_html_report`).
     ``target_price_method`` describes how the target prices were calculated,
     ``sector_flows`` adds the industry fund-flow chart and sheet, and
-    ``suggestion_tracking`` how earlier suggestions turned out.
+    ``suggestion_tracking`` how earlier suggestions turned out;
+    ``price_note`` says whether prices are adjusted (:mod:`src.price_adjustment`).
     """
 
     us_market_moves: list[UsMarketMove] | None = None
@@ -475,6 +476,7 @@ class ReportContext:
     target_price_method: str | None = None
     sector_flows: Sequence[SectorFlowReport] | None = None
     suggestion_tracking: SuggestionTracking | None = None
+    price_note: str | None = None
 
 
 def _check_frame_groups(
@@ -644,6 +646,7 @@ def run_analyze(
         sector_flows=context.sector_flows,
         suggestions=suggestions,
         suggestion_tracking=context.suggestion_tracking,
+        price_note=context.price_note,
     )
     logger.info("Saved the analysis report to %s", report_filename)
     return suggestions

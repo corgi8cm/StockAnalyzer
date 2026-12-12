@@ -3,6 +3,7 @@ import email
 import email.utils
 import io
 import re
+import smtplib
 import subprocess
 import zipfile
 from email import policy
@@ -308,6 +309,63 @@ def test_send_email_uses_ssl_login(monkeypatch: pytest.MonkeyPatch) -> None:
         ("send", message),
         ("quit",),
     ]
+
+
+def _failing_sends(monkeypatch: pytest.MonkeyPatch, *errors: Exception) -> tuple[list, list]:
+    """Make the first sends raise ``errors``; returns the attempts and waits."""
+    attempts: list[object] = []
+    waits: list[float] = []
+
+    def send(message: object, _settings: object) -> None:
+        attempts.append(message)
+        if len(attempts) <= len(errors):
+            raise errors[len(attempts) - 1]
+
+    monkeypatch.setattr(daily_report, "_send_once", send)
+    monkeypatch.setattr(daily_report.time, "sleep", waits.append)
+    return attempts, waits
+
+
+def test_send_email_retries_temporary_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts, waits = _failing_sends(
+        monkeypatch,
+        TimeoutError("slow"),
+        smtplib.SMTPServerDisconnected("gone"),
+        smtplib.SMTPRecipientsRefused({"a@example.com": (451, b"later")}),
+    )
+
+    daily_report.send_email(email.message.EmailMessage(), SETTINGS)
+
+    assert len(attempts) == 4
+    assert waits == list(daily_report.MAIL_RETRY_DELAYS)
+
+
+def test_send_email_gives_up_after_the_last_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts, _ = _failing_sends(monkeypatch, *[TimeoutError("slow")] * 9)
+
+    with pytest.raises(TimeoutError):
+        daily_report.send_email(email.message.EmailMessage(), SETTINGS)
+
+    assert len(attempts) == len(daily_report.MAIL_RETRY_DELAYS) + 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        smtplib.SMTPAuthenticationError(535, b"bad password"),
+        smtplib.SMTPRecipientsRefused({"a@example.com": (550, b"unknown user")}),
+        smtplib.SMTPNotSupportedError("no AUTH"),
+    ],
+)
+def test_send_email_does_not_retry_permanent_failures(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    attempts, waits = _failing_sends(monkeypatch, error)
+
+    with pytest.raises(type(error)):
+        daily_report.send_email(email.message.EmailMessage(), SETTINGS)
+
+    assert (len(attempts), waits) == (1, [])
 
 
 # --- main -------------------------------------------------------------------------

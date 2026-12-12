@@ -28,6 +28,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.price_adjustment import Adjustments, load_price_adjustments, price_factor
 from src.suggestions import TradeSuggestions
 
 logger = logging.getLogger(__name__)
@@ -167,7 +168,8 @@ def load_suggestion_tracking(
                 (first, end_date.isoformat(), *codes),
             )
         }
-    return _tracking(recorded, quotes, sessions, horizons, recent_days)
+        adjustments = load_price_adjustments(connection, codes)
+    return _tracking(recorded, quotes, sessions, horizons, recent_days, adjustments)
 
 
 def _tracking(
@@ -176,9 +178,18 @@ def _tracking(
     sessions: Sequence[str],
     horizons: Sequence[int],
     recent_days: int,
+    adjustments: Adjustments,
 ) -> SuggestionTracking:
     """``quotes`` maps (date, code) to (high, close); ``sessions`` are
-    ISO trading dates in order."""
+    ISO trading dates in order. Later prices are compared as if no dividend
+    or split (``adjustments``) had happened since the suggestion."""
+
+    def since(code: str, report_date: str, day: str) -> float:
+        return price_factor(
+            adjustments, code, datetime.date.fromisoformat(report_date),
+            datetime.date.fromisoformat(day),
+        )
+
     position = {session: index for index, session in enumerate(sessions)}
     by_day: dict[str, list[_Recorded]] = {}
     for item in recorded:
@@ -199,12 +210,17 @@ def _tracking(
                 exit_ = quotes.get((later[-1], item.code))
                 if entry is None or exit_ is None or entry[1] <= 0:
                     continue
-                change = (exit_[1] / entry[1] - 1) * 100
+                exit_close = exit_[1] / since(item.code, report_date, later[-1])
+                change = (exit_close / entry[1] - 1) * 100
                 returns.setdefault((item.side, horizon), []).append(change)
                 day_returns.setdefault((item.side, horizon), []).append(change)
                 if item.side == BUY and item.target_price is not None:
                     peak = max(
-                        (quotes[(day, item.code)][0] for day in later if (day, item.code) in quotes),
+                        (
+                            quotes[(day, item.code)][0] / since(item.code, report_date, day)
+                            for day in later
+                            if (day, item.code) in quotes
+                        ),
                         default=None,
                     )
                     if peak is not None:

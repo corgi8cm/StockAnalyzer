@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+import shioaji as sj
 
 from src.api import ApiManager, ConfigLoader
 
@@ -148,3 +149,59 @@ def test_api_manager_can_create_simulation_client(
 
     constructor.assert_called_once_with(simulation=True)
     assert manager.get_api() is api
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """The Shioaji client every ApiManager gets; waiting is skipped."""
+    api = Mock()
+    api.usage.return_value = SimpleNamespace(bytes=0, limit_bytes=1024, remaining_bytes=1024)
+    monkeypatch.setattr("src.api.sj.Shioaji", Mock(return_value=api))
+    monkeypatch.setattr(
+        ConfigLoader, "get_api_key",
+        staticmethod(lambda *_: {"api_key": "key", "secret_key": "secret"}),
+    )
+    monkeypatch.setattr("src.api.time.sleep", Mock())
+    return api
+
+
+def test_login_is_tried_again_after_a_connection_problem(client: Mock) -> None:
+    client.login.side_effect = [sj.ShioajiTimeoutError("slow"), ["account"]]
+    manager = ApiManager()
+
+    manager.login(Path("api.yaml"))
+
+    assert manager.accounts == ["account"]
+    assert client.login.call_count == 2
+
+
+def test_login_gives_up_after_the_last_retry(client: Mock) -> None:
+    client.login.side_effect = ConnectionError("offline")
+    manager = ApiManager()
+
+    with pytest.raises(ConnectionError, match="offline"):
+        manager.login(Path("api.yaml"))
+
+    assert client.login.call_count == 3
+    assert not manager.is_logged_in
+
+
+def test_a_rejected_key_is_not_tried_again(client: Mock) -> None:
+    client.login.side_effect = sj.AuthError("bad key")
+
+    with pytest.raises(sj.AuthError):
+        ApiManager().login(Path("api.yaml"))
+
+    client.login.assert_called_once()
+
+
+def test_unreadable_usage_stops_neither_login_nor_logout(client: Mock) -> None:
+    client.usage.side_effect = RuntimeError("usage unavailable")
+    manager = ApiManager()
+
+    manager.login(Path("api.yaml"))
+    assert manager.is_logged_in
+    manager.logout()
+
+    client.logout.assert_called_once_with()
+    assert not manager.is_logged_in
