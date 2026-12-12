@@ -46,6 +46,9 @@ class Retriever:
     CLOSE_CACHE_FILENAME = ".stock_close_cache.sqlite3"
     # Closes of the current session are not final until after-hours trading ends.
     SESSION_FINAL_TIME = datetime.time(14, 30)
+    # daily_quotes can stay empty for a while after the close, which looks the
+    # same as a holiday. Empty days this recent are requested again.
+    DAILY_QUOTES_RECHECK_EMPTY_DAYS = 14
     # Below this share of requested weekdays served by daily_quotes, assume the
     # API cannot reach that far back and fall back to 1-minute kbars.
     DAILY_QUOTES_MIN_COVERAGE = 0.5
@@ -152,8 +155,9 @@ class Retriever:
 
         Completed sessions (every stock, and also dates without data such as
         holidays) are cached in ``price_cache_path``, so later runs only
-        request dates they have not seen. Missing sessions are requested
-        newest first and requesting stops after
+        request dates they have not seen. Recent dates without data are
+        requested again (see ``DAILY_QUOTES_RECHECK_EMPTY_DAYS``). Missing
+        sessions are requested newest first and requesting stops after
         ``DAILY_QUOTES_MAX_CONSECUTIVE_FAILURES`` failures in a row.
 
         Returns ``None`` when fewer than ``DAILY_QUOTES_MIN_COVERAGE`` of the
@@ -354,7 +358,14 @@ class Retriever:
                 "FROM daily_quotes WHERE trade_date BETWEEN ? AND ?",
                 (first, last),
             ).fetchall()
-        known = {session for session in counts if session in session_set}
+        recheck_from = self._current_time().date() - datetime.timedelta(
+            days=self.DAILY_QUOTES_RECHECK_EMPTY_DAYS
+        )
+        known = {
+            session
+            for session, row_count in counts.items()
+            if session in session_set and (row_count > 0 or session < recheck_from)
+        }
         served = {session for session in known if counts[session] > 0}
         for trade_date, code, *values in quotes:
             session = datetime.date.fromisoformat(trade_date)
