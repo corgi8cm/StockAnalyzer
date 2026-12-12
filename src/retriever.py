@@ -197,7 +197,7 @@ class Retriever:
             for row in session_rows:
                 if row[0] in wanted:
                     rows[row[0]].append((session, *row[1:]))
-            if self._is_final_session(session.strftime("%Y%m%d")):
+            if self._is_cacheable_session(session, bool(session_rows)):
                 self._store_daily_quotes(session, session_rows)
             if index % self.DAILY_QUOTES_PROGRESS_EVERY == 0:
                 remaining = self._remaining_usage_bytes()
@@ -529,6 +529,17 @@ class Retriever:
         return trade_date < today or (
             trade_date == today and now.time() >= self.SESSION_FINAL_TIME
         )
+
+    def _is_cacheable_session(self, session: datetime.date, has_rows: bool) -> bool:
+        """Whether a ``daily_quotes`` reply for ``session`` can be cached.
+
+        The current day's reply can stay empty for a while after
+        :attr:`SESSION_FINAL_TIME`, so only an earlier day's empty reply is a
+        holiday.
+        """
+        if has_rows:
+            return self._is_final_session(session.strftime("%Y%m%d"))
+        return session < self._current_time().date()
 
     def _seed_close_cache_from_reports(
         self, connection: sqlite3.Connection

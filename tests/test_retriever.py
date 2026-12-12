@@ -674,6 +674,27 @@ def test_daily_quotes_requests_a_recent_empty_session_again(
     assert result["2330"].Close == [100.0, 101.0]
 
 
+def test_daily_quotes_rechecks_a_recent_session_cached_without_data(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The cache written before this fix holds 2026-12-11 with no rows; asking
+    # again repairs it, while older holidays stay cached.
+    responses = _quotes_by_date(WEEK_OF)
+    holiday, recent = datetime.date(2024, 1, 2), datetime.date(2024, 1, 5)
+    retriever, requests = _daily_quotes_retriever(monkeypatch, tmp_path, responses)
+    retriever._store_daily_quotes(holiday, [])
+    retriever._store_daily_quotes(recent, [])
+    for day in (datetime.date(2024, 1, 3), datetime.date(2024, 1, 4)):
+        retriever._store_daily_quotes(day, [("2330", 1.0, 1.0, 1.0, 1.0, 1.0)])
+    monkeypatch.setattr(retriever, "_current_time", lambda: datetime.datetime(2024, 1, 18, 17, 17))
+
+    result = retriever.get_daily_kbars_map(["2330"], recent, 3)
+
+    assert requests == [recent]
+    assert result is not None
+    assert pd.Timestamp(result["2330"].ts[-1]).date() == recent
+
+
 def test_daily_quotes_does_not_cache_session_still_trading(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
