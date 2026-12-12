@@ -66,7 +66,7 @@ def settings_path() -> Path:
 
 
 def legacy_settings_path() -> Path:
-    """Where versions before 4.23 kept the settings."""
+    """Where versions before 4.20 kept the settings."""
     return app_dir() / SETTINGS_FILENAME
 
 

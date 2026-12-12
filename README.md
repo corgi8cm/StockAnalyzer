@@ -215,7 +215,7 @@ python -m PyInstaller StockAnalyzer.spec --noconfirm
 
 - 安裝程式（`installer\StockAnalyzer.iss`）裝在目前使用者的 `%LOCALAPPDATA%\Programs\StockAnalyzer`，不需要系統管理員權限；會建立開始功能表捷徑，可選擇建立桌面捷徑，並可從「設定 → 應用程式」解除安裝。
 - 安裝新版直接執行新的安裝檔即可覆蓋（程式開著時會提示關閉）；設定在 `%APPDATA%\StockAnalyzer`、資料在自己選的工作資料夾，更新或解除安裝都不會動到。
-- 推送版本 tag（例如 `4.24.0`）時，GitHub Actions（`.github/workflows/release.yml`）會在 Windows 上跑測試、打包並把安裝檔附加到同名的 GitHub Release；在 Actions 頁面手動執行則只打包，安裝檔放在該次執行的 artifact。
+- 推送版本 tag（例如 `4.20.0`）時，GitHub Actions（`.github/workflows/release.yml`）會在 Windows 上跑測試、打包並把安裝檔附加到同名的 GitHub Release；在 Actions 頁面手動執行則只打包，安裝檔放在該次執行的 artifact。
 
 ### 每日自動報告（GitHub Actions）
 

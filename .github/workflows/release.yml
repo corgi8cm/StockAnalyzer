@@ -1,6 +1,6 @@
 name: Release
 
-# A version tag (git tag -a 4.24.0) builds the installer and attaches it to a
+# A version tag (git tag -a 4.20.0) builds the installer and attaches it to a
 # GitHub Release of that tag. Run by hand to build without releasing: the
 # installer is then only kept as a workflow artifact.
 on:

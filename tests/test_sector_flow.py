@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from src import analysis, sector_flow, workflow
+from src.paths import data_dir
 from src.price_adjustment import Adjustment
 from src.retriever import Retriever
 from src.sector_flow import (
@@ -356,6 +357,7 @@ def _download(monkeypatch: pytest.MonkeyPatch, update: Mock) -> Mock:
     from src.retriever import KbarsData
 
     kbars = KbarsData(Close=[100], Volume=[20], ts=[pd.Timestamp("2024-01-08").value])
+    monkeypatch.chdir(data_dir())  # the test's temporary folder
     retriever = Mock(price_cache_path=Path("cache.sqlite3"))
     retriever.get_daily_kbars_map.return_value = {"2330": kbars}
     retriever.get_close_series_map.return_value = {"2330": pd.Series([100])}

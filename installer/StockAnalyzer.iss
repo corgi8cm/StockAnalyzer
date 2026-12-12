@@ -2,7 +2,7 @@
 ; administrator rights, installed under %LOCALAPPDATA%\Programs.
 ; Built by scripts\build_installer.ps1, which passes the version and the
 ; folder PyInstaller produced:
-;   ISCC.exe /DAppVersion=4.24.0 /DSourceDir=<dist\StockAnalyzer> /DOutputDir=<folder> StockAnalyzer.iss
+;   ISCC.exe /DAppVersion=4.20.0 /DSourceDir=<dist\StockAnalyzer> /DOutputDir=<folder> StockAnalyzer.iss
 ; Settings live in %APPDATA%\StockAnalyzer and the working folder is chosen
 ; by the user, so updating or uninstalling never touches either.
 
