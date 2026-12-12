@@ -350,6 +350,21 @@ def test_gui_download_logs_out_even_when_no_data_is_returned(
     api_manager.logout.assert_called_once_with()
 
 
+def test_download_reports_its_own_error_when_the_logout_fails_too(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    api_manager = Mock()
+    api_manager.logout.side_effect = ConnectionError("logout failed")
+    monkeypatch.setattr(workflow, "ApiManager", lambda: api_manager)
+    monkeypatch.setattr(pd, "read_excel", lambda path: pd.DataFrame({"code": ["2330"], "name": ["TSMC"]}))
+    monkeypatch.setattr(workflow, "run_get_data", lambda *args: False)
+
+    with pytest.raises(RuntimeError, match="沒有取得任何股票資料"):
+        workflow.download_data("list.xlsx", "2026-10-15", 60, "key.yaml", "SecondKey")
+
+    assert "登出 Shioaji 失敗" in caplog.text
+
+
 def test_gui_fundamentals_rejects_same_output_paths(tmp_path: Path) -> None:
     output = str(tmp_path / "same.xlsx")
 

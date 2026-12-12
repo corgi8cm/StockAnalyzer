@@ -285,7 +285,9 @@ def _pair_long_trades(
             buys.append((fill.date, fill.price))
             continue
         if not buys:
-            logger.warning(
+            # A strategy often sells while flat, so this is not worth a warning:
+            # it used to be nearly every line of main.log.
+            logger.debug(
                 "Ignoring unmatched SELL signal for stock %s on %s",
                 code,
                 fill.signal_date or fill.date,

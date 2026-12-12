@@ -453,7 +453,12 @@ def _download(
         if not run_get_data(api, date, data_duration, codes):
             raise RuntimeError("沒有取得任何股票資料，因此未產生報表。")
     finally:
-        api_manager.logout()
+        # The data is already saved (or the download already failed, and that
+        # error is the one to report), so a failed logout is only logged.
+        try:
+            api_manager.logout()
+        except Exception:  # noqa: BLE001 - see above
+            logger.warning("下載後登出 Shioaji 失敗", exc_info=True)
 
 
 def _calculate(date: str, calculate_duration: int, config: AnalysisConfig) -> None:

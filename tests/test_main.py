@@ -63,6 +63,21 @@ def test_configure_logging_defaults_to_the_shipped_config(
     assert config["handlers"]["file"]["filename"] == "main.log"
 
 
+def test_the_log_survives_a_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "main.log").write_text("earlier run\n", encoding="utf-8")
+    settings = json.loads(main.resource_path("logging_config.json").read_text(encoding="utf-8"))
+    configurator = main.logging.config.DictConfigurator(settings)
+
+    handler = configurator.configure_handler(
+        {**configurator.config["handlers"]["file"], "formatter": None}
+    )
+    handler.emit(main.logging.LogRecord("x", 20, "", 0, "this run", None, None))
+    handler.close()
+
+    assert (tmp_path / "main.log").read_text(encoding="utf-8") == "earlier run\nthis run\n"
+
+
 def test_configure_logging_loads_dict_config_from_json(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

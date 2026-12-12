@@ -9,16 +9,20 @@
     },
     "handlers": {
         "file": {
-            "class": "logging.FileHandler",
+            "class": "logging.handlers.RotatingFileHandler",
             "level": "INFO",
             "formatter": "standard",
             "filename": "main.log",
-            "mode": "w",
-            "encoding": "utf-8"
+            "mode": "a",
+            "encoding": "utf-8",
+            "maxBytes": 2000000,
+            "backupCount": 3
         }
     },
     "root": {
         "level": "INFO",
-        "handlers": ["file"]
+        "handlers": [
+            "file"
+        ]
     }
 }

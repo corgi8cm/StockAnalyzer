@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,18 @@ def stock_contract(api: Any, code: str) -> Any | None:
     (Shioaji's ``StockInfo``), or ``None`` when Shioaji has no such stock."""
     base = api.contracts.get(code, security_type="STK")
     return None if base is None else api.contracts.info(base)
+
+
+# Login failures worth another try; a rejected key or permission is not.
+TEMPORARY_LOGIN_ERRORS = (
+    sj.ShioajiConnectionError,
+    sj.ShioajiTimeoutError,
+    sj.ServerError,
+    ConnectionError,
+    TimeoutError,
+)
+# Seconds to wait before each further login attempt.
+LOGIN_RETRY_DELAYS = (5, 20)
 
 
 class ConfigLoader:
@@ -105,30 +118,52 @@ class ApiManager:
             if simulation is None
             else sj.Shioaji(simulation=simulation)
         )
-        self.accounts = self.api.login(
-            key["api_key"],
-            key["secret_key"],
-        )
-        self.usage = self.api.usage()
+        self.accounts = self._login_with_retries(self.api, key)
         self.is_logged_in = True
-        logger.info(
-            f"已用 {self.usage.bytes / 1024 / 1024:.2f} MB / "
-            f"上限 {self.usage.limit_bytes / 1024 / 1024:.0f} MB / "
-            f"剩餘 {self.usage.remaining_bytes / 1024 / 1024:.2f} MB"
-        )
+        self.usage = self._read_usage()
+        if self.usage is not None:
+            logger.info(
+                f"已用 {self.usage.bytes / 1024 / 1024:.2f} MB / "
+                f"上限 {self.usage.limit_bytes / 1024 / 1024:.0f} MB / "
+                f"剩餘 {self.usage.remaining_bytes / 1024 / 1024:.2f} MB"
+            )
         return self.api
+
+    @staticmethod
+    def _login_with_retries(api: sj.Shioaji, key: Mapping[str, str]) -> object:
+        for attempt, delay in enumerate((*LOGIN_RETRY_DELAYS, None), start=1):
+            try:
+                return api.login(key["api_key"], key["secret_key"])
+            except TEMPORARY_LOGIN_ERRORS as error:
+                if delay is None:
+                    raise
+                logger.warning(
+                    "Shioaji 登入失敗（第 %s 次），%s 秒後重試：%s", attempt, delay, error
+                )
+                time.sleep(delay)
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _read_usage(self) -> Any:
+        """Today's traffic, or ``None``: it is only reported, so failing to
+        read it must not stop a login or a logout."""
+        try:
+            return self.api.usage() if self.api is not None else None
+        except Exception:  # noqa: BLE001 - see above
+            logger.warning("無法取得 Shioaji 流量資訊", exc_info=True)
+            return None
 
     def logout(self) -> None:
         """Logout from Shioaji API."""
         if self.api is not None and self.is_logged_in:
-            usage = self.api.usage()
-            previous_bytes = self.usage.bytes if self.usage is not None else usage.bytes
-            consumed_mb = (usage.bytes - previous_bytes) / 1024 / 1024
-            logger.info(
-                f"已消耗 {consumed_mb:.2f} MB / "
-                f"剩餘 {usage.remaining_bytes / 1024 / 1024:.2f} MB"
-            )
-            self.usage = usage
+            usage = self._read_usage()
+            if usage is not None:
+                previous_bytes = self.usage.bytes if self.usage is not None else usage.bytes
+                consumed_mb = (usage.bytes - previous_bytes) / 1024 / 1024
+                logger.info(
+                    f"已消耗 {consumed_mb:.2f} MB / "
+                    f"剩餘 {usage.remaining_bytes / 1024 / 1024:.2f} MB"
+                )
+                self.usage = usage
             self.api.logout()
             self.is_logged_in = False
             logger.info("Logged out from Shioaji API.")
