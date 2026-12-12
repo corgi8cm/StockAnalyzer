@@ -558,6 +558,7 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
         context=analysis.ReportContext(
             us_market_moves=moves,
             us_market_history=history,
+            price_note="adjusted",
         ),
     )
 
@@ -567,6 +568,7 @@ def test_run_analyze_forwards_us_market_data_to_html_report(
         "target_price_method": None,
         "backtest": AnalysisConfig().backtest,
         "sector_flows": None,
+        "price_note": "adjusted",
         "suggestions": TradeSuggestions(
             buys=[],
             sells=[],

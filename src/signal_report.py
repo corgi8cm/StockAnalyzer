@@ -134,6 +134,7 @@ def generate_signal_html_report(
     sector_flows: Sequence[SectorFlowReport] | None = None,
     suggestions: "TradeSuggestions | None" = None,
     suggestion_tracking: "SuggestionTracking | None" = None,
+    price_note: str | None = None,
 ) -> Path:
     """Write a dependency-free HTML report with close-price signal markers.
 
@@ -141,6 +142,8 @@ def generate_signal_html_report(
     period, below the US-market section. ``suggestions`` adds the buy and
     sell suggestions, linked to their stocks' charts, before the charts, and
     ``suggestion_tracking`` how earlier days' suggestions turned out.
+
+    ``price_note`` is shown below the introduction.
 
     Every signal shows its date's target price when the results have Target
     Price rows; ``target_price_method`` describes how they were calculated.
@@ -200,6 +203,7 @@ def generate_signal_html_report(
         f"<title>{REPORT_TITLE}</title><style>{REPORT_CSS}</style></head><body>"
         f"<h1>{REPORT_TITLE}（{date_columns[-1][0].isoformat()}）</h1>"
         f"{_REPORT_INTRO}"
+        f"{'' if price_note is None else f'<p>{html.escape(price_note)}</p>'}"
         f"{_target_price_note(target_price_method) if has_target_prices else ''}"
         f"{content}</body></html>"
     )

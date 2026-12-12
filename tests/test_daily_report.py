@@ -3,6 +3,7 @@ import email
 import email.utils
 import io
 import re
+import smtplib
 import subprocess
 import zipfile
 from email import policy
@@ -310,6 +311,63 @@ def test_send_email_uses_ssl_login(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
+def _failing_sends(monkeypatch: pytest.MonkeyPatch, *errors: Exception) -> tuple[list, list]:
+    """Make the first sends raise ``errors``; returns the attempts and waits."""
+    attempts: list[object] = []
+    waits: list[float] = []
+
+    def send(message: object, _settings: object) -> None:
+        attempts.append(message)
+        if len(attempts) <= len(errors):
+            raise errors[len(attempts) - 1]
+
+    monkeypatch.setattr(daily_report, "_send_once", send)
+    monkeypatch.setattr(daily_report.time, "sleep", waits.append)
+    return attempts, waits
+
+
+def test_send_email_retries_temporary_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts, waits = _failing_sends(
+        monkeypatch,
+        TimeoutError("slow"),
+        smtplib.SMTPServerDisconnected("gone"),
+        smtplib.SMTPRecipientsRefused({"a@example.com": (451, b"later")}),
+    )
+
+    daily_report.send_email(email.message.EmailMessage(), SETTINGS)
+
+    assert len(attempts) == 4
+    assert waits == list(daily_report.MAIL_RETRY_DELAYS)
+
+
+def test_send_email_gives_up_after_the_last_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempts, _ = _failing_sends(monkeypatch, *[TimeoutError("slow")] * 9)
+
+    with pytest.raises(TimeoutError):
+        daily_report.send_email(email.message.EmailMessage(), SETTINGS)
+
+    assert len(attempts) == len(daily_report.MAIL_RETRY_DELAYS) + 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        smtplib.SMTPAuthenticationError(535, b"bad password"),
+        smtplib.SMTPRecipientsRefused({"a@example.com": (550, b"unknown user")}),
+        smtplib.SMTPNotSupportedError("no AUTH"),
+    ],
+)
+def test_send_email_does_not_retry_permanent_failures(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    attempts, waits = _failing_sends(monkeypatch, error)
+
+    with pytest.raises(type(error)):
+        daily_report.send_email(email.message.EmailMessage(), SETTINGS)
+
+    assert (len(attempts), waits) == (1, [])
+
+
 # --- main -------------------------------------------------------------------------
 
 @pytest.fixture
@@ -594,6 +652,8 @@ def test_an_email_sent_before_the_session_was_final_does_not_count(tmp_path: Pat
         (datetime.datetime(2026, 11, 4, 2, 28), D(2026, 11, 3)),
         (datetime.datetime(2026, 11, 4, 14, 29), D(2026, 11, 3)),
         (datetime.datetime(2026, 11, 7, 1, 0), D(2026, 11, 6)),   # Saturday
+        (datetime.datetime(2026, 11, 7, 14, 34), D(2026, 11, 6)),
+        (datetime.datetime(2026, 11, 8, 18, 0), D(2026, 11, 6)),  # Sunday
         (datetime.datetime(2026, 11, 9, 1, 0), D(2026, 11, 6)),   # Monday
     ],
 )
@@ -624,6 +684,56 @@ def test_main_records_the_sent_email(monkeypatch: pytest.MonkeyPatch, sent: list
     assert daily_report.main(["--date", "2026-11-02"], ENV) == 0
 
     assert daily_report.report_already_sent(_cache(), D(2026, 11, 2))
+
+
+def test_quotes_may_be_late_until_1700_of_the_report_date() -> None:
+    def late(*now: int) -> bool:
+        return daily_report.quotes_may_be_late(
+            D(2026, 12, 11), datetime.datetime(*now, tzinfo=TAIPEI)  # type: ignore[misc]
+        )
+
+    assert late(2026, 12, 11, 14, 36)
+    assert not late(2026, 12, 11, 17, 0)
+    assert not late(2026, 12, 12, 10, 29)
+
+
+def test_main_leaves_a_day_without_published_quotes_to_a_later_run(
+    monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    # 2026-12-11: a delayed run started at 14:36, found no quotes yet, and its
+    # holiday notice made every later run skip the day.
+    day = D(2026, 12, 11)
+    args = ["--date", day.isoformat(), "--skip-if-sent"]
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda d, *_: DailyResult(d, False))
+    monkeypatch.setattr(
+        daily_report, "taipei_now", lambda *_: datetime.datetime(2026, 12, 11, 14, 36)
+    )
+
+    assert daily_report.main(args, ENV) == 0
+    assert sent == []
+    assert not daily_report.report_already_sent(_cache(), day)
+
+    monkeypatch.setattr(
+        daily_report, "taipei_now", lambda *_: datetime.datetime(2026, 12, 11, 17, 20)
+    )
+    assert daily_report.main(args, ENV) == 0
+    assert len(sent) == 1
+    assert daily_report.report_already_sent(_cache(), day)
+
+
+def test_main_manual_run_without_published_quotes_emails_but_does_not_record(
+    monkeypatch: pytest.MonkeyPatch, sent: list
+) -> None:
+    day = D(2026, 12, 11)
+    monkeypatch.setattr(daily_report, "run_daily_analysis", lambda d, *_: DailyResult(d, False))
+    monkeypatch.setattr(
+        daily_report, "taipei_now", lambda *_: datetime.datetime(2026, 12, 11, 14, 36)
+    )
+
+    assert daily_report.main(["--date", day.isoformat()], ENV) == 0
+
+    assert len(sent) == 1
+    assert not daily_report.report_already_sent(_cache(), day)
 
 
 def test_main_skip_if_sent_exits_without_running_or_emailing(

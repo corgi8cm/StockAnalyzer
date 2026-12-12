@@ -10,6 +10,7 @@ api_key.yaml
 .vscode
 *.xlsx
 *.log
+*.log.*
 .stock_close_cache.sqlite3
 *.html
 repomix-output.xml

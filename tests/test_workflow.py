@@ -1,3 +1,4 @@
+import datetime
 from pathlib import Path
 from typing import Callable
 from unittest.mock import Mock, call
@@ -350,6 +351,21 @@ def test_gui_download_logs_out_even_when_no_data_is_returned(
     api_manager.logout.assert_called_once_with()
 
 
+def test_download_reports_its_own_error_when_the_logout_fails_too(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    api_manager = Mock()
+    api_manager.logout.side_effect = ConnectionError("logout failed")
+    monkeypatch.setattr(workflow, "ApiManager", lambda: api_manager)
+    monkeypatch.setattr(pd, "read_excel", lambda path: pd.DataFrame({"code": ["2330"], "name": ["TSMC"]}))
+    monkeypatch.setattr(workflow, "run_get_data", lambda *args: False)
+
+    with pytest.raises(RuntimeError, match="沒有取得任何股票資料"):
+        workflow.download_data("list.xlsx", "2026-10-15", 60, "key.yaml", "SecondKey")
+
+    assert "登出 Shioaji 失敗" in caplog.text
+
+
 def test_gui_fundamentals_rejects_same_output_paths(tmp_path: Path) -> None:
     output = str(tmp_path / "same.xlsx")
 
@@ -662,7 +678,7 @@ def test_analyze_workflow_aligns_close_prices_to_calculation_dates(
             return volume
         if sheet_name == "Volume Moving Average":
             return volume_ma
-        if sheet_name in {"Target Prices", "Target Price Strategy"}:
+        if sheet_name in {"Target Prices", "Target Price Strategy", "價格還原"}:
             raise ValueError(f"Worksheet named '{sheet_name}' not found")
         raise AssertionError(f"Unexpected workbook sheet: {sheet_name}")
 
@@ -1127,3 +1143,43 @@ def test_analyze_tracks_earlier_suggestions_and_records_this_runs(
     load.assert_called_once_with(cache, datetime.date(2026, 10, 15))
     assert captured["suggestion_tracking"] is tracking
     assert recorded_suggestions == [(cache, datetime.date(2026, 10, 15), suggestions)]
+
+
+def test_run_get_data_writes_adjusted_prices(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from src import price_adjustment
+
+    monkeypatch.chdir(tmp_path)
+    par_value = next(s for s in price_adjustment.SOURCES if s.key == "tpex_par_value")
+
+    def get(url: str, **_kwargs: object) -> object:
+        rows = [["1150810", "5904", "720.00", "72.00"]] if url == par_value.url else []
+        table = {
+            "fields": [par_value.date, par_value.code, par_value.close_before, par_value.reference],
+            "data": rows,
+        }
+        return Mock(json=lambda: {"stat": "ok", "tables": [table]})
+
+    monkeypatch.setattr(price_adjustment, "_http_get", get)
+    monkeypatch.setattr(price_adjustment, "taipei_today", lambda: datetime.date(2026, 8, 10))
+    days = ["2026-08-07", "2026-08-10"]
+    prices = [720.0, 79.2]
+    monkeypatch.setattr(
+        workflow.Retriever, "get_daily_kbars_map",
+        lambda *_: {"5904": KbarsData(
+            Close=prices, Volume=[10, 100], ts=[pd.Timestamp(day).value for day in days],
+            Open=prices, High=prices, Low=prices,
+        )},
+    )
+
+    assert workflow.run_get_data(
+        Mock(), "2026-08-10", 2, pd.DataFrame({"code": ["5904"], "name": ["寶雅"]})
+    )
+
+    (path,) = tmp_path.glob("output/*_stock_data.xlsx")
+    sheets = pd.read_excel(path, sheet_name=None, dtype={"code": str, "股票代號": str})
+    assert sheets["Close Prices"].iloc[0].tolist() == ["5904", "寶雅", 72.0, 79.2]
+    assert sheets["Open Prices"].iloc[0].tolist() == ["5904", "寶雅", 72.0, 79.2]
+    assert sheets["Volume"].iloc[0].tolist() == ["5904", "寶雅", 100, 100]
+    assert sheets["價格還原"].iloc[0].tolist() == ["5904", "寶雅", "2026-08-10", "上櫃面額變更", 0.1]
