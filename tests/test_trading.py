@@ -44,6 +44,32 @@ def test_build_order_recommendations_uses_min_buy_and_max_sell_prices() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("code", "price", "buy", "sell"),
+    [
+        ("2330", 1004.2871, 1000, 1005),
+        ("2330", 1005, 1005, 1005),
+        ("2454", 567.3, 567, 568),
+        ("2317", 210.6, 210.5, 211),
+        ("2603", 66.3997, 66.3, 66.4),
+        ("1101", 23.2517, 23.25, 23.3),
+        ("2911", 7.2345, 7.23, 7.24),
+        ("0056", 36.4821, 36.48, 36.49),
+        ("0050", 71.234, 71.2, 71.25),
+        ("1101", 0.001, 0.01, 0.01),
+    ],
+)
+def test_order_prices_are_on_the_exchange_price_steps(
+    code: str, price: float, buy: float, sell: float
+) -> None:
+    """Closes adjusted for dividends are usually between two steps."""
+    for action, expected in (("BUY", buy), ("SELL", sell)):
+        (order,) = build_order_recommendations(
+            [TradeSignal(code, "x", action, "2026-10-15", price, 0)]
+        )
+        assert order.price == expected
+
+
 def test_build_order_recommendations_rejects_mixed_directions() -> None:
     signals = [
         TradeSignal("2330", "TSMC", "BUY", "2026-10-15", 100, 0),

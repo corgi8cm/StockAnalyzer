@@ -6,6 +6,7 @@ import json
 import logging
 import math
 from dataclasses import asdict, dataclass
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,14 @@ logger = logging.getLogger(__name__)
 # Append-only JSON Lines record of every order attempt and its outcome,
 # kept in the working folder.
 ORDER_AUDIT_FILENAME = "order_audit.jsonl"
+# Price steps of Taiwan stocks: below each price, its step; 5 from 1,000 up.
+_STOCK_TICKS = (
+    (10, Decimal("0.01")),
+    (50, Decimal("0.05")),
+    (100, Decimal("0.1")),
+    (500, Decimal("0.5")),
+    (1000, Decimal(1)),
+)
 
 
 def order_audit_path() -> Path:
@@ -68,6 +77,28 @@ class OrderSetup:
     recommendations: list[OrderRecommendation]
 
 
+def price_tick(code: str, price: Decimal) -> Decimal:
+    """The exchange's price step for ``code`` at ``price``; ETFs (codes
+    starting with ``00``) have their own."""
+    if code.startswith("00"):
+        return Decimal("0.01") if price < 50 else Decimal("0.05")
+    for limit, tick in _STOCK_TICKS:
+        if price < limit:
+            return tick
+    return Decimal(5)
+
+
+def _on_tick(code: str, price: float, action: str) -> float:
+    """``price`` on the exchange's price steps: an adjusted past close (see
+    ``src.price_adjustment``) is usually between two. Rounded down for a buy
+    and up for a sell, so the limit is never worse than ``price``."""
+    exact = Decimal(str(price))
+    tick = price_tick(code, exact)
+    rounding = ROUND_FLOOR if action == "BUY" else ROUND_CEILING
+    steps = (exact / tick).to_integral_value(rounding=rounding)
+    return float(max(steps, Decimal(1)) * tick)
+
+
 def build_order_recommendations(
     signals: list[TradeSignal],
 ) -> list[OrderRecommendation]:
@@ -87,7 +118,9 @@ def build_order_recommendations(
         prices = [signal.close_price for signal in stock_signals]
         if not all(math.isfinite(price) and price > 0 for price in prices):
             raise ValueError(f"股票 {code} 的訊號收盤價無效。")
-        recommendation = min(prices) if action == "BUY" else max(prices)
+        recommendation = _on_tick(
+            code, min(prices) if action == "BUY" else max(prices), action
+        )
         latest_signal = max(
             stock_signals, key=lambda signal: signal.signal_date
         )

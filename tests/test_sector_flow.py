@@ -11,6 +11,7 @@ import pandas as pd
 import pytest
 
 from src import analysis, sector_flow, workflow
+from src.price_adjustment import Adjustment
 from src.retriever import Retriever
 from src.sector_flow import (
     SectorFlow,
@@ -417,3 +418,19 @@ def test_analyze_step_passes_flows_from_the_working_folder_cache(
 
     load.assert_called_once_with(tmp_path / ".stock_close_cache.sqlite3", D(2026, 10, 15))
     assert captured["sector_flows"] is flows
+
+
+def test_a_dividend_is_not_a_fall_of_the_industry() -> None:
+    quotes = _quotes(
+        [(session, "2330", 100.0, 10.0) for session in SESSIONS[1:]]
+        + [(SESSIONS[0], "2330", 95.0, 10.0)]
+    )
+    dividend = Adjustment("2330", SESSIONS[0], 0.95, "twse_dividend")
+
+    raw = sector_flow_report(quotes, INDUSTRIES, SESSIONS, period=1)
+    adjusted = sector_flow_report(
+        quotes, INDUSTRIES, SESSIONS, period=1, adjustments={"2330": [dividend]}
+    )
+
+    assert raw is not None and raw.flows[0].change_percent == pytest.approx(-5)
+    assert adjusted is not None and adjusted.flows[0].change_percent == pytest.approx(0)

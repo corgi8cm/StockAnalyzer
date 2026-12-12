@@ -36,6 +36,7 @@ from src.constants import (
     SHEET_MACD_HISTOGRAM,
     SHEET_MACD_SIGNAL,
     SHEET_OPEN_PRICES,
+    SHEET_PRICE_ADJUSTMENTS,
     SHEET_SHORT_BIAS_RATIOS,
     SHEET_SHORT_TERM_RSI,
     SHEET_TARGET_PRICE_STRATEGY,
@@ -59,6 +60,7 @@ from src.parser import (
     target_price_settings,
 )
 from src.paths import data_dir, dated_output
+from src.price_adjustment import adjust_prices, adjustment_sheet, describe_adjustments
 from src.report_generator import (
     CalculationReportBuilder,
     FundamentalsReportBuilder,
@@ -170,6 +172,15 @@ def run_get_data(
     else:
         logger.info("已更新 %s 檔股票的產業分類", saved)
 
+    adjustments: pd.DataFrame | None = None
+    try:
+        prices = adjust_prices(kbars_dict, retriever.price_cache_path, date)
+    except Exception:  # noqa: BLE001 - raw prices are better than no report
+        logger.warning("無法還原除權息與分割，改用未還原的股價。", exc_info=True)
+    else:
+        kbars_dict = prices.kbars
+        adjustments = adjustment_sheet(prices, dict(zip(df_codes["code"], df_codes["name"])))
+
     close_series_map = retriever.get_close_series_map(kbars_dict)
     volume_series_map = retriever.get_volume_series_map(kbars_dict)
     open_series_map = retriever.get_open_series_map(kbars_dict)
@@ -190,6 +201,8 @@ def run_get_data(
     stock_report_builder.register_sheet(SHEET_OPEN_PRICES, open_series_map)
     stock_report_builder.register_sheet(SHEET_HIGH_PRICES, high_series_map)
     stock_report_builder.register_sheet(SHEET_LOW_PRICES, low_series_map)
+    if adjustments is not None:
+        stock_report_builder.register_sheet(SHEET_PRICE_ADJUSTMENTS, adjustments)
     stock_report_builder.build(date.strftime("%Y-%m-%d"))
     return True
 
@@ -593,6 +606,9 @@ def _analyze(
             target_price_method=target_price_method,
             sector_flows=sector_flows,
             suggestion_tracking=suggestion_tracking,
+            price_note=describe_adjustments(
+                _read_optional_sheet(stock_data, SHEET_PRICE_ADJUSTMENTS)
+            ),
         ),
         rule_votes=custom_rules.votes,
         extra_sheets=custom_rules.sheets,
