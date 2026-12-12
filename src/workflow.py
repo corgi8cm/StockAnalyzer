@@ -81,6 +81,7 @@ from src.sector_flow import load_sector_flows, update_stock_industries
 from src.signal_report import (
     summarize_analyze_signals,
 )
+from src.statement_source import download_statements
 from src.suggestion_history import load_suggestion_tracking, record_suggestions
 from src.suggestions import build_trade_suggestions
 from src.tracker import BottomRebound, MACDTracker, VolumeChipOscillationTracker
@@ -417,13 +418,44 @@ def generate_fundamentals_and_filter(
     fundamentals_output: str,
     stock_list_output: str,
 ) -> None:
-    fundamentals_path = Path(fundamentals_output)
-    stock_list_path = Path(stock_list_output)
-    if fundamentals_path.resolve() == stock_list_path.resolve():
-        raise ValueError("基本面報表與篩選清單必須使用不同的輸出檔案。")
+    fundamentals_path, stock_list_path = _fundamentals_outputs(
+        fundamentals_output, stock_list_output
+    )
     fundamentals = run_fundamentals_report(
         income, balance, cash, str(fundamentals_path)
     )
+    _write_stock_list(fundamentals, num, stock_list_path)
+
+
+def download_fundamentals_and_filter(
+    num: int, fundamentals_output: str, stock_list_output: str
+) -> None:
+    """The same from the newest statements of all listed and OTC companies."""
+    fundamentals_path, stock_list_path = _fundamentals_outputs(
+        fundamentals_output, stock_list_output
+    )
+    statements = download_statements()
+    fundamentals = FundamentalsReportBuilder.build_from_frames(
+        statements.income, statements.balance, statements.cash
+    )
+    fundamentals.insert(2, "市場", fundamentals["code"].map(statements.markets))
+    fundamentals.insert(3, "財報季度", statements.quarter.label)
+    fundamentals.to_excel(fundamentals_path, index=False)
+    logger.info(
+        "%s 基本面報表已匯出：%s；共 %s 家公司",
+        statements.quarter.label, fundamentals_path, len(fundamentals),
+    )
+    _write_stock_list(fundamentals, num, stock_list_path)
+
+
+def _fundamentals_outputs(fundamentals_output: str, stock_list_output: str) -> tuple[Path, Path]:
+    fundamentals_path, stock_list_path = Path(fundamentals_output), Path(stock_list_output)
+    if fundamentals_path.resolve() == stock_list_path.resolve():
+        raise ValueError("基本面報表與篩選清單必須使用不同的輸出檔案。")
+    return fundamentals_path, stock_list_path
+
+
+def _write_stock_list(fundamentals: pd.DataFrame, num: int, stock_list_path: Path) -> None:
     ranked = filter_fundamentals(fundamentals, num)
     with pd.ExcelWriter(stock_list_path, engine="openpyxl") as writer:
         ranked.to_excel(writer, sheet_name=SHEET_FUNDAMENTALS, index=False)
@@ -771,6 +803,7 @@ def build_handlers() -> dict[str, Callable[..., object]]:
     """Return the GUI action handlers keyed by action name."""
     return {
         "fundamentals": generate_fundamentals_and_filter,
+        "download_fundamentals": download_fundamentals_and_filter,
         "full_analysis": run_full_analysis,
         "download_data": download_data,
         "calculate": calculate,

@@ -398,6 +398,7 @@ def test_prepare_orders_builds_recommendations_and_connects(
 def test_build_handlers_exposes_every_gui_action() -> None:
     assert set(workflow.build_handlers()) == {
         "fundamentals",
+        "download_fundamentals",
         "full_analysis",
         "download_data",
         "calculate",

@@ -61,34 +61,46 @@ class FundamentalsReportBuilder:
         ):
             raise ValueError("Income, balance, and cash flow files must be set")
 
-        # Read files
-        df_inc = CSVReader.read_auto_encoding(self.income_file)
-        df_bal = CSVReader.read_auto_encoding(self.balance_file)
-        df_cash = CSVReader.read_auto_encoding(self.cash_file)
+        output_df = self.build_from_frames(
+            CSVReader.read_auto_encoding(self.income_file),
+            CSVReader.read_auto_encoding(self.balance_file),
+            CSVReader.read_auto_encoding(self.cash_file),
+        )
 
+        if self.output_file:
+            output_df.to_excel(self.output_file, index=False)
+            logger.info(f"Saved fundamentals report to {self.output_file}")
+
+        return output_df
+
+    @classmethod
+    def build_from_frames(
+        cls, df_inc: pd.DataFrame, df_bal: pd.DataFrame, df_cash: pd.DataFrame
+    ) -> pd.DataFrame:
+        """The fundamentals report of statements that are already read."""
         # Clean column names
         df_inc.columns = df_inc.columns.str.strip()
         df_bal.columns = df_bal.columns.str.strip()
         df_cash.columns = df_cash.columns.str.strip()
 
         # Extract income data
-        inc_clean = self._extract_income_data(df_inc)
+        inc_clean = cls._extract_income_data(df_inc)
 
         # Extract balance data
-        bal_clean = self._extract_balance_data(df_bal)
+        bal_clean = cls._extract_balance_data(df_bal)
 
         # Extract cash data
-        cash_clean = self._extract_cash_data(df_cash)
+        cash_clean = cls._extract_cash_data(df_cash)
 
         # Merge data
         df_financial = pd.merge(inc_clean, bal_clean, on="code", how="inner")
         df_financial = pd.merge(df_financial, cash_clean, on="code", how="inner")
 
         # Calculate financial metrics
-        df_financial = self._calculate_metrics(df_financial)
+        df_financial = cls._calculate_metrics(df_financial)
 
         # Prepare output
-        output_df = df_financial[
+        return df_financial[
             [
                 "code",
                 "name",
@@ -100,11 +112,15 @@ class FundamentalsReportBuilder:
             ]
         ].copy()
 
-        if self.output_file:
-            output_df.to_excel(self.output_file, index=False)
-            logger.info(f"Saved fundamentals report to {self.output_file}")
-
-        return output_df
+    @staticmethod
+    def _parent_share(df: pd.DataFrame, parent: str, total: str) -> pd.Series:
+        """The ``parent`` column, or ``total`` where it is blank: companies
+        without minority shareholders often file only the total."""
+        values = df[parent]
+        if total in df:
+            blank = values.isna() | values.astype(str).str.strip().isin(("", "-", "--"))
+            values = values.mask(blank, df[total])
+        return NumericConverter.to_num(values)
 
     @staticmethod
     def _extract_income_data(df: pd.DataFrame) -> pd.DataFrame:
@@ -116,7 +132,9 @@ class FundamentalsReportBuilder:
         inc_clean["operating_income"] = NumericConverter.to_num(df["營業利益（損失）"])
         inc_clean["pretax_income"] = NumericConverter.to_num(df["稅前淨利（淨損）"])
         inc_clean["tax_expense"] = NumericConverter.to_num(df["所得稅費用（利益）"])
-        inc_clean["net_income_parent"] = NumericConverter.to_num(df["淨利（淨損）歸屬於母公司業主"])
+        inc_clean["net_income_parent"] = FundamentalsReportBuilder._parent_share(
+            df, "淨利（淨損）歸屬於母公司業主", "本期淨利（淨損）"
+        )
         return inc_clean
 
     @staticmethod
@@ -126,7 +144,9 @@ class FundamentalsReportBuilder:
         bal_clean["code"] = df["公司代號"].astype(str).str.strip()
         bal_clean["total_assets"] = NumericConverter.to_num(df["資產總計"])
         bal_clean["current_liabilities"] = NumericConverter.to_num(df["流動負債"])
-        bal_clean["equity_parent"] = NumericConverter.to_num(df["歸屬於母公司業主之權益合計"])
+        bal_clean["equity_parent"] = FundamentalsReportBuilder._parent_share(
+            df, "歸屬於母公司業主之權益合計", "權益總計"
+        )
         return bal_clean
 
     @staticmethod
