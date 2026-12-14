@@ -11,6 +11,7 @@ import pytest
 from src.gui import StockAnalyzerGUI
 from src.gui import analysis_picker as picker_module
 from src.gui import home_tab as home_module
+from src.gui import stock_list_picker as list_module
 from src.gui.analysis_picker import (
     NO_RESULT,
     analysis_results,
@@ -47,7 +48,18 @@ class Var:
 
 
 @pytest.fixture
-def output(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+def settings(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """The saved settings, kept in memory."""
+    saved: dict[str, object] = {}
+    monkeypatch.setattr(list_module, "load_settings", lambda: dict(saved))
+    monkeypatch.setattr(list_module, "update_settings", lambda **values: saved.update(values))
+    return saved
+
+
+@pytest.fixture
+def output(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, settings: dict[str, object]
+) -> Path:
     monkeypatch.chdir(tmp_path)
     folder = tmp_path / "output"
     folder.mkdir()
@@ -253,7 +265,10 @@ def _home(output: Path, date: str = "2026-12-05") -> StockAnalyzerGUI:
     app.running = False
     app.messages = Mock()
     app.handlers = {step.action: Mock() for step in STEPS}
-    app.fields = {"download_data": {"date": (None, Var(date))}}  # type: ignore[dict-item]
+    stocks = _touch(output.parent / "stocks.xlsx", 500)
+    app.fields = {  # type: ignore[dict-item]
+        "download_data": {"date": (None, Var(date)), "from_list": (None, Var(str(stocks)))}
+    }
     app.analysis_file_var = Var()  # type: ignore[assignment]
     app.home_run_button = Mock()
     app.home_hint_var = Var()  # type: ignore[assignment]
@@ -345,6 +360,132 @@ def test_run_today_stops_on_bad_input(monkeypatch: pytest.MonkeyPatch, output: P
     app.running = True
     app._run_today()
     app._collect_values.assert_not_called()
+
+
+# --- the stock list ---------------------------------------------------------
+
+
+def _with_picker(output: Path) -> StockAnalyzerGUI:
+    app = _home(output)
+    app.stock_list_choice_var = Var()  # type: ignore[assignment]
+    app.stock_list_combo = Mock()
+    return app
+
+
+def _pick(monkeypatch: pytest.MonkeyPatch, path: str) -> Mock:
+    dialog = Mock(return_value=path)
+    monkeypatch.setattr(list_module.filedialog, "askopenfilename", dialog)
+    return dialog
+
+
+def test_run_without_a_list_asks_for_it_on_the_home_tab(
+    monkeypatch: pytest.MonkeyPatch, output: Path, settings: dict[str, object]
+) -> None:
+    app = _home(output)
+    variable = app.fields["download_data"]["from_list"][1]
+    stocks = variable.get()
+    variable.set("")
+    dialog = _pick(monkeypatch, "")
+
+    app._run_today()  # cancelled
+    dialog.assert_called_once()
+    app._run_in_background.assert_not_called()
+
+    _pick(monkeypatch, stocks)
+    app._run_today()
+    assert variable.get() == stocks
+    assert settings["stock_list"] == stocks
+    app._run_in_background.assert_called_once()
+    app._select_tab.assert_not_called()
+
+
+def test_a_deleted_list_is_explained_before_asking(
+    monkeypatch: pytest.MonkeyPatch, output: Path
+) -> None:
+    warning = Mock()
+    monkeypatch.setattr(list_module.messagebox, "showwarning", warning)
+    dialog = _pick(monkeypatch, "")
+    app = _home(output)
+    app._start = Mock()  # type: ignore[method-assign]
+    Path(app.fields["download_data"]["from_list"][1].get()).unlink()
+
+    app._run_step("download_data")
+    warning.assert_called_once()
+    dialog.assert_called_once()
+    app._start.assert_not_called()
+
+    app._run_step("calculate")  # needs no list
+    app._start.assert_called_once_with("calculate")
+
+
+def test_picker_offers_the_lists_used_before(
+    monkeypatch: pytest.MonkeyPatch, output: Path, tmp_path: Path, settings: dict[str, object]
+) -> None:
+    app = _with_picker(output)
+    first = app._stock_list_path()
+    second = str(_touch(tmp_path / "other.xlsx", 1_000))
+    screened = _touch(tmp_path / "filtered.xlsx", 1_000)
+    app.fields["fundamentals"] = {"stock_list_output": (None, Var(str(screened)))}  # type: ignore[dict-item]
+    _pick(monkeypatch, second)
+
+    app._browse_stock_list()
+    app._refresh_stock_lists()
+
+    assert app._stock_list_path() == second
+    assert app.stock_list_choice_var.get() == "other.xlsx"
+    assert settings["recent_stock_lists"] == [second, first]
+    app.stock_list_combo.configure.assert_called_with(
+        values=["other.xlsx", "stocks.xlsx", "filtered.xlsx"]
+    )
+
+    app.stock_list_choice_var.set("stocks.xlsx")
+    app._choose_stock_list()
+    assert app._stock_list_path() == first
+    assert settings["recent_stock_lists"] == [first, second]
+
+    app.fields["download_data"]["from_list"][1].set("")
+    app._refresh_stock_lists()
+    assert app.stock_list_choice_var.get() == list_module.NO_LIST
+
+
+def test_lists_with_the_same_name_show_their_folder(tmp_path: Path) -> None:
+    paths = []
+    for folder in ("a", "b"):
+        (tmp_path / folder).mkdir()
+        paths.append(str(_touch(tmp_path / folder / "stocks.xlsx", 1_000)))
+
+    choices = list_module.list_choices([*paths, paths[0], str(tmp_path / "gone.xlsx")])
+
+    assert list(choices.values()) == paths
+    assert all(str(Path(path).parent) in text for text, path in choices.items())
+
+
+def test_another_list_makes_every_step_stale(
+    output: Path, tmp_path: Path, settings: dict[str, object]
+) -> None:
+    date = "2026-12-05"
+    _write_steps(output, date, 1_000, 2_000, 3_000)
+    used = str(_touch(tmp_path / "used.xlsx", 500))
+    other = str(_touch(tmp_path / "other.xlsx", 500))
+    assert pending_actions(step_states(date, output, other)) == []  # nothing recorded
+
+    download = list_module.recording_download(Mock(return_value="done"))
+    assert download(date=date, from_list=used) == "done"
+
+    assert pending_actions(step_states(date, output, used)) == []
+    states = step_states(date, output, other)
+    assert [s.state for s in states] == [STALE] * 3
+    assert "股票清單" in states[0].status
+    # The same list, written again after the download.
+    os.utime(used, (1_500, 1_500))
+    assert [s.state for s in step_states(date, output, used)] == [STALE] * 3
+
+
+def test_a_failed_download_is_not_recorded(settings: dict[str, object]) -> None:
+    download = list_module.recording_download(Mock(side_effect=RuntimeError("boom")))
+    with pytest.raises(RuntimeError):
+        download(date="2026-12-05", from_list="x.xlsx")
+    assert settings == {}
 
 
 def test_load_summary_once_per_file_version(output: Path) -> None:
@@ -471,6 +612,8 @@ def test_real_gui_opens_on_the_home_tab_with_the_log_hidden(
     assert str(real_gui.log_pane) in real_gui.panes.panes()
     real_gui._toggle_log()
     assert str(real_gui.log_pane) not in real_gui.panes.panes()
+
+    assert real_gui.stock_list_combo.winfo_exists()
 
     real_gui._select_tab("買賣建議")
     assert notebook.tab(notebook.select(), "text") == "買賣建議"
