@@ -21,6 +21,7 @@ from src.constants import (
     STOCK_DATA_FILENAME_SUFFIX,
 )
 from src.gui.analysis_picker import AnalysisPicker
+from src.gui.stock_list_picker import StockListPicker, list_changed, recording_download
 from src.gui.theme import FONT, Palette, on_theme_change, palette
 from src.gui.workflow_tab import WorkflowTab
 from src.paths import OUTPUT_DIRNAME, load_settings, save_settings
@@ -56,22 +57,27 @@ class StepState:
     step: Step
     state: str  # DONE, STALE (redo: the step before is newer) or PENDING
     finished_at: datetime.datetime | None = None
+    list_changed: bool = False  # STALE because of another stock list
 
     @property
     def status(self) -> str:
         if self.state == PENDING:
             return "尚未執行"
         when = self.finished_at.strftime("%m/%d %H:%M") if self.finished_at else ""
+        if self.state == STALE and self.list_changed:
+            return "需重新執行（股票清單已更換或更新）"
         if self.state == STALE:
             return f"需重新執行（{when} 之後前一步已更新）"
         return f"已完成 {when}"
 
 
-def step_states(date: str, folder: Path) -> list[StepState]:
-    """Which of today's steps have their file for ``date`` in ``folder``."""
+def step_states(date: str, folder: Path, stock_list: str = "") -> list[StepState]:
+    """Which of today's steps have their file for ``date`` in ``folder``;
+    all are to be redone when they were made from another stock list."""
+    changed = list_changed(stock_list, date, folder / f"{date}{STEPS[0].suffix}")
     states: list[StepState] = []
     previous: float | None = None
-    previous_done = True
+    previous_done = not changed
     for step in STEPS:
         path = folder / f"{date}{step.suffix}"
         if not path.is_file():
@@ -81,7 +87,12 @@ def step_states(date: str, folder: Path) -> list[StepState]:
         modified = path.stat().st_mtime
         fresh = previous_done and (previous is None or modified >= previous)
         states.append(
-            StepState(step, DONE if fresh else STALE, datetime.datetime.fromtimestamp(modified))
+            StepState(
+                step,
+                DONE if fresh else STALE,
+                datetime.datetime.fromtimestamp(modified),
+                list_changed=changed,
+            )
         )
         previous, previous_done = modified, fresh
     return states
@@ -152,7 +163,7 @@ class _Metric:
     note: tk.StringVar
 
 
-class HomeTab(WorkflowTab, AnalysisPicker):
+class HomeTab(WorkflowTab, AnalysisPicker, StockListPicker):
     """The first tab: today's steps, a one-click run and a summary."""
 
     home_run_button: ttk.Button
@@ -174,6 +185,9 @@ class HomeTab(WorkflowTab, AnalysisPicker):
         self.notebook.insert(0, tab, text="首頁")
         self.notebook.select(tab)
         self._restore_inputs()
+        download = self.handlers.get("download_data")
+        if download is not None:
+            self.handlers = {**self.handlers, "download_data": recording_download(download)}
 
         header = ttk.Frame(tab)
         header.pack(fill=tk.X)
@@ -188,6 +202,13 @@ class HomeTab(WorkflowTab, AnalysisPicker):
         )
         self.home_run_button.pack(side=tk.RIGHT)
         self.run_buttons.append(self.home_run_button)
+
+        stock_list = ttk.Frame(tab)
+        stock_list.pack(fill=tk.X, pady=(10, 0))
+        self._add_stock_list_picker(stock_list)
+        list_var = self._workflow_variable("from_list")
+        if list_var is not None:
+            list_var.trace_add("write", lambda *_: self._refresh_home_steps())
 
         cards = ttk.Frame(tab)
         cards.pack(fill=tk.X, pady=(12, 0))
@@ -239,7 +260,7 @@ class HomeTab(WorkflowTab, AnalysisPicker):
         status.pack(fill=tk.X, pady=(4, 0))
         description = tk.Label(frame, text=step.description, anchor=tk.W, font=(FONT, 10))
         description.pack(fill=tk.X, pady=(2, 6))
-        link = _link(frame, "只執行這一步", partial(self._start, step.action))
+        link = _link(frame, "只執行這一步", partial(self._run_step, step.action))
         link.pack(anchor=tk.W)
         return _Card(frame, [title, status, description, link], status)
 
@@ -285,12 +306,13 @@ class HomeTab(WorkflowTab, AnalysisPicker):
             datetime.date.fromisoformat(date)
         except ValueError:
             return None
-        return step_states(date, Path(OUTPUT_DIRNAME))
+        return step_states(date, Path(OUTPUT_DIRNAME), self._stock_list_path())
 
     def _refresh_home(self) -> None:
         if not hasattr(self, "home_cards"):
             return
         self._refresh_analysis_results()
+        self._refresh_stock_lists()
         self._refresh_home_steps()
         self._load_home_summary()
 
@@ -319,11 +341,18 @@ class HomeTab(WorkflowTab, AnalysisPicker):
             text=f"一鍵執行（剩 {len(left)} 步）" if left else "重新執行全部"
         )
         self.home_hint_var.set(
-            "一鍵執行會從第一個未完成的步驟跑到分析；股票清單、API 憑證與各項參數在"
+            "一鍵執行會從第一個未完成的步驟跑到分析；API 憑證與各項參數在"
             f"「{WORKFLOW_TAB}」頁設定。"
             if left
             else "今天的三個步驟都完成了，可以到「買賣建議」查看結果。"
         )
+
+    def _run_step(self, action: str) -> None:
+        if self.running:
+            return
+        if action == "download_data" and not self._ensure_stock_list():
+            return
+        self._start(action)
 
     def _run_today(self) -> None:
         if self.running:
@@ -346,6 +375,8 @@ class HomeTab(WorkflowTab, AnalysisPicker):
         missing = [action for action in actions if action not in self.handlers]
         if missing:
             messagebox.showerror("設定錯誤", f"未設定「{missing[0]}」工作流程。", parent=self.root)
+            return
+        if "download_data" in actions and not self._ensure_stock_list():
             return
         steps: list[tuple[str, dict[str, object]]] = []
         for action in actions:
@@ -374,13 +405,6 @@ class HomeTab(WorkflowTab, AnalysisPicker):
         self._refresh_home()
 
     # --- remembered inputs ---------------------------------------------------
-
-    def _workflow_variable(self, key: str) -> tk.StringVar | None:
-        for action_fields in self.fields.values():
-            if key in action_fields:
-                variable: tk.StringVar = action_fields[key][1]
-                return variable
-        return None
 
     def _restore_inputs(self) -> None:
         settings = load_settings()
