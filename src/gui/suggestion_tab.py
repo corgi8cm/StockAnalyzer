@@ -13,8 +13,20 @@ from src.suggestions import (
     BUY_MIN_CLOSED_TRADES,
     BUY_WIN_RATE_THRESHOLD,
     SELL_GROSS_RETURN_THRESHOLD,
+    SellSuggestion,
     TradeSuggestions,
 )
+
+
+def _since_text(sell: SellSuggestion) -> str:
+    """When the SELL was and how the price moved since."""
+    if sell.sessions_since is None:
+        return "—"
+    if sell.sessions_since == 0:
+        return "今天的訊號"
+    change = sell.change_since_percent
+    moved = "" if change is None else f"{change:+.2f}%"
+    return f"{moved}（{sell.sessions_since} 個交易日前）"
 
 
 class SuggestionTab(AnalysisPicker):
@@ -83,6 +95,7 @@ class SuggestionTab(AnalysisPicker):
                 ("name", "股票名稱", 120),
                 ("date", "最新賣出日", 110),
                 ("price", "賣出收盤價", 100),
+                ("since", "訊號後漲跌", 170),
                 ("buys", "連續買入（次數／期間）", 230),
                 ("average", "平均買入價", 110),
                 ("target", "買入目標價", 110),
@@ -197,6 +210,7 @@ class SuggestionTab(AnalysisPicker):
                     sell.name,
                     sell.sell_date.isoformat(),
                     format(sell.sell_price, ",.10g"),
+                    _since_text(sell),
                     f"{sell.buy_count} 次（{sell.buy_start_date.isoformat()}～"
                     f"{sell.buy_end_date.isoformat()}）",
                     f"{sell.average_buy_price:,.2f}",
@@ -206,7 +220,10 @@ class SuggestionTab(AnalysisPicker):
                 ),
                 tags=("positive",),
             )
-        status = f"買入建議 {len(suggestions.buys)} 檔、賣出建議 {len(suggestions.sells)} 檔"
+        status = (
+            f"買入建議 {len(suggestions.buys)} 檔、賣出建議 {len(suggestions.sells)} 檔"
+            f"（今天出現賣出訊號 {len(suggestions.today_sells)} 檔）"
+        )
         if plan is not None and plan.buys:
             status += f"；今日配置 {len(plan.buys)} 筆，約 {plan.total_cost:,.0f} 元"
         self._finish(status)

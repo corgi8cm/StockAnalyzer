@@ -164,34 +164,50 @@ def _plan() -> AllocationPlan:
     )
 
 
-def test_allocation_html_lists_shares_then_the_leftovers() -> None:
-    section = signal_report.suggestion_overview_html(
+def test_todays_buys_list_shares_then_the_leftovers() -> None:
+    section = signal_report.today_actions_html(
         TradeSuggestions([_buy("1111", 100.0, 4.25)], [], _plan())
     )
 
-    assert "今日資金配置（2026-11-06）：1 檔，約 24,935 元" in section
+    assert "<h2>今日操作（2026-11-06）</h2>" in section
+    assert "今日買進：1 檔，約 24,935 元，另有 1 檔候補" in section
     assert "可用資金 30,000 元，每筆買進 25,000 元（可買 1 筆）" in section
     assert '<td class="num">249</td><td class="num">24,935</td>' in section
-    assert "資金不足、依序候補：4444 Stock4444。" in section
-    assert "一股就超過每筆金額：5555 Stock5555。" in section
+    # Those left over keep their details, below the ones to buy.
+    for order, code in (("1", "1111"), ("候補", "4444"), ("—", "5555")):
+        assert f'<tr><td class="num">{order}</td><td><a href="#stock-{code}">' in section
+    assert "一股超過每筆金額" in section
+    assert section.index("stock-1111") < section.index(
+        "<details><summary>候補與未配置（2 檔）</summary>"
+    ) < section.index("stock-4444")
     assert '<td class="num">4.25%</td>' in section
-    assert section.index("今日資金配置") < section.index("買入建議（")
+    assert section.index("今日賣出：0 檔") < section.index("今日買進：")
 
 
-def test_allocation_html_without_todays_buys() -> None:
-    plan = plan_allocation([], TODAY, AllocationConfig())
+def test_today_without_any_signal() -> None:
+    earlier = _buy("1111", 100.0, 4.25, day=D(2026, 11, 5))
+    plan = plan_allocation([earlier], TODAY, AllocationConfig())
+    result = TradeSuggestions([earlier], [], plan)
 
-    assert "今天（2026-11-06）沒有出現買入訊號的買入建議。" in signal_report.allocation_html(plan)
+    section = signal_report.today_actions_html(result)
+    assert "今天沒有新的賣出建議。" in section and "今天沒有新的買入建議。" in section
+    assert "1111" not in section
+    assert "先前的買入建議（1 檔）" in signal_report.earlier_signals_html(result)
 
 
-def test_report_email_starts_with_todays_allocation() -> None:
+def test_report_email_starts_with_todays_sells_and_buys() -> None:
     lines = daily_report._suggestion_lines(TradeSuggestions([], [], _plan()))
 
-    assert lines[:4] == [
-        "今日資金配置（可用資金 30,000 元、每筆 25,000 元；今天出現買入訊號的買入建議依波動度由高到低，可買零股）",
-        "  1. 1111 Stock1111｜249 股｜約 24,935 元｜收盤 100",
-        "  合計約 24,935 元",
+    assert lines == [
+        "【今日賣出】0 檔（有持有才需要處理；依毛報酬由高到低）",
+        "  （今天沒有新的賣出建議）",
+        "",
+        "【今日買進】1 檔，約 24,935 元（可用資金 30,000 元、每筆 25,000 元；依波動度由高到低，可買零股）",
+        "  1. 1111 Stock1111｜249 股｜約 24,935 元｜收盤 100｜勝率 90.0%（9/10）",
         "  資金不足、依序候補：4444 Stock4444",
+        "  一股就超過每筆金額：5555 Stock5555",
+        "",
+        "先前的訊號：賣出 0 檔、買入 0 檔，完整清單見附件報告的「先前的訊號」。",
     ]
 
 
@@ -253,15 +269,14 @@ def test_reports_show_the_custom_rank_and_filter() -> None:
     plan = plan_allocation([buy], TODAY, AllocationConfig(30_000, 25_000))
     result = TradeSuggestions([buy], [], plan, _rules(), [_buy("4444", 10.0, 1.0)])
 
-    section = signal_report.suggestion_overview_html(result)
+    section = signal_report.today_actions_html(result)
     lines = daily_report._suggestion_lines(result)
 
     assert '<th class="num">動能</th>' in section and '<td class="num">2.50</td>' in section
-    assert "依動能（ret）由高到低（rules.yaml 自訂）" in section
+    assert "依動能（ret）由高到低配置（rules.yaml 自訂）" in section
     assert "篩選條件 <code>close &gt; 1</code>" in section
     assert "不符合篩選條件而排除：4444 Stock4444。" in section
-    assert "依動能（ret）由高到低，可買零股" in lines[0]
-    assert any("且符合 close > 1；同一天依動能（ret）由高到低" in line for line in lines)
+    assert any("依動能（ret）由高到低，可買零股；須符合 close > 1）" in line for line in lines)
     assert "  不符合篩選條件而排除：4444 Stock4444" in lines
     assert result.rank.value(replace(buy, rank_value=0.01234)) == "0.01234"
     assert result.rank.value(replace(buy, rank_value=None)) == "—"

@@ -168,6 +168,19 @@ def test_sell_suggestion_excluded_cases(signals: list[str], closes: list[float])
     assert suggestions.sell_suggestion(_analysis(_weekdays(signals), _weekdays(closes))) is None
 
 
+def test_sell_suggestion_tells_how_the_price_moved_since() -> None:
+    signals, closes = ["buy", "sell", "--", "--"], [100, 110, 108, 104.5]
+    fresh = suggestions.sell_suggestion(_analysis(_weekdays(signals[:2]), _weekdays(closes[:2])))
+    old = suggestions.sell_suggestion(_analysis(_weekdays(signals), _weekdays(closes)))
+
+    assert fresh is not None and old is not None
+    assert (fresh.sessions_since, fresh.change_since_percent) == (0, None)
+    assert (old.sessions_since, old.latest_close) == (2, 104.5)
+    assert old.change_since_percent == pytest.approx(-5.0)
+    # The return is still the SELL day's.
+    assert old.gross_return_percent == pytest.approx(10.0)
+
+
 # --- Workbook end to end ------------------------------------------------------------
 
 def test_build_trade_suggestions_filters_and_sorts_newest_first(tmp_path: Path) -> None:

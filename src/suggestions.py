@@ -17,6 +17,10 @@ volatility, highest first: the order to buy in (see ``src.allocation``).
 The ``buy_suggestions`` rules of ``rules.yaml`` (see ``src.rules``), saved
 with the analysis, can drop buys (``filter``) and replace the volatility with
 their own value (``rank``).
+
+Both lists also hold stocks whose latest signal is days old. Reports show the
+report date's signals as what to do today and the others apart, so each stock
+appears once (``today_sells``, ``earlier_sells``, ...).
 """
 
 from __future__ import annotations
@@ -83,6 +87,17 @@ class SellSuggestion:
     gross_return_percent: float
     strategies: str
     target_price: float | None = None
+    # How many sessions ago the SELL was, and the latest close.
+    sessions_since: int | None = None
+    latest_close: float | None = None
+
+    @property
+    def change_since_percent(self) -> float | None:
+        """How far the price moved since the SELL, in percent; ``None`` for a
+        SELL on the latest session."""
+        if not self.sessions_since or self.latest_close is None:
+            return None
+        return (self.latest_close / self.sell_price - 1) * 100
 
 
 @dataclass(frozen=True)
@@ -113,6 +128,32 @@ class TradeSuggestions:
     # The custom buy-suggestion rules and the buys their filter dropped.
     buy_rules: BuyRuleResults | None = None
     filtered_out: list[BuySuggestion] = field(default_factory=list)
+
+    @property
+    def report_date(self) -> datetime.date | None:
+        """The analysis's last session; without an allocation, the date of
+        the newest signal."""
+        if self.allocation is not None:
+            return self.allocation.report_date
+        dates = [s.signal_date for s in self.buys] + [s.sell_date for s in self.sells]
+        return max(dates, default=None)
+
+    @property
+    def plan(self) -> AllocationPlan:
+        """``allocation``, or one with the default settings."""
+        return self.allocation or plan_allocation(self.buys, self.report_date, AllocationConfig())
+
+    @property
+    def earlier_buys(self) -> list[BuySuggestion]:
+        return [s for s in self.buys if s.signal_date != self.report_date]
+
+    @property
+    def today_sells(self) -> list[SellSuggestion]:
+        return [s for s in self.sells if s.sell_date == self.report_date]
+
+    @property
+    def earlier_sells(self) -> list[SellSuggestion]:
+        return [s for s in self.sells if s.sell_date != self.report_date]
 
     @property
     def rank(self) -> RankDisplay:
@@ -210,6 +251,8 @@ def sell_suggestion(analysis: StockAnalysis) -> SellSuggestion | None:
         gross_return_percent=gross_return,
         strategies="、".join(latest_sell.strategies),
         target_price=buy_run[-1].target_price,
+        sessions_since=sum(1 for day, _ in analysis.closes if day > latest_sell.signal_date),
+        latest_close=analysis.closes[-1][1] if analysis.closes else None,
     )
 
 

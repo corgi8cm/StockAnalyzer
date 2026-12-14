@@ -105,6 +105,7 @@ class StockAnalysis:
 
     ``as_of`` is the date of the latest valid close and ``volatility`` the
     recent volatility (see :func:`src.allocation.recent_volatility`) up to it.
+    ``closes`` are the dated valid closes, oldest first.
     """
 
     code: str
@@ -113,6 +114,7 @@ class StockAnalysis:
     trades: tuple[TradeSummary, ...]
     as_of: datetime.date | None = None
     volatility: float | None = None
+    closes: tuple[tuple[datetime.date, float], ...] = ()
 
     @property
     def performance(self) -> StockPerformance:
@@ -190,6 +192,7 @@ def _analyze_stock(
         tuple(trades),
         as_of=closes[-1][0] if closes else None,
         volatility=recent_volatility([price for _, price in closes]),
+        closes=tuple(closes),
     )
 
 

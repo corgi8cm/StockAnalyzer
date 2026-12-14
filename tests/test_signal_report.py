@@ -1068,15 +1068,15 @@ def _two_stock_results() -> pd.DataFrame:
     )
 
 
-def test_generate_signal_html_report_lists_suggestions_before_the_charts(
+def test_generate_signal_html_report_puts_today_first_and_earlier_signals_later(
     tmp_path: Path,
 ) -> None:
     suggestions = TradeSuggestions(
         buys=[BuySuggestion("2317", "Hon Hai", datetime.date(2026, 10, 13), 82.0, 2,
                             75.0, 4, 3, 12.5, "Bottom Rebound", target_price=90.2)],
-        sells=[SellSuggestion("2330", "TSMC", datetime.date(2026, 10, 13), 95.0, 1,
-                              datetime.date(2026, 10, 12), datetime.date(2026, 10, 12),
-                              80.0, 18.75, "")],
+        sells=[SellSuggestion("2330", "TSMC", datetime.date(2026, 10, 12), 95.0, 1,
+                              datetime.date(2026, 10, 8), datetime.date(2026, 10, 8),
+                              80.0, 18.75, "", sessions_since=1, latest_close=93.1)],
     )
 
     content = signal_report.generate_signal_html_report(
@@ -1087,19 +1087,26 @@ def test_generate_signal_html_report_lists_suggestions_before_the_charts(
     assert "<h1>台股分析報告（2026-10-13）</h1>" in content
     positions = [
         content.index(text)
-        for text in ("<h2>整體績效</h2>", "<h2>買賣建議</h2>", "2330 | TSMC", "2317 | Hon Hai")
+        for text in ("<h2>今日操作（2026-10-13）</h2>", "<h2>整體績效</h2>", "<h2>先前的訊號</h2>",
+                     "2330 | TSMC", "2317 | Hon Hai")
     ]
     assert positions == sorted(positions)
-    assert "<summary>買入建議（1 檔）</summary>" in content
-    assert "<summary>賣出建議（1 檔）</summary>" in content
-    # Both lists start open and can be folded away.
+    assert "<summary>今日賣出：0 檔</summary>" in content
+    assert "<summary>今日買進：1 檔，約 9,936 元</summary>" in content
+    assert "<summary>先前的賣出訊號（1 檔）</summary>" in content
+    assert "<summary>先前的買入建議（0 檔）</summary>" in content
+    # Today's lists start open, the earlier ones folded.
     assert content.count('<details class="group" open>') == 2
+    assert content.count('<details class="group">') == 2
+    # Each suggestion is listed once.
+    assert content.count('<a href="#stock-2317">') == content.count('<a href="#stock-2330">') == 1
+    assert '<td class="num">1</td><td class="num">93.10</td><td class="num"><span class="loss">-2.00%</span></td>' in content
     # Each suggested code links to its stock's chart section.
     assert '<a href="#stock-2317">2317</a></td><td>Hon Hai</td>' in content
     assert '<section id="stock-2317"><h2>2317 | Hon Hai</h2>' in content
     assert '<a href="#stock-2330">2330</a>' in content
     assert '<section id="stock-2330">' in content
-    assert "<td>2026-10-13</td>" in content
+    assert "<td>2026-10-12</td>" in content
     assert '75.0%（3/4）' in content
     assert '90.20（<span class="gain">+10.00%</span>）' in content
     assert '<span class="gain">+12.50%</span>' in content
@@ -1114,15 +1121,18 @@ def test_generate_signal_html_report_without_suggestions_omits_the_section(
         _two_stock_results(), tmp_path / "report.html"
     ).read_text(encoding="utf-8")
 
-    assert "買賣建議" not in content
+    assert "今日操作" not in content and "先前的訊號" not in content
 
 
-def test_suggestion_overview_html_notes_empty_lists() -> None:
-    section = signal_report.suggestion_overview_html(TradeSuggestions([], []))
+def test_suggestion_sections_note_empty_lists() -> None:
+    empty = TradeSuggestions([], [])
+    today = signal_report.today_actions_html(empty)
+    earlier = signal_report.earlier_signals_html(empty)
 
-    assert "<summary>買入建議（0 檔）</summary>" in section and "沒有買入建議。" in section
-    assert "<summary>賣出建議（0 檔）</summary>" in section and "沒有賣出建議。" in section
-    assert "<table" not in section
+    assert "<h2>今日操作</h2>" in today
+    assert "今天沒有新的賣出建議。" in today and "今天沒有新的買入建議。" in today
+    assert "沒有先前的賣出訊號。" in earlier and "沒有先前的買入建議。" in earlier
+    assert "<table" not in today + earlier
 
 
 def _tracking(days: int = 1, samples: int = 4) -> SuggestionTracking:
@@ -1191,7 +1201,7 @@ def test_generate_signal_html_report_puts_tracking_after_suggestions(tmp_path: P
 
     positions = [
         content.index(text)
-        for text in ("<h2>買賣建議</h2>", "<h2>過去建議追蹤</h2>", "2330 | TSMC")
+        for text in ("<h2>先前的訊號</h2>", "<h2>過去建議追蹤</h2>", "2330 | TSMC")
     ]
     assert positions == sorted(positions)
 
