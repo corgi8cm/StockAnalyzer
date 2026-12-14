@@ -2,15 +2,21 @@ name: Daily report
 
 on:
   schedule:
-    # 09:17 UTC = 17:17 Asia/Taipei, Monday to Friday. Off the hour because
+    # 09:17 UTC = 17:17 Asia/Taipei, Monday to Thursday. Off the hour because
     # GitHub delays or drops scheduled runs when many start at :00.
-    - cron: "17 9 * * 1-5"
+    - cron: "17 9 * * 1-4"
     # Catch-ups at 19:17 and 21:17 for when GitHub skips the run above; they
     # exit at once if that day's email was already sent. GitHub often starts
     # these hours late, even the next day; src/daily_report.py works out which
     # weekday a late run belongs to.
-    - cron: "17 11 * * 1-5"
-    - cron: "17 13 * * 1-5"
+    - cron: "17 11 * * 1-4"
+    - cron: "17 13 * * 1-4"
+    # Friday's report goes out on Sunday, to be near the top of the inbox on
+    # Monday: 09:17 Asia/Taipei with catch-ups at 13:17 and 17:17. Early in
+    # the day, so that even a run many hours late arrives before Monday.
+    - cron: "17 1 * * 0"
+    - cron: "17 5 * * 0"
+    - cron: "17 9 * * 0"
   workflow_dispatch:
     inputs:
       date:
@@ -81,9 +87,11 @@ jobs:
         run: |
           args=(--stock-list etf_200.xlsx ${REPORT_DATE:+--date "$REPORT_DATE"})
           if [ -n "$SCHEDULE" ] || [ "$SKIP_IF_SENT" = true ]; then args+=(--skip-if-sent); fi
-          if { [ -n "$SCHEDULE" ] && [ "$SCHEDULE" != "17 9 * * 1-5" ]; } || [ "$CATCH_UP" = true ]; then
-            args+=(--catch-up)
-          fi
+          case "$SCHEDULE" in
+            ""|"17 9 * * 1-4"|"17 1 * * 0") ;;
+            *) CATCH_UP=true ;;
+          esac
+          if [ "$CATCH_UP" = true ]; then args+=(--catch-up); fi
           python -m src.daily_report "${args[@]}"
       # Commits the CSV straight onto the data branch without touching the
       # checkout; skipped when nothing changed. The export refuses to drop

@@ -219,7 +219,7 @@ python -m PyInstaller StockAnalyzer.spec --noconfirm
 
 ### 每日自動報告（GitHub Actions）
 
-`.github/workflows/daily-report.yml` 會在每個工作日 UTC 09:17（台灣時間 17:17；避開整點的排程尖峰，GitHub 排程仍可能延遲）以 `etf_200.xlsx` 執行「下載 → 計算 → 分析」（參數與勾選的策略都與 GUI 預設值相同，MACD Short Swing 預設不啟用），再把當天的 HTML 分析報告 `analysis_report.html` 寄到信箱（只附這一個檔案）。信件內文附前一交易日美股與買賣建議摘要（各列出前 20 檔，完整清單在報告的「買賣建議」）；報告超過 8 MB 時會壓縮成 zip 附加。當天沒有交易資料（休市日）時只寄簡短通知；執行失敗時會寄出錯誤訊息。報告與 `analyze_result.xlsx` 也會保留在該次 Actions 執行的 Artifacts 14 天。下載的每日行情（`daily_quotes`，含休市日紀錄）會存在 `.stock_close_cache.sqlite3` 並由 Actions 快取保存，即使執行失敗或被取消也會存檔：第一次執行需要逐日下載約一年的資料（較久，上限 180 分鐘，紀錄中每 10 個交易日顯示一次進度與 Shioaji 剩餘流量；當日剩餘流量低於 50 MB 時會停止下載以免超過上限，已下載的部分保留在快取，下次執行接續），之後每天只會下載新的交易日。GitHub 有時會略過排程，所以 19:17 與 21:17 另有兩次補跑：每次寄出報告（或休市通知）都會記在快取裡，補跑時若當天已經寄過就直接結束；若是由補跑寄出，信件開頭會註明主要排程沒有準時執行。GitHub 的排程可能延遲好幾個小時，自動執行若在當天 14:30 收盤前才啟動（例如半夜），會補寄前一個工作日的報告；週末才啟動時也是補寄星期五的報告；收盤前寄出的信也不算當天已寄出。14:30 到 17:00 之間啟動而當日行情還沒公布時，不會當成休市日，也不寄信，留給之後的排程再試。最近 14 天內沒有資料的日期每次都會重新查詢，避免把較晚公布的行情誤記成休市日。執行失敗不算寄出，補跑會再試一次。排程只會在預設分支（master）執行，也可以在 GitHub 的 Actions 頁面選「Daily report → Run workflow」手動執行（可指定日期）。
+`.github/workflows/daily-report.yml` 會在週一到週四 UTC 09:17（台灣時間 17:17；避開整點的排程尖峰，GitHub 排程仍可能延遲）以 `etf_200.xlsx` 執行「下載 → 計算 → 分析」（參數與勾選的策略都與 GUI 預設值相同，MACD Short Swing 預設不啟用），再把當天的 HTML 分析報告 `analysis_report.html` 寄到信箱（只附這一個檔案）。信件內文附前一交易日美股與買賣建議摘要（各列出前 20 檔，完整清單在報告的「買賣建議」）；報告超過 8 MB 時會壓縮成 zip 附加。當天沒有交易資料（休市日）時只寄簡短通知；執行失敗時會寄出錯誤訊息。報告與 `analyze_result.xlsx` 也會保留在該次 Actions 執行的 Artifacts 14 天。下載的每日行情（`daily_quotes`，含休市日紀錄）會存在 `.stock_close_cache.sqlite3` 並由 Actions 快取保存，即使執行失敗或被取消也會存檔：第一次執行需要逐日下載約一年的資料（較久，上限 180 分鐘，紀錄中每 10 個交易日顯示一次進度與 Shioaji 剩餘流量；當日剩餘流量低於 50 MB 時會停止下載以免超過上限，已下載的部分保留在快取，下次執行接續），之後每天只會下載新的交易日。**星期五的報告改在星期日寄出**（台灣時間 09:17，13:17 與 17:17 補跑），星期一早上就在信箱上方；想在星期五先看，可以手動執行。GitHub 有時會略過排程，所以週一到週四的 19:17 與 21:17 另有兩次補跑：每次寄出報告（或休市通知）都會記在快取裡，補跑時若當天已經寄過就直接結束；若是由補跑寄出，信件開頭會註明主要排程沒有準時執行。GitHub 的排程可能延遲好幾個小時，自動執行若在當天 14:30 收盤前才啟動（例如半夜），會補寄前一個工作日的報告；星期五與星期六才啟動時是補寄星期四的報告，星期日啟動時寄星期五的報告；收盤前寄出的信也不算當天已寄出。14:30 到 17:00 之間啟動而當日行情還沒公布時，不會當成休市日，也不寄信，留給之後的排程再試。最近 14 天內沒有資料的日期每次都會重新查詢，避免把較晚公布的行情誤記成休市日。執行失敗不算寄出，補跑會再試一次。排程只會在預設分支（master）執行，也可以在 GitHub 的 Actions 頁面選「Daily report → Run workflow」手動執行（可指定日期）。
 
 快取超過 7 天沒有使用就會被 GitHub 刪除。行情可以重新下載，但「過去建議追蹤」記錄的每日建議無法重建，所以每次執行後都會把它匯出成 `suggestion_history.csv`，存到 repo 的 `data` 分支（內容沒變時不會產生新 commit）。下次執行時若快取裡少了某些日期，會先從 `data` 分支補回來。如果還原失敗，備份步驟會拒絕覆蓋，不會讓已備份的日期消失。本機也可以手動備份或還原：`python -m src.suggestion_history export|import suggestion_history.csv`。
 
@@ -241,7 +241,7 @@ python -m src.daily_report --date 2026-10-29 --api-key path/to/api_key.yaml --dr
 
 #### 用 cron-job.org 定時啟動
 
-GitHub 的排程在這個 repo 從未執行過（停用再啟用也一樣），所以改由免費的 [cron-job.org](https://cron-job.org) 每個工作日呼叫 GitHub API，以「手動執行」的方式啟動 Daily report。上面的 GitHub 排程仍然保留；當天已寄出時，排程與外部觸發都會直接結束，不會重複寄信。
+GitHub 的排程在這個 repo 從未執行過（停用再啟用也一樣），所以改由免費的 [cron-job.org](https://cron-job.org) 在週日到週四呼叫 GitHub API，以「手動執行」的方式啟動 Daily report。上面的 GitHub 排程仍然保留；當天已寄出時，排程與外部觸發都會直接結束，不會重複寄信。
 
 1. **建立 GitHub token**：GitHub 右上角頭像 → **Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token**。
    - Repository access 選 **Only select repositories → StockAnalyzer**。
@@ -252,7 +252,7 @@ GitHub 的排程在這個 repo 從未執行過（停用再啟用也一樣），�
    | 欄位 | 17:17 主要執行 | 19:17 補跑 |
    |---|---|---|
    | URL | `https://api.github.com/repos/corgi8cm/StockAnalyzer/actions/workflows/daily-report.yml/dispatches` | 同左 |
-   | Schedule | 自訂：每週一到五 17:17，時區 `Asia/Taipei` | 每週一到五 19:17，時區 `Asia/Taipei` |
+   | Schedule | 自訂：每週日到週四 17:17，時區 `Asia/Taipei` | 每週日到週四 19:17，時區 `Asia/Taipei` |
    | Request method | `POST` | `POST` |
    | Headers | `Authorization: Bearer <token>`、`Accept: application/vnd.github+json`、`X-GitHub-Api-Version: 2022-11-28`、`User-Agent: cron-job.org` | 同左 |
    | Request body | `{"ref":"master","inputs":{"skip_if_sent":"true"}}` | `{"ref":"master","inputs":{"skip_if_sent":"true","catch_up":"true"}}` |
