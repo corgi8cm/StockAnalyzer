@@ -47,8 +47,8 @@ def test_run_analyze_writes_excel_and_signal_chart(
     # comes before the stock charts.
     assert "<title>台股分析報告</title>" in chart
     assert "<h1>台股分析報告（2026-10-13）</h1>" in chart
-    assert "<summary>買入建議（0 檔）</summary>" in chart and "沒有買入建議" in chart
-    assert chart.index("<h2>買賣建議</h2>") < chart.index("2330 | TSMC")
+    assert "<summary>今日買進：0 檔，約 0 元</summary>" in chart
+    assert chart.index("<h2>今日操作（") < chart.index("2330 | TSMC")
 
 
 def test_run_analyze_aligns_input_rows_by_stock_code(

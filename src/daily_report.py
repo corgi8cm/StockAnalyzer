@@ -48,7 +48,6 @@ import pandas as pd
 import yaml
 
 from src import workflow
-from src.allocation import AllocationPlan
 from src.clock import taipei_now, taipei_today
 from src.constants import (
     ANALYSIS_REPORT_FILENAME_SUFFIX,
@@ -62,11 +61,6 @@ from src.gui_forms import DEFAULT_ENABLED_TRACKERS, FORMS
 from src.paths import dated_output
 from src.retriever import Retriever, default_price_cache_path
 from src.suggestions import (
-    BUY_MIN_CLOSED_TRADES,
-    BUY_WIN_RATE_THRESHOLD,
-    SELL_GROSS_RETURN_THRESHOLD,
-    VOLATILITY_RANK,
-    RankDisplay,
     TradeSuggestions,
     build_trade_suggestions,
 )
@@ -77,7 +71,7 @@ GENERATED_API_KEY_NAME = "DailyReport"
 # Larger HTML reports are zipped so the attachment stays well under Gmail's
 # 25 MB limit (base64 adds about a third).
 HTML_ZIP_THRESHOLD_BYTES = 8 * 1024 * 1024
-# Suggestions listed in the email body; the attached report has all of them.
+# Sells and buys listed in the email body; the attached report has all of them.
 MAX_LISTED_SUGGESTIONS = 20
 CATCH_UP_NOTE = "（主要排程沒有準時執行，這封由稍晚的補跑排程寄出。）"
 # The day's closes are final only after this; an email sent earlier for that
@@ -306,70 +300,62 @@ def _target_text(
     )
 
 
-def _allocation_lines(plan: AllocationPlan, rank: RankDisplay = VOLATILITY_RANK) -> list[str]:
+def _sell_lines(suggestions: TradeSuggestions) -> list[str]:
+    sells = suggestions.today_sells
+    lines = [f"【今日賣出】{len(sells)} 檔（有持有才需要處理；依毛報酬由高到低）"]
+    lines += [
+        f"  {s.code} {s.name}｜賣出收盤 {s.sell_price:,.10g}"
+        f"｜前段 {s.buy_count} 次買入均價 {s.average_buy_price:,.2f}"
+        f"{_target_text(s.target_price, label='買入目標價')}"
+        f"｜毛報酬 {s.gross_return_percent:+.2f}%"
+        for s in sells[:MAX_LISTED_SUGGESTIONS]
+    ] or ["  （今天沒有新的賣出建議）"]
+    if len(sells) > MAX_LISTED_SUGGESTIONS:
+        lines.append(f"  （只列前 {MAX_LISTED_SUGGESTIONS} 檔，其餘見附件報告）")
+    return lines
+
+
+def _buy_lines(suggestions: TradeSuggestions) -> list[str]:
+    plan, rank = suggestions.plan, suggestions.rank
     config = plan.config
     order = "波動度" if not rank.custom else rank.description
+    condition = (
+        "" if suggestions.filter_text is None else f"；須符合 {suggestions.filter_text}"
+    )
     lines = [
-        f"今日資金配置（可用資金 {config.cash:,.0f} 元、每筆 {config.amount_per_buy:,.0f} 元；"
-        f"今天出現買入訊號的買入建議依{order}由高到低，可買零股）"
+        f"【今日買進】{len(plan.buys)} 檔，約 {plan.total_cost:,.0f} 元"
+        f"（可用資金 {config.cash:,.0f} 元、每筆 {config.amount_per_buy:,.0f} 元；"
+        f"依{order}由高到低，可買零股{condition}）"
     ]
     lines += [
-        f"  {rank}. {item.suggestion.code} {item.suggestion.name}｜{item.shares:,} 股"
-        f"｜約 {item.estimated_cost:,.0f} 元｜收盤 {item.suggestion.close_price:,.10g}"
-        for rank, item in enumerate(plan.buys, start=1)
-    ] or ["  （今天沒有出現買入訊號的買入建議）"]
-    if plan.buys:
-        lines.append(f"  合計約 {plan.total_cost:,.0f} 元")
-    if plan.waiting:
-        lines.append(
-            "  資金不足、依序候補："
-            + "、".join(f"{s.code} {s.name}" for s in plan.waiting)
-        )
+        f"  {number}. {s.code} {s.name}｜{item.shares:,} 股｜約 {item.estimated_cost:,.0f} 元"
+        f"｜收盤 {s.close_price:,.10g}{_target_text(s.target_price, s.target_upside_percent)}"
+        f"｜勝率 {s.win_rate:.1f}%（{s.wins}/{s.closed_trades}）"
+        for number, item in enumerate(plan.buys[:MAX_LISTED_SUGGESTIONS], start=1)
+        for s in (item.suggestion,)
+    ] or ["  （今天沒有可配置的買入建議）"]
+    if len(plan.buys) > MAX_LISTED_SUGGESTIONS:
+        lines.append(f"  （只列前 {MAX_LISTED_SUGGESTIONS} 檔，其餘見附件報告）")
+    for title, left in (
+        ("資金不足、依序候補", plan.waiting),
+        ("一股就超過每筆金額", plan.unaffordable),
+        ("不符合篩選條件而排除", suggestions.filtered_out),
+    ):
+        if left:
+            lines.append(f"  {title}：" + "、".join(f"{s.code} {s.name}" for s in left))
     return lines
 
 
 def _suggestion_lines(suggestions: TradeSuggestions) -> list[str]:
-    rank = suggestions.rank
-    lines = (
-        _allocation_lines(suggestions.allocation, rank) if suggestions.allocation else []
-    )
-    order = "波動度" if not rank.custom else rank.description
-    condition = (
-        "" if suggestions.filter_text is None else f"且符合 {suggestions.filter_text}"
-    )
-    lines += [
-        f"買入建議（{len(suggestions.buys)} 檔；最近連續買入、已平倉 ≥ "
-        f"{BUY_MIN_CLOSED_TRADES} 筆且勝率 > {BUY_WIN_RATE_THRESHOLD:.1f}%{condition}；"
-        f"同一天依{order}由高到低）"
+    """Today's sells and buys, then how many earlier signals the report has."""
+    return [
+        *_sell_lines(suggestions),
+        "",
+        *_buy_lines(suggestions),
+        "",
+        f"先前的訊號：賣出 {len(suggestions.earlier_sells)} 檔、買入 "
+        f"{len(suggestions.earlier_buys)} 檔，完整清單見附件報告的「先前的訊號」。",
     ]
-    lines += [
-        f"  {s.code} {s.name}｜最近買入 {s.signal_date}（連續 {s.buy_count} 次）"
-        f"｜收盤 {s.close_price:,.10g}{_target_text(s.target_price, s.target_upside_percent)}"
-        f"｜勝率 {s.win_rate:.1f}%（{s.wins}/{s.closed_trades}）"
-        f"｜累計淨報酬 {s.cumulative_net_return:+.2f}%"
-        for s in suggestions.buys[:MAX_LISTED_SUGGESTIONS]
-    ] or ["  （無）"]
-    if suggestions.filtered_out:
-        lines.append(
-            "  不符合篩選條件而排除："
-            + "、".join(f"{s.code} {s.name}" for s in suggestions.filtered_out)
-        )
-    lines.append(
-        f"賣出建議（{len(suggestions.sells)} 檔；最近連續賣出且毛報酬 > "
-        f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%）"
-    )
-    lines += [
-        f"  {s.code} {s.name}｜賣出 {s.sell_date} 收盤 {s.sell_price:,.10g}"
-        f"｜前段 {s.buy_count} 次買入均價 {s.average_buy_price:,.2f}"
-        f"{_target_text(s.target_price, label='買入目標價')}"
-        f"｜毛報酬 {s.gross_return_percent:+.2f}%"
-        for s in suggestions.sells[:MAX_LISTED_SUGGESTIONS]
-    ] or ["  （無）"]
-    if max(len(suggestions.buys), len(suggestions.sells)) > MAX_LISTED_SUGGESTIONS:
-        lines.append(
-            f"（各列出前 {MAX_LISTED_SUGGESTIONS} 檔；完整清單見附件報告的「買賣建議」）"
-        )
-    return lines
 
 
 def _attachment(path: Path) -> tuple[bytes, str, str, str]:
@@ -411,18 +397,18 @@ def build_report_email(
     suggestions = suggestions or build_trade_suggestions(result.analyze_result)
     data, maintype, subtype, filename = _attachment(result.report)
     message["Subject"] = (
-        f"台股每日分析 {date_text}｜買入建議 {len(suggestions.buys)} 檔、"
-        f"賣出建議 {len(suggestions.sells)} 檔"
+        f"台股每日分析 {date_text}｜今日賣出 {len(suggestions.today_sells)} 檔、"
+        f"買進 {len(suggestions.plan.buys)} 檔"
     )
     body = [
         f"台股每日分析報告 {date_text}",
         "",
+        *_suggestion_lines(suggestions),
+        "",
         "【前一交易日美股】",
         *_us_market_lines(result.analyze_result),
         "",
-        *_suggestion_lines(suggestions),
-        "",
-        f"附件：{filename}（用瀏覽器開啟，含產業資金流向、整體績效、買賣建議與各股圖表）",
+        f"附件：{filename}（用瀏覽器開啟，含今日操作、產業資金流向、整體績效、先前的訊號與各股圖表）",
     ]
     if subtype == "zip":
         body.append("（報告檔案較大，已壓縮成 zip，解壓縮後即可用瀏覽器開啟。）")

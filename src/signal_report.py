@@ -55,9 +55,8 @@ from src.us_market import (
 
 if TYPE_CHECKING:
     # src.suggestions imports this module through src.trade_report.
-    from src.allocation import AllocationPlan
     from src.suggestion_history import SuggestionTracking
-    from src.suggestions import BuySuggestion, RankDisplay, TradeSuggestions
+    from src.suggestions import BuySuggestion, RankDisplay, SellSuggestion, TradeSuggestions
 
 logger = logging.getLogger(__name__)
 
@@ -139,16 +138,16 @@ def generate_signal_html_report(
     """Write a dependency-free HTML report with close-price signal markers.
 
     ``sector_flows`` adds the industry fund-flow bubble chart, one tab per
-    period, below the US-market section. ``suggestions`` adds the buy and
-    sell suggestions, linked to their stocks' charts, before the charts, and
-    ``suggestion_tracking`` how earlier days' suggestions turned out.
+    period, below the US-market section. ``suggestions`` adds what to sell and
+    buy today at the top and the earlier suggestions before the charts, linked
+    to their stocks' charts, and ``suggestion_tracking`` how earlier days' suggestions turned out.
 
     ``price_note`` is shown below the introduction.
 
     Every signal shows its date's target price when the results have Target
     Price rows; ``target_price_method`` describes how they were calculated.
 
-    ``us_market_moves`` adds a previous-US-session section at the top; an
+    ``us_market_moves`` adds a previous-US-session section near the top; an
     empty list notes that the data could not be loaded, ``None`` omits it.
     ``us_market_history`` adds, to every signal's tooltip and table row, the
     US session before that signal's date. Trades are filled per ``backtest``
@@ -189,9 +188,10 @@ def generate_signal_html_report(
             _stock_section(stock, trades, date_columns, us_market_history, has_target_prices)
         )
 
-    content = _us_market_html(us_market_moves) + sector_flow_html(sector_flows) + (
+    today = "" if suggestions is None or not pages else today_actions_html(suggestions)
+    content = today + _us_market_html(us_market_moves) + sector_flow_html(sector_flows) + (
         _overall_performance_html(all_trades, backtest)
-        + ("" if suggestions is None else suggestion_overview_html(suggestions))
+        + ("" if suggestions is None else earlier_signals_html(suggestions))
         + ("" if suggestion_tracking is None else suggestion_tracking_html(suggestion_tracking))
         + "".join(pages)
         if pages
@@ -452,78 +452,108 @@ def _volatility_text(volatility: float | None) -> str:
     return "—" if volatility is None else f"{volatility:.2f}%"
 
 
-def allocation_html(plan: "AllocationPlan", rank: "RankDisplay | None" = None) -> str:
-    """Today's buys with shares and amounts, then the suggestions left over,
-    in ``rank`` order (by default the recent volatility)."""
-    from src.suggestions import VOLATILITY_RANK
+def _target_cell(price: float | None, close: float) -> str:
+    if price is None:
+        return '<td class="num">—</td>'
+    return f'<td class="num">{price:,.2f}（{_percent_html((price / close - 1) * 100)}）</td>'
 
-    rank = rank or VOLATILITY_RANK
-    config = plan.config
-    rows = "".join(
-        f"<tr><td class=\"num\">{order}</td>{_stock_link(item.suggestion.code, item.suggestion.name)}"
-        f'<td class="num">{item.suggestion.close_price:,.2f}</td>'
-        f'<td class="num">{rank.value(item.suggestion)}</td>'
-        f'<td class="num">{item.shares:,}</td>'
-        f'<td class="num">{item.estimated_cost:,.0f}</td></tr>'
-        for order, item in enumerate(plan.buys, start=1)
+
+def _suggestion_table(headings: Sequence[tuple[str, bool]], rows: str) -> str:
+    """A table of ``rows``; each heading is ``(text, right-aligned)``."""
+    cells = "".join(
+        f'<th class="num">{html.escape(text)}</th>' if number else f"<th>{html.escape(text)}</th>"
+        for text, number in headings
     )
-    day = "" if plan.report_date is None else f"（{plan.report_date.isoformat()}）"
-    table = (
-        '<div class="scroll"><table class="signals"><thead><tr><th class="num">順序</th>'
-        '<th>代號</th><th>名稱</th><th class="num">收盤價</th>'
-        f'<th class="num">{html.escape(rank.column)}</th>'
-        '<th class="num">股數</th><th class="num">預估金額</th></tr></thead>'
-        f"<tbody>{rows}</tbody></table></div>"
-        if plan.buys
-        else f'<p class="summary">今天{day}沒有出現買入訊號的買入建議。</p>'
-    )
-
-    def names(items: list["BuySuggestion"]) -> str:
-        return "、".join(f"{html.escape(s.code)} {html.escape(s.name)}" for s in items)
-
-    notes = []
-    if plan.waiting:
-        notes.append(f"資金不足、依序候補：{names(plan.waiting)}。")
-    if plan.unaffordable:
-        notes.append(f"一股就超過每筆金額：{names(plan.unaffordable)}。")
     return (
-        f'<details class="group" open><summary>今日資金配置{day}：'
-        f"{len(plan.buys)} 檔，約 {plan.total_cost:,.0f} 元</summary>"
-        f'<p class="summary">可用資金 {config.cash:,.0f} 元，每筆買進 '
-        f"{config.amount_per_buy:,.0f} 元（可買 {config.buy_slots} 筆）。只配置今天出現買入"
-        f"訊號的買入建議，依{html.escape(rank.description)}由高到低"
-        + (
-            "（rules.yaml 自訂）。"
-            if rank.custom
-            else "：回測中波動大的股票較快漲到賣出訊號並獲利，資金能較快回收。"
+        f'<div class="scroll"><table class="signals"><thead><tr>{cells}</tr></thead>'
+        f"<tbody>{rows}</tbody></table></div>"
+    )
+
+
+def _buy_cells(buy: "BuySuggestion", rank: "RankDisplay") -> str:
+    """The cells both buy tables share, under :func:`_buy_headings`."""
+    return (
+        f'<td class="num">{buy.buy_count}</td>'
+        f'<td class="num">{buy.close_price:,.2f}</td>'
+        f"{_target_cell(buy.target_price, buy.close_price)}"
+        f'<td class="num">{buy.win_rate:.1f}%（{buy.wins}/{buy.closed_trades}）</td>'
+        f'<td class="num">{_percent_html(buy.cumulative_net_return)}</td>'
+        f'<td class="num">{rank.value(buy)}</td>'
+        f"<td>{html.escape(buy.strategies or '—')}</td>"
+    )
+
+
+def _buy_headings(close: str, rank: "RankDisplay") -> list[tuple[str, bool]]:
+    return [
+        ("連續買入", True), (close, True), ("目標價", True), ("已平倉勝率", True),
+        ("累計淨報酬", True), (rank.column, True), ("判斷策略", False),
+    ]
+
+
+def _today_sells_html(sells: Sequence["SellSuggestion"]) -> str:
+    rows = "".join(
+        f"<tr>{_stock_link(item.code, item.name)}"
+        f'<td class="num">{item.sell_price:,.2f}</td>'
+        f'<td class="num">{item.average_buy_price:,.2f}</td>'
+        f'<td class="num">{_percent_html(item.gross_return_percent)}</td>'
+        f'<td class="num">{item.buy_count}</td>'
+        f"<td>{html.escape(item.strategies or '—')}</td></tr>"
+        for item in sells
+    )
+    table = (
+        _suggestion_table(
+            [("代號", False), ("名稱", False), ("賣出價", True), ("平均買入價", True),
+             ("毛報酬", True), ("前段買入次數", True), ("判斷策略", False)],
+            rows,
         )
-        + "股數以收盤價加手續費估算，可買零股；"
-        "已持有的股票出現買入訊號視為加碼，同樣佔一筆。這是依規則計算的結果，"
-        f"不是投資建議。</p>{table}"
-        + "".join(f'<p class="summary">{note}</p>' for note in notes)
-        + "</details>"
+        if sells
+        else '<p class="summary">今天沒有新的賣出建議。</p>'
+    )
+    return (
+        f'<details class="group" open><summary>今日賣出：{len(sells)} 檔</summary>'
+        '<p class="summary">今天出現賣出訊號，且賣出價高於前一段買入訊號的平均價；'
+        "依毛報酬由高到低。有持有才需要處理；報告不知道實際持股，所以不列股數。</p>"
+        f"{table}</details>"
     )
 
 
-def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
-    """Tables of the buy and sell suggestions, each stock linked to its chart."""
-    from src.suggestions import (
-        BUY_MIN_CLOSED_TRADES,
-        BUY_WIN_RATE_THRESHOLD,
-        SELL_GROSS_RETURN_THRESHOLD,
-    )
+def _today_buys_html(suggestions: "TradeSuggestions") -> str:
+    """Today's buys with shares and amounts, then those left over, folded."""
+    plan, rank = suggestions.plan, suggestions.rank
+    config = plan.config
 
-    def target(price: float | None, close: float | None = None) -> str:
-        if price is None:
-            return '<td class="num">—</td>'
-        upside = "" if close is None else f"（{_percent_html((price / close - 1) * 100)}）"
-        return f'<td class="num">{price:,.2f}{upside}</td>'
+    def row(order: str, buy: "BuySuggestion", shares: str, cost: str) -> str:
+        return (
+            f'<tr><td class="num">{order}</td>{_stock_link(buy.code, buy.name)}'
+            f'<td class="num">{shares}</td><td class="num">{cost}</td>'
+            f"{_buy_cells(buy, rank)}</tr>"
+        )
 
-    rank = suggestions.rank
+    rows = [
+        row(str(order), item.suggestion, f"{item.shares:,}", f"{item.estimated_cost:,.0f}")
+        for order, item in enumerate(plan.buys, start=1)
+    ]
+    left = [row("候補", buy, "—", "—") for buy in plan.waiting]
+    left += [row("—", buy, "一股超過每筆金額", "—") for buy in plan.unaffordable]
+    headings = [
+        ("順序", True), ("代號", False), ("名稱", False), ("股數", True),
+        ("預估金額", True), *_buy_headings("收盤價", rank),
+    ]
+    if rows:
+        table = _suggestion_table(headings, "".join(rows))
+    else:
+        none = "今天的買入建議都無法配置。" if left else "今天沒有新的買入建議。"
+        table = f'<p class="summary">{none}</p>'
+    if left:
+        table += (
+            f"<details><summary>候補與未配置（{len(left)} 檔）</summary>"
+            f"{_suggestion_table(headings, ''.join(left))}</details>"
+        )
     filter_note = (
         ""
         if suggestions.filter_text is None
-        else f"，並符合 rules.yaml 的篩選條件 <code>{html.escape(suggestions.filter_text)}</code>"
+        else "買入建議須符合 rules.yaml 的篩選條件 "
+        f"<code>{html.escape(suggestions.filter_text)}</code>。"
     )
     excluded = (
         '<p class="summary">不符合篩選條件而排除：'
@@ -532,61 +562,96 @@ def suggestion_overview_html(suggestions: "TradeSuggestions") -> str:
         if suggestions.filtered_out
         else ""
     )
-    buy_rows = "".join(
-        f"<tr>{_stock_link(item.code, item.name)}"
-        f"<td>{item.signal_date.isoformat()}</td>"
-        f'<td class="num">{item.buy_count}</td>'
-        f'<td class="num">{item.close_price:,.2f}</td>'
-        f"{target(item.target_price, item.close_price)}"
-        f'<td class="num">{item.win_rate:.1f}%（{item.wins}/{item.closed_trades}）</td>'
-        f'<td class="num">{_percent_html(item.cumulative_net_return)}</td>'
-        f'<td class="num">{rank.value(item)}</td>'
-        f"<td>{html.escape(item.strategies or '—')}</td></tr>"
-        for item in suggestions.buys
+    waiting = f"，另有 {len(plan.waiting)} 檔候補" if plan.waiting else ""
+    return (
+        f'<details class="group" open><summary>今日買進：{len(plan.buys)} 檔，'
+        f"約 {plan.total_cost:,.0f} 元{waiting}</summary>"
+        f'<p class="summary">可用資金 {config.cash:,.0f} 元，每筆買進 '
+        f"{config.amount_per_buy:,.0f} 元（可買 {config.buy_slots} 筆）。今天出現買入"
+        f"訊號的買入建議，依{html.escape(rank.description)}由高到低配置"
+        + (
+            "（rules.yaml 自訂）；"
+            if rank.custom
+            else "：回測中波動大的股票較快漲到賣出訊號並獲利，資金能較快回收；"
+        )
+        + f"資金用完後的列為候補。{filter_note}股數以收盤價加手續費估算，可買零股；"
+        "已持有的股票出現買入訊號視為加碼，同樣佔一筆；可用資金不含今天賣出拿回的錢。</p>"
+        f"{table}{excluded}</details>"
     )
+
+
+def today_actions_html(suggestions: "TradeSuggestions") -> str:
+    """What the report date's signals ask for: sells, then buys."""
+    date = suggestions.report_date
+    day = "" if date is None else f"（{date.isoformat()}）"
+    return (
+        f'<section id="today"><h2>今日操作{day}</h2>'
+        '<p class="summary">只列這一天出現的訊號，點選代號可跳到該股票的圖表。'
+        "這是依規則計算的結果，不是投資建議。</p>"
+        f"{_today_sells_html(suggestions.today_sells)}{_today_buys_html(suggestions)}</section>"
+    )
+
+
+def earlier_signals_html(suggestions: "TradeSuggestions") -> str:
+    """Suggestions whose latest signal is older than the report date, folded."""
+    from src.suggestions import BUY_MIN_CLOSED_TRADES, BUY_WIN_RATE_THRESHOLD
+
+    rank = suggestions.rank
+    sells, buys = suggestions.earlier_sells, suggestions.earlier_buys
+
+    def since(item: "SellSuggestion") -> str:
+        change = item.change_since_percent
+        return (
+            f'<td class="num">{"—" if item.sessions_since is None else item.sessions_since}</td>'
+            f'<td class="num">{"—" if item.latest_close is None else f"{item.latest_close:,.2f}"}</td>'
+            f'<td class="num">{"—" if change is None else _percent_html(change)}</td>'
+        )
+
     sell_rows = "".join(
         f"<tr>{_stock_link(item.code, item.name)}"
         f"<td>{item.sell_date.isoformat()}</td>"
-        f'<td class="num">{item.sell_price:,.2f}</td>'
-        f'<td class="num">{item.buy_count}</td>'
+        f'<td class="num">{item.sell_price:,.2f}</td>{since(item)}'
         f'<td class="num">{item.average_buy_price:,.2f}</td>'
         f'<td class="num">{_percent_html(item.gross_return_percent)}</td>'
+        f'<td class="num">{item.buy_count}</td>'
         f"<td>{html.escape(item.strategies or '—')}</td></tr>"
-        for item in suggestions.sells
+        for item in sells
     )
-    buys = (
-        '<div class="scroll"><table class="signals"><thead><tr><th>代號</th><th>名稱</th>'
-        '<th>最近買入日</th><th class="num">連續買入</th><th class="num">收盤價</th>'
-        '<th class="num">目標價</th><th class="num">已平倉勝率</th>'
-        f'<th class="num">累計淨報酬</th><th class="num">{html.escape(rank.column)}</th>'
-        "<th>判斷策略</th></tr></thead>"
-        f"<tbody>{buy_rows}</tbody></table></div>"
-        if suggestions.buys
-        else '<p class="summary">沒有買入建議。</p>'
+    sell_table = (
+        _suggestion_table(
+            [("代號", False), ("名稱", False), ("賣出日", False), ("賣出價", True),
+             ("幾個交易日前", True), ("最新收盤", True), ("訊號後漲跌", True),
+             ("平均買入價", True), ("毛報酬", True), ("前段買入次數", True), ("判斷策略", False)],
+            sell_rows,
+        )
+        if sells
+        else '<p class="summary">沒有先前的賣出訊號。</p>'
     )
-    sells = (
-        '<div class="scroll"><table class="signals"><thead><tr><th>代號</th><th>名稱</th>'
-        '<th>賣出日</th><th class="num">賣出價</th><th class="num">前段買入次數</th>'
-        '<th class="num">平均買入價</th><th class="num">毛報酬</th>'
-        "<th>判斷策略</th></tr></thead>"
-        f"<tbody>{sell_rows}</tbody></table></div>"
-        if suggestions.sells
-        else '<p class="summary">沒有賣出建議。</p>'
+    buy_rows = "".join(
+        f"<tr>{_stock_link(item.code, item.name)}<td>{item.signal_date.isoformat()}</td>"
+        f"{_buy_cells(item, rank)}</tr>"
+        for item in buys
+    )
+    buy_table = (
+        _suggestion_table(
+            [("代號", False), ("名稱", False), ("最近買入日", False),
+             *_buy_headings("訊號日收盤價", rank)],
+            buy_rows,
+        )
+        if buys
+        else '<p class="summary">沒有先前的買入建議。</p>'
     )
     return (
-        '<section id="suggestions"><h2>買賣建議</h2>'
-        '<p class="summary">點選代號可跳到該股票的圖表。</p>'
-        f"{allocation_html(suggestions.allocation, rank) if suggestions.allocation else ''}"
-        # Open by default, unlike the per-stock details, but each list can be
-        # folded away to reach the charts faster.
-        f'<details class="group" open><summary>買入建議（{len(suggestions.buys)} 檔）</summary>'
-        f'<p class="summary">最近連續買入、已平倉 ≥ {BUY_MIN_CLOSED_TRADES} 筆'
-        f"且勝率 &gt; {BUY_WIN_RATE_THRESHOLD:.1f}%{filter_note}；依最近買入日由近到遠，同一天再依"
-        f"{html.escape(rank.description)}由高到低排序，也就是建議的買進順序。</p>"
-        f"{excluded}{buys}</details>"
-        f'<details class="group" open><summary>賣出建議（{len(suggestions.sells)} 檔）</summary>'
-        f'<p class="summary">最近連續賣出且毛報酬 &gt; '
-        f"{SELL_GROSS_RETURN_THRESHOLD:.0f}%。</p>{sells}</details></section>"
+        '<section id="suggestions"><h2>先前的訊號</h2>'
+        '<p class="summary">今天沒有新訊號，但最近一次訊號仍是賣出或買入的股票；點選標題展開。</p>'
+        f'<details class="group"><summary>先前的賣出訊號（{len(sells)} 檔）</summary>'
+        '<p class="summary">之前出現賣出訊號、之後還沒有新的買入訊號。「訊號後漲跌」是最新收盤價'
+        "相對賣出價的變化，毛報酬則以賣出訊號當天的收盤價計算。</p>"
+        f"{sell_table}</details>"
+        f'<details class="group"><summary>先前的買入建議（{len(buys)} 檔）</summary>'
+        f'<p class="summary">最近連續買入、已平倉 ≥ {BUY_MIN_CLOSED_TRADES} 筆且勝率 &gt; '
+        f"{BUY_WIN_RATE_THRESHOLD:.1f}%，但最近一次買入訊號不在今天；由近到遠排序。</p>"
+        f"{buy_table}</details></section>"
     )
 
 

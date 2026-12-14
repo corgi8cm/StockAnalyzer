@@ -14,9 +14,11 @@ import pytest
 import yaml
 
 from src import daily_report
+from src.allocation import plan_allocation
 from src.api import ConfigLoader
 from src.clock import TAIPEI
 from src.daily_report import DailyResult, MailSettings
+from src.models import AllocationConfig
 from src.suggestions import BuySuggestion, SellSuggestion, TradeSuggestions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -170,10 +172,15 @@ def _reports(tmp_path: Path, html: str = "<html>chart</html>", us_sheet: bool = 
     return DailyResult(D(2026, 10, 30), True, workbook, chart)
 
 
+def _sell(code: str, name: str, day: datetime.date, target: float | None = None) -> SellSuggestion:
+    return SellSuggestion(code, name, day, 581.0, 7, D(2026, 8, 21), D(2026, 10, 2),
+                          482.79, 20.34, "", target_price=target)
+
+
 SUGGESTIONS = TradeSuggestions(
-    buys=[BuySuggestion("3017", "奇鋐", D(2026, 10, 15), 3085.0, 5, 100.0, 13, 13, 142.28, "")],
-    sells=[SellSuggestion("4958", "臻鼎-KY", D(2026, 10, 12), 581.0, 7,
-                          D(2026, 8, 21), D(2026, 10, 2), 482.79, 20.34, "")],
+    buys=[BuySuggestion("3017", "奇鋐", D(2026, 10, 30), 3085.0, 5, 100.0, 13, 13, 142.28, ""),
+          BuySuggestion("2330", "台積電", D(2026, 10, 15), 1000.0, 1, 90.0, 10, 9, 10.0, "")],
+    sells=[_sell("4958", "臻鼎-KY", D(2026, 10, 30)), _sell("2317", "鴻海", D(2026, 10, 12))],
 )
 
 
@@ -184,14 +191,18 @@ def _parse(message: email.message.EmailMessage) -> email.message.EmailMessage:
 def test_report_email_has_summary_and_only_the_html_report(tmp_path: Path) -> None:
     message = _parse(daily_report.build_report_email(_reports(tmp_path), SETTINGS, SUGGESTIONS))
 
-    assert message["Subject"] == "台股每日分析 2026-10-30｜買入建議 1 檔、賣出建議 1 檔"
+    assert message["Subject"] == "台股每日分析 2026-10-30｜今日賣出 1 檔、買進 1 檔"
     assert (message["From"], message["To"]) == ("me@example.com", "me@example.com")
     body = message.get_body(preferencelist=("plain",)).get_content()
     assert "美股交易日 2026-10-29" in body
     assert "  S&P 500：7,743.98（+0.28%）" in body
     assert "  費城半導體：11,000.00（-1.79%）" in body
-    assert "  3017 奇鋐｜最近買入 2026-10-15（連續 5 次）｜收盤 3,085｜勝率 100.0%（13/13）｜累計淨報酬 +142.28%" in body
-    assert "  4958 臻鼎-KY｜賣出 2026-10-12 收盤 581｜前段 7 次買入均價 482.79｜毛報酬 +20.34%" in body
+    assert "  1. 3017 奇鋐｜3 股｜約 9,268 元｜收盤 3,085｜勝率 100.0%（13/13）" in body
+    assert "  4958 臻鼎-KY｜賣出收盤 581｜前段 7 次買入均價 482.79｜毛報酬 +20.34%" in body
+    # Earlier signals are only counted.
+    assert "2330 台積電" not in body and "2317 鴻海" not in body
+    assert "先前的訊號：賣出 1 檔、買入 1 檔" in body
+    assert body.index("【今日賣出】") < body.index("【今日買進】") < body.index("【前一交易日美股】")
     assert "zip" not in body
     attachments = {part.get_filename(): part for part in message.iter_attachments()}
     assert set(attachments) == {"2026-10-30_analysis_report.html"}
@@ -217,15 +228,18 @@ def test_report_email_zips_large_html(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_report_email_lists_at_most_20_suggestions(tmp_path: Path) -> None:
-    many = TradeSuggestions(buys=SUGGESTIONS.buys * 25, sells=[])
+    buys, sells = SUGGESTIONS.buys[:1] * 25, SUGGESTIONS.sells[:1] * 25
+    many = TradeSuggestions(
+        buys, sells, plan_allocation(buys, D(2026, 10, 30), AllocationConfig(300_000, 10_000))
+    )
 
     body = _parse(
         daily_report.build_report_email(_reports(tmp_path), SETTINGS, many)
     ).get_body(preferencelist=("plain",)).get_content()
 
-    assert body.count("3017 奇鋐") == 20
-    assert "各列出前 20 檔；完整清單見附件報告的「買賣建議」" in body
-    assert "賣出建議（0 檔" in body and "  （無）" in body
+    assert body.count("3017 奇鋐") == body.count("4958 臻鼎-KY") == 20
+    assert body.count("只列前 20 檔，其餘見附件報告") == 2
+    assert "【今日賣出】25 檔" in body and "【今日買進】25 檔" in body
 
 
 @pytest.mark.parametrize("us_sheet", [False, True])
@@ -595,9 +609,7 @@ def test_report_email_lists_target_prices(tmp_path: Path) -> None:
     suggestions = TradeSuggestions(
         buys=[BuySuggestion("3017", "奇鋐", D(2026, 10, 15), 3000.0, 5, 100.0, 13, 13,
                             142.28, "", target_price=3150.0)],
-        sells=[SellSuggestion("4958", "臻鼎-KY", D(2026, 10, 12), 581.0, 7,
-                              D(2026, 8, 21), D(2026, 10, 2), 482.79, 20.34, "",
-                              target_price=560.5)],
+        sells=[_sell("4958", "臻鼎-KY", D(2026, 10, 15), target=560.5)],
     )
 
     body = _parse(

@@ -1198,7 +1198,8 @@ def test_show_suggestions_fills_both_tables() -> None:
             buys=[BuySuggestion("2330", "TSMC", day(2026, 10, 28), 1035.0, 2,
                                 200 / 3, 3, 2, -1.234, "Bottom Rebound")],
             sells=[SellSuggestion("2317", "Hon Hai", day(2026, 10, 28), 220.0, 3,
-                                  day(2026, 10, 20), day(2026, 10, 22), 200.0, 10.0, "")],
+                                  day(2026, 10, 20), day(2026, 10, 22), 200.0, 10.0, "",
+                                  sessions_since=3, latest_close=209.0)],
         )
     )
 
@@ -1209,11 +1210,11 @@ def test_show_suggestions_fills_both_tables() -> None:
         ("negative",),
     )]
     assert app.sell_suggestion_table.rows == [(
-        ("2317", "Hon Hai", "2026-10-28", "220", "3 次（2026-10-20～2026-10-22）",
+        ("2317", "Hon Hai", "2026-10-28", "220", "-5.00%（3 個交易日前）", "3 次（2026-10-20～2026-10-22）",
          "200.00", "—", "+10.00%", "—"),
         ("positive",),
     )]
-    app._finish.assert_called_once_with("買入建議 1 檔、賣出建議 1 檔")
+    app._finish.assert_called_once_with("買入建議 1 檔、賣出建議 1 檔（今天出現賣出訊號 1 檔）")
 
 
 def test_drain_messages_routes_suggestions() -> None:
@@ -1307,7 +1308,8 @@ def test_show_suggestions_lists_target_prices() -> None:
     buy_values = app.buy_suggestion_table.insert.call_args.kwargs["values"]
     sell_values = app.sell_suggestion_table.insert.call_args.kwargs["values"]
     assert buy_values[5] == "1,050.00（+5.00%）"
-    assert sell_values[6] == "215.50"
+    assert sell_values[4] == "—"  # unknown
+    assert sell_values[7] == "215.50"
 
 
 def test_calculate_form_has_a_target_price_strategy_dropdown(real_gui: StockAnalyzerGUI) -> None:
