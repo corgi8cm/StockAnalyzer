@@ -18,6 +18,9 @@ the price cache, and ``--skip-if-sent`` makes those catch-up runs exit quietly
 once the day's email went out. A run that starts soon after the close may find
 the day's quotes not published yet; it leaves the day to a later run instead
 of taking it for a holiday.
+
+Friday's report is sent on Sunday, so that it is near the top of the inbox on
+Monday morning.
 """
 
 from __future__ import annotations
@@ -83,6 +86,8 @@ SESSION_FINAL_TIME = Retriever.SESSION_FINAL_TIME
 # Quotes can be published a while after that; only from this time does a day
 # without quotes count as a holiday.
 QUOTES_PUBLISHED_TIME = datetime.time(17, 0)
+# datetime.date.weekday() values.
+FRIDAY, SATURDAY = 4, 5
 # Seconds to wait before each further attempt to send an email.
 MAIL_RETRY_DELAYS = (10, 60, 180)
 
@@ -198,12 +203,17 @@ def scheduled_report_date(now: datetime.datetime | None = None) -> datetime.date
     GitHub has started the evening schedule hours late, past midnight. A run
     that starts before today's session is final, or on a weekend, belongs to
     the previous weekday, not to a today that has no data.
+
+    Friday's report is held until Sunday. Until then an automatic run still
+    belongs to Thursday, whose own run may have started late.
     """
     current = taipei_now(now)
     day = current.date()
     if current.time() < SESSION_FINAL_TIME:
         day -= datetime.timedelta(days=1)
     while day.weekday() >= 5:
+        day -= datetime.timedelta(days=1)
+    if day.weekday() == FRIDAY and current.weekday() in (FRIDAY, SATURDAY):
         day -= datetime.timedelta(days=1)
     return day
 

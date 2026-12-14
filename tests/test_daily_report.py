@@ -463,14 +463,15 @@ def test_main_dry_run_saves_eml_without_smtp(
 
 # --- GitHub Actions workflow ------------------------------------------------------
 
-def test_daily_workflow_runs_weekdays_at_1717_taipei_with_catch_ups() -> None:
+def test_daily_workflow_runs_monday_to_thursday_and_sunday_with_catch_ups() -> None:
     workflow = yaml.safe_load(
         (ROOT / ".github" / "workflows" / "daily-report.yml").read_text(encoding="utf-8")
     )
     triggers = workflow.get("on", workflow.get(True))
 
     assert triggers["schedule"] == [
-        {"cron": "17 9 * * 1-5"}, {"cron": "17 11 * * 1-5"}, {"cron": "17 13 * * 1-5"},
+        {"cron": "17 9 * * 1-4"}, {"cron": "17 11 * * 1-4"}, {"cron": "17 13 * * 1-4"},
+        {"cron": "17 1 * * 0"}, {"cron": "17 5 * * 0"}, {"cron": "17 9 * * 0"},
     ]
     assert "workflow_dispatch" in triggers
     steps = workflow["jobs"]["report"]["steps"]
@@ -481,7 +482,7 @@ def test_daily_workflow_runs_weekdays_at_1717_taipei_with_catch_ups() -> None:
     # Scheduled runs skip a day already sent; only the later crons are catch-ups.
     assert run_step["env"]["SCHEDULE"] == "${{ github.event.schedule }}"
     assert '--skip-if-sent' in run_step["run"] and '--catch-up' in run_step["run"]
-    assert '"$SCHEDULE" != "17 9 * * 1-5"' in run_step["run"]
+    assert '""|"17 9 * * 1-4"|"17 1 * * 0") ;;' in run_step["run"]
     assert "--stock-list etf_200.xlsx" in run_step["run"]
 
 
@@ -651,8 +652,13 @@ def test_an_email_sent_before_the_session_was_final_does_not_count(tmp_path: Pat
         # Late runs before the session is final belong to the weekday before.
         (datetime.datetime(2026, 11, 4, 2, 28), D(2026, 11, 3)),
         (datetime.datetime(2026, 11, 4, 14, 29), D(2026, 11, 3)),
-        (datetime.datetime(2026, 11, 7, 1, 0), D(2026, 11, 6)),   # Saturday
-        (datetime.datetime(2026, 11, 7, 14, 34), D(2026, 11, 6)),
+        # Friday's report waits for Sunday; until then runs belong to Thursday.
+        (datetime.datetime(2026, 11, 6, 10, 30), D(2026, 11, 5)),  # Friday
+        (datetime.datetime(2026, 11, 6, 17, 17), D(2026, 11, 5)),
+        (datetime.datetime(2026, 11, 7, 1, 0), D(2026, 11, 5)),   # Saturday
+        (datetime.datetime(2026, 11, 7, 14, 34), D(2026, 11, 5)),
+        (datetime.datetime(2026, 11, 8, 0, 0), D(2026, 11, 6)),   # Sunday
+        (datetime.datetime(2026, 11, 8, 9, 17), D(2026, 11, 6)),
         (datetime.datetime(2026, 11, 8, 18, 0), D(2026, 11, 6)),  # Sunday
         (datetime.datetime(2026, 11, 9, 1, 0), D(2026, 11, 6)),   # Monday
     ],
